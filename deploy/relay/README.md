@@ -27,6 +27,8 @@ PORTAL_REGISTRATION_TOKEN=<token> portal login --relay https://relay.example.com
 
 `portal login` prints their recovery kit; ask them to keep it. Their other machines join with `portal join --relay https://relay.example.com` and need no token.
 
+When something goes wrong, ask for the output of `portal doctor` from the machine in question. It names what's wrong and how to fix it, and holds no secret values.
+
 To stop new sign-ups, change the token in `.env` and `docker compose up -d`. Existing accounts keep working.
 
 ## Without Docker

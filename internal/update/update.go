@@ -241,6 +241,12 @@ func (u *Updater) get(ctx context.Context, name string, limit int64) ([]byte, er
 	return buf.Bytes(), nil
 }
 
+// IsRelease reports whether v is a release version (not a dev build).
+func IsRelease(v string) bool {
+	_, ok := parseVersion(v)
+	return ok
+}
+
 // version is MAJOR.MINOR.PATCH with an optional pre-release; a "v" prefix is
 // allowed. `git describe` output past a tag ("v0.7.0-3-gabc123") and dirty
 // trees are not releases.

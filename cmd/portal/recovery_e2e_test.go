@@ -39,6 +39,11 @@ func TestCLIRecoverAndRevoke(t *testing.T) {
 	if got := fresh.read(".env"); got != "STRIPE_KEY=sk_live_123456789\n" {
 		t.Fatalf("recovered .env = %q", got)
 	}
+	// The doctor's report is for pasting: no secret values, no kit key.
+	out, _, _ = fresh.run("doctor")
+	if !strings.Contains(out, "1 project readable") || strings.Contains(out, "sk_live") || strings.Contains(out, key[1][:11]) {
+		t.Fatalf("doctor:\n%s", out)
+	}
 
 	// Remove the lost laptop: it's locked out, and the secrets it saw are listed.
 	if _, _, err := fresh.run("device", "revoke", "macbook-pro"); err == nil {
@@ -50,6 +55,9 @@ func TestCLIRecoverAndRevoke(t *testing.T) {
 	}
 	if _, stderr, err := laptop.run("pull"); err == nil || !strings.Contains(stderr, "no longer on the account") {
 		t.Fatalf("revoked laptop still works: %v %s", err, stderr)
+	}
+	if out, _, err := laptop.run("doctor"); err == nil || !strings.Contains(out, "removed from the account") || strings.Contains(out, "daemon") {
+		t.Fatalf("doctor on the removed laptop: %v\n%s", err, out)
 	}
 	if out = fresh.ok("device", "ls"); !strings.Contains(out, "removed") {
 		t.Fatalf("device ls after revoke:\n%s", out)

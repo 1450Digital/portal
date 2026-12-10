@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -10,7 +11,9 @@ import (
 
 func main() {
 	if err := cli.NewRootCommand().Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "portal:", err)
+		if !errors.Is(err, cli.ErrSilent) {
+			fmt.Fprintln(os.Stderr, "portal:", err)
+		}
 		os.Exit(1)
 	}
 }

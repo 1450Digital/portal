@@ -53,7 +53,7 @@ Leave out `--inject-only` to get files on disk instead (`portal pull`). A fresh 
 curl -fsSL <release-url>/install.sh | sh -s -- --relay https://relay.example.com --inject-only
 ```
 
-Day to day: `portal status`, `portal push`, `portal pull` (merges `.env` key by key), `portal resolve .env`.
+Day to day: `portal status`, `portal push`, `portal pull` (merges `.env` key by key), `portal resolve .env`. Something off? `portal doctor` checks the install, keystore, relay, account and daemon, says what to fix, and prints a report with no secret values that you can paste into a bug report.
 
 Or let the daemon do it:
 

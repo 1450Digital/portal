@@ -24,6 +24,7 @@ func NewRootCommand() *cobra.Command {
 
 	root.AddCommand(
 		newRecoverCommand(),
+		newDoctorCommand(),
 		newUpdateCommand(),
 		newRecoveryKitCommand(),
 		newVersionCommand(),
