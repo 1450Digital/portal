@@ -1,0 +1,558 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/mohamed-aalabou/portal/internal/envfile"
+	"github.com/mohamed-aalabou/portal/internal/home"
+	"github.com/mohamed-aalabou/portal/internal/project"
+	"github.com/mohamed-aalabou/portal/internal/vault"
+	"github.com/mohamed-aalabou/portal/internal/vaultlog"
+)
+
+// ErrNotInitialized means no vault exists for the project yet.
+var ErrNotInitialized = errors.New("this project is not on Portal yet: run `portal init`")
+
+// Session is one project checkout bound to its vault.
+type Session struct {
+	e       *Engine
+	Project *project.Project
+	Vault   *Vault
+	co      *home.Checkout
+}
+
+// OpenProject binds a checkout to its existing vault.
+func (e *Engine) OpenProject(ctx context.Context, p *project.Project) (*Session, error) {
+	v, err := e.FindVault(ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	if v == nil {
+		return nil, ErrNotInitialized
+	}
+	return e.session(p, v)
+}
+
+// InitProject finds or creates the project's vault. created reports whether
+// this call made it.
+func (e *Engine) InitProject(ctx context.Context, p *project.Project) (s *Session, created bool, err error) {
+	v, err := e.FindVault(ctx, p.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	if v == nil {
+		if v, err = e.CreateVault(ctx, p.ID); err != nil {
+			return nil, false, err
+		}
+		created = true
+	}
+	s, err = e.session(p, v)
+	return s, created, err
+}
+
+func (e *Engine) session(p *project.Project, v *Vault) (*Session, error) {
+	co, err := e.Home.LoadCheckout(p.Root)
+	if err != nil {
+		return nil, err
+	}
+	if co == nil || co.VaultID != v.ID {
+		co = &home.Checkout{Root: p.Root, ProjectID: p.ID, VaultID: v.ID, Files: map[string]*home.FileState{}}
+	}
+	return &Session{e: e, Project: p, Vault: v, co: co}, nil
+}
+
+func (s *Session) save() error { return s.e.Home.SaveCheckout(s.co) }
+
+// State of a file in a checkout.
+type State string
+
+const (
+	Synced   State = "synced"
+	Modified State = "modified"   // local edits to push
+	Behind   State = "behind"     // newer version on the relay
+	Diverged State = "diverged"   // both changed; pull will merge
+	Conflict State = "conflict"   // merge needs a decision: portal resolve
+	New      State = "not pulled" // on the relay, not on this machine
+	Missing  State = "missing"    // synced before, deleted locally
+)
+
+// FileStatus describes one file.
+type FileStatus struct {
+	Path   string
+	State  State
+	Local  uint64 // log seq of the version on disk (0: none)
+	Remote uint64 // log seq of the newest version on the relay
+	// LocalVersion and RemoteVersion number versions per file, for display.
+	LocalVersion, RemoteVersion int
+	By                          string   // device that wrote the newest version
+	Keys                        []string // conflicting keys; "" means the whole file
+}
+
+type inspection struct {
+	FileStatus
+	disk   []byte
+	onDisk bool
+	base   []byte
+	latest *Version
+	st     *home.FileState
+}
+
+func (s *Session) inspect(path string) (*inspection, error) {
+	in := &inspection{FileStatus: FileStatus{Path: path}, st: s.co.Files[path], latest: s.Vault.Latest(path)}
+	disk, err := s.read(path)
+	switch {
+	case err == nil:
+		in.disk, in.onDisk = disk, true
+	case errors.Is(err, fs.ErrNotExist):
+	default:
+		return nil, err
+	}
+	if in.latest != nil {
+		in.Remote, in.By = in.latest.Seq, s.Vault.DeviceName(in.latest.Author)
+	}
+	if in.st == nil {
+		switch {
+		case in.latest == nil || in.latest.Op == vaultlog.OpDelete:
+			return nil, nil
+		case !in.onDisk:
+			in.State = New
+		case bytes.Equal(in.disk, in.latest.Content):
+			in.State, in.Local = Synced, in.latest.Seq
+		default:
+			in.State = Diverged // an existing local copy that differs
+		}
+		return in, nil
+	}
+	in.Local = in.st.Seq
+	if b := s.Vault.At(in.st.Seq); b != nil {
+		in.base = b.Content
+	}
+	if in.st.Conflict != 0 {
+		in.State = Conflict
+		in.Keys = s.conflictKeys(in, nil)
+		return in, nil
+	}
+	if !in.onDisk {
+		in.State = Missing
+		return in, nil
+	}
+	modified := !bytes.Equal(in.disk, in.base)
+	behind := in.latest != nil && in.latest.Seq != in.st.Seq
+	switch {
+	case modified && behind:
+		in.State = Diverged
+	case modified:
+		in.State = Modified
+	case behind:
+		in.State = Behind
+	default:
+		in.State = Synced
+	}
+	return in, nil
+}
+
+func (s *Session) paths() []string {
+	seen := map[string]bool{}
+	for _, p := range s.Vault.Paths() {
+		seen[p] = true
+	}
+	for p := range s.co.Files {
+		seen[p] = true
+	}
+	out := make([]string, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *Session) numberVersions(f *FileStatus) {
+	f.LocalVersion = s.Vault.FileVersion(f.Path, f.Local)
+	f.RemoteVersion = s.Vault.FileVersion(f.Path, f.Remote)
+}
+
+// Status reports every file in the project.
+func (s *Session) Status() ([]FileStatus, error) {
+	var out []FileStatus
+	for _, p := range s.paths() {
+		in, err := s.inspect(p)
+		if err != nil {
+			return nil, err
+		}
+		if in != nil {
+			s.numberVersions(&in.FileStatus)
+			out = append(out, in.FileStatus)
+		}
+	}
+	return out, nil
+}
+
+// Change is something pull, push, add or resolve did (or refused to do).
+type Change struct {
+	Path   string
+	Action string // pulled, merged, conflict, pushed, behind, skipped, added
+	Detail string
+	Keys   []string
+}
+
+func merge(path string, base, mine, theirs []byte, r envfile.Resolver) ([]byte, []envfile.Conflict) {
+	if project.IsEnvFormat(path) {
+		return envfile.Merge(base, mine, theirs, r)
+	}
+	return envfile.MergeWhole(base, mine, theirs, r)
+}
+
+func (s *Session) conflictKeys(in *inspection, theirs *Version) []string {
+	if theirs == nil {
+		theirs = s.Vault.At(in.st.Conflict)
+	}
+	if theirs == nil {
+		return nil
+	}
+	_, cs := merge(in.Path, in.base, in.disk, theirs.Content, nil)
+	return envfile.ConflictKeys(cs)
+}
+
+// Pull brings every file up to date: fast-forwards untouched files, merges
+// local edits with remote ones key by key, and records conflicts without
+// touching the file on disk.
+func (s *Session) Pull(ctx context.Context) ([]Change, error) {
+	if err := s.Vault.refresh(ctx); err != nil {
+		return nil, err
+	}
+	var out []Change
+	for _, p := range s.paths() {
+		in, err := s.inspect(p)
+		if err != nil {
+			return out, err
+		}
+		if in == nil {
+			continue
+		}
+		c, err := s.pullOne(in)
+		if err != nil {
+			return out, err
+		}
+		if c != nil {
+			out = append(out, *c)
+		}
+	}
+	return out, s.save()
+}
+
+func (s *Session) pullOne(in *inspection) (*Change, error) {
+	l := in.latest
+	switch in.State {
+	case Synced:
+		if in.st == nil {
+			s.co.Files[in.Path] = &home.FileState{Seq: l.Seq}
+		}
+		return nil, nil
+	case New, Behind, Missing:
+		if l.Op == vaultlog.OpDelete {
+			if in.onDisk {
+				if err := s.remove(in.Path); err != nil {
+					return nil, err
+				}
+			}
+			delete(s.co.Files, in.Path)
+			return &Change{Path: in.Path, Action: "deleted", Detail: "by " + in.By}, nil
+		}
+		if err := s.write(in.Path, l.Content); err != nil {
+			return nil, err
+		}
+		s.co.Files[in.Path] = &home.FileState{Seq: l.Seq}
+		return &Change{Path: in.Path, Action: "pulled", Detail: fmt.Sprintf("v%d by %s", s.Vault.FileVersion(in.Path, l.Seq), in.By)}, nil
+	case Diverged:
+		theirs := l.Content
+		if l.Op == vaultlog.OpDelete {
+			theirs = nil
+		}
+		merged, cs := merge(in.Path, in.base, in.disk, theirs, nil)
+		st := s.co.Files[in.Path]
+		if st == nil {
+			st = &home.FileState{}
+			s.co.Files[in.Path] = st
+		}
+		if cs != nil {
+			st.Conflict = l.Seq
+			return &Change{Path: in.Path, Action: "conflict", Keys: envfile.ConflictKeys(cs)}, nil
+		}
+		if err := s.write(in.Path, merged); err != nil {
+			return nil, err
+		}
+		st.Seq = l.Seq
+		return &Change{Path: in.Path, Action: "merged", Detail: fmt.Sprintf("with v%d by %s; push to share", s.Vault.FileVersion(in.Path, l.Seq), in.By)}, nil
+	case Conflict:
+		return &Change{Path: in.Path, Action: "conflict", Keys: in.Keys}, nil
+	}
+	return nil, nil
+}
+
+// Push uploads local edits. A file with newer remote changes is not pushed:
+// pull merges it first.
+func (s *Session) Push(ctx context.Context) ([]Change, error) {
+	if err := s.Vault.refresh(ctx); err != nil {
+		return nil, err
+	}
+	var out []Change
+	for _, p := range s.paths() {
+		for attempt := 0; ; attempt++ {
+			in, err := s.inspect(p)
+			if err != nil {
+				return out, err
+			}
+			if in == nil {
+				break
+			}
+			c, err := s.pushOne(ctx, in)
+			if errors.Is(err, ErrMoved) && attempt < 3 {
+				if err := s.Vault.refresh(ctx); err != nil {
+					return out, err
+				}
+				continue
+			}
+			if err != nil {
+				return out, err
+			}
+			if c != nil {
+				out = append(out, *c)
+			}
+			break
+		}
+	}
+	return out, s.save()
+}
+
+func (s *Session) pushOne(ctx context.Context, in *inspection) (*Change, error) {
+	switch in.State {
+	case Modified:
+		ver, err := s.Vault.write(ctx, vaultlog.OpPut, in.Path, in.disk, in.st.Seq)
+		if err != nil {
+			return nil, err
+		}
+		in.st.Seq = ver.Seq
+		return &Change{Path: in.Path, Action: "pushed", Detail: fmt.Sprintf("v%d", s.Vault.FileVersion(in.Path, ver.Seq))}, nil
+	case Diverged, Behind:
+		if in.State == Behind {
+			return nil, nil // nothing local to push
+		}
+		return &Change{Path: in.Path, Action: "behind", Detail: fmt.Sprintf("v%d by %s is newer; run `portal pull` to merge", s.Vault.FileVersion(in.Path, in.Remote), in.By)}, nil
+	case Conflict:
+		return &Change{Path: in.Path, Action: "conflict", Keys: in.Keys}, nil
+	}
+	return nil, nil
+}
+
+// Add starts syncing files. Paths are relative to the project root. Files
+// tracked by git are refused; files git doesn't ignore are synced with a
+// warning so they don't get committed by accident.
+func (s *Session) Add(ctx context.Context, paths []string) ([]Change, error) {
+	if err := s.Vault.refresh(ctx); err != nil {
+		return nil, err
+	}
+	tracked := project.Tracked(s.Project.Root, paths)
+	var out []Change
+	for _, p := range paths {
+		p = filepath.ToSlash(filepath.Clean(p))
+		if err := vault.ValidatePath(p); err != nil || strings.HasPrefix(p, ReservedPrefix) {
+			return out, fmt.Errorf("%s: not a path inside the project", p)
+		}
+		if tracked[p] {
+			out = append(out, Change{Path: p, Action: "skipped", Detail: "tracked by git, so it is already shared"})
+			continue
+		}
+		disk, err := s.read(p)
+		if err != nil {
+			return out, fmt.Errorf("%s: %w", p, err)
+		}
+		if st := s.co.Files[p]; st != nil {
+			out = append(out, Change{Path: p, Action: "skipped", Detail: "already synced"})
+			continue
+		}
+		warn := ""
+		if !project.Ignored(s.Project.Root, p) {
+			warn = "; WARNING: not in .gitignore, add it before you commit"
+		}
+		if l := s.Vault.Latest(p); l != nil && l.Op == vaultlog.OpPut {
+			// Another machine already shares this file.
+			if bytes.Equal(l.Content, disk) {
+				s.co.Files[p] = &home.FileState{Seq: l.Seq}
+				out = append(out, Change{Path: p, Action: "added", Detail: "already identical on the relay" + warn})
+			} else {
+				s.co.Files[p] = &home.FileState{}
+				out = append(out, Change{Path: p, Action: "behind", Detail: "another machine shares a different version; run `portal pull` to merge" + warn})
+			}
+			continue
+		}
+		var ver *Version
+		for attempt := 0; ; attempt++ {
+			ver, err = s.Vault.write(ctx, vaultlog.OpPut, p, disk, 0)
+			if errors.Is(err, ErrMoved) && attempt < 3 {
+				if err := s.Vault.refresh(ctx); err != nil {
+					return out, err
+				}
+				continue
+			}
+			break
+		}
+		if err != nil {
+			return out, err
+		}
+		s.co.Files[p] = &home.FileState{Seq: ver.Seq}
+		out = append(out, Change{Path: p, Action: "added", Detail: fmt.Sprintf("v%d", s.Vault.FileVersion(p, ver.Seq)) + warn})
+	}
+	return out, s.save()
+}
+
+// Resolve settles a conflicted file. pick chooses a side per conflicting
+// key ("" is the whole file for non-.env files). The result is written to
+// disk; push it to share.
+func (s *Session) Resolve(path string, pick envfile.Resolver) (Change, error) {
+	in, err := s.inspect(path)
+	if err != nil {
+		return Change{}, err
+	}
+	if in == nil || in.State != Conflict {
+		return Change{}, fmt.Errorf("%s has no conflict to resolve", path)
+	}
+	theirs := s.Vault.At(in.st.Conflict)
+	merged, cs := merge(path, in.base, in.disk, theirs.Content, pick)
+	if cs != nil {
+		return Change{Path: path, Action: "conflict", Keys: envfile.ConflictKeys(cs)},
+			fmt.Errorf("%s: still unresolved: %s", path, strings.Join(envfile.ConflictKeys(cs), ", "))
+	}
+	if err := s.write(path, merged); err != nil {
+		return Change{}, err
+	}
+	in.st.Seq, in.st.Conflict = theirs.Seq, 0
+	if err := s.save(); err != nil {
+		return Change{}, err
+	}
+	return Change{Path: path, Action: "resolved", Detail: "run `portal push` to share"}, nil
+}
+
+// ConflictDetail is one conflicting key with its three values.
+type ConflictDetail = envfile.Conflict
+
+// Conflicts returns the full detail of a conflicted file, for display.
+func (s *Session) Conflicts(path string) ([]ConflictDetail, error) {
+	in, err := s.inspect(path)
+	if err != nil {
+		return nil, err
+	}
+	if in == nil || in.State != Conflict {
+		return nil, nil
+	}
+	_, cs := merge(path, in.base, in.disk, s.Vault.At(in.st.Conflict).Content, nil)
+	return cs, nil
+}
+
+// DefaultEnvFiles are injected by `portal run` when none are named.
+var DefaultEnvFiles = []string{".env", ".env.local"}
+
+// Env builds the environment for `portal run` from env files, later files
+// overriding earlier ones. A file synced into this checkout is read from disk
+// (so local edits apply); otherwise it comes straight from the vault and
+// never touches the disk.
+func (s *Session) Env(files []string) (map[string]string, []string, error) {
+	explicit := len(files) > 0
+	if !explicit {
+		files = DefaultEnvFiles
+	}
+	env := map[string]string{}
+	var used []string
+	for _, f := range files {
+		f = filepath.ToSlash(filepath.Clean(f))
+		var content []byte
+		if s.co.Files[f] != nil {
+			if b, err := s.read(f); err == nil {
+				content = b
+			}
+		}
+		if content == nil {
+			if l := s.Vault.Latest(f); l != nil && l.Op == vaultlog.OpPut {
+				content = l.Content
+			}
+		}
+		if content == nil {
+			if explicit {
+				return nil, nil, fmt.Errorf("%s is not in this project's vault", f)
+			}
+			continue
+		}
+		for k, v := range envfile.Parse(content).Map() {
+			env[k] = v
+		}
+		used = append(used, f)
+	}
+	if len(used) == 0 {
+		return nil, nil, fmt.Errorf("no %s in this project's vault; name files with --file", strings.Join(files, " or "))
+	}
+	return env, used, nil
+}
+
+// --- disk access, confined to the project root ----------------------------
+
+func (s *Session) abs(rel string) (string, error) {
+	if err := vault.ValidatePath(rel); err != nil {
+		return "", err
+	}
+	full := filepath.Join(s.Project.Root, filepath.FromSlash(rel))
+	// Refuse to follow symlinked directories out of the project.
+	dir := filepath.Dir(full)
+	for {
+		if _, err := os.Lstat(dir); err == nil {
+			break
+		}
+		dir = filepath.Dir(dir)
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	if real != s.Project.Root && !strings.HasPrefix(real, s.Project.Root+string(filepath.Separator)) {
+		return "", fmt.Errorf("%s resolves outside the project; refusing", rel)
+	}
+	if fi, err := os.Lstat(full); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+		return "", fmt.Errorf("%s is a symlink; refusing", rel)
+	}
+	return full, nil
+}
+
+func (s *Session) read(rel string) ([]byte, error) {
+	full, err := s.abs(rel)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(full)
+}
+
+func (s *Session) write(rel string, content []byte) error {
+	full, err := s.abs(rel)
+	if err != nil {
+		return err
+	}
+	mode := fs.FileMode(0o600)
+	if fi, err := os.Stat(full); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	return home.WriteFileAtomic(full, content, mode, 0o755)
+}
+
+func (s *Session) remove(rel string) error {
+	full, err := s.abs(rel)
+	if err != nil {
+		return err
+	}
+	return os.Remove(full)
+}

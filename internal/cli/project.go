@@ -1,0 +1,428 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+
+	"github.com/mohamed-aalabou/portal/internal/engine"
+	"github.com/mohamed-aalabou/portal/internal/envfile"
+	"github.com/mohamed-aalabou/portal/internal/inject"
+	"github.com/mohamed-aalabou/portal/internal/project"
+)
+
+// openSession binds the current directory's project to its vault.
+func openSession(ctx context.Context, name string) (*engine.Session, error) {
+	e, err := loadEngine(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p, err := project.Detect(".", name)
+	if err != nil {
+		return nil, err
+	}
+	return e.OpenProject(ctx, p)
+}
+
+// rootRelative turns paths given relative to the working directory into
+// project-root-relative, slash-separated paths.
+func rootRelative(root string, args []string) ([]string, error) {
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		abs, err := filepath.Abs(a)
+		if err != nil {
+			return nil, err
+		}
+		if real, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+			abs = filepath.Join(real, filepath.Base(abs))
+		}
+		rel, err := filepath.Rel(root, abs)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("%s is outside the project (%s)", a, root)
+		}
+		out = append(out, filepath.ToSlash(rel))
+	}
+	return out, nil
+}
+
+func newInitCommand() *cobra.Command {
+	var name string
+	cmd := &cobra.Command{
+		Use:   "init [files...]",
+		Short: "Put this project's env files on Portal",
+		Long: `Put this project on Portal. The project is identified by its git remote,
+so every clone and worktree of the repo, on any machine, is the same project.
+
+With no files, Portal finds the env files git doesn't track (.env, .env.*,
+.dev.vars; templates like .env.example are skipped). If the project is
+already on Portal from another machine, init pulls its files instead.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, out := cmd.Context(), cmd.OutOrStdout()
+			e, err := loadEngine(ctx)
+			if err != nil {
+				return err
+			}
+			p, err := project.Detect(".", name)
+			if err != nil {
+				return err
+			}
+			s, created, err := e.InitProject(ctx, p)
+			if err != nil {
+				return err
+			}
+			files, err := rootRelative(p.Root, args)
+			if err != nil {
+				return err
+			}
+			if created {
+				fmt.Fprintf(out, "%s is now on Portal (%s).\n", p.Name(), p.ID)
+				if len(files) == 0 {
+					if files, err = project.Candidates(p.Root); err != nil {
+						return err
+					}
+				}
+				if len(files) == 0 {
+					fmt.Fprintln(out, "No env files found. Add some with `portal add <file>`.")
+					return nil
+				}
+			} else {
+				fmt.Fprintf(out, "%s is already on Portal; syncing this checkout.\n", p.Name())
+				changes, err := s.Pull(ctx)
+				if err != nil {
+					return err
+				}
+				printChanges(out, changes)
+			}
+			if len(files) > 0 {
+				changes, err := s.Add(ctx, files)
+				if err != nil {
+					return err
+				}
+				printChanges(out, changes)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
+	return cmd
+}
+
+func newAddCommand() *cobra.Command {
+	var name string
+	cmd := &cobra.Command{
+		Use:   "add <files...>",
+		Short: "Start syncing more files",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := openSession(cmd.Context(), name)
+			if err != nil {
+				return err
+			}
+			files, err := rootRelative(s.Project.Root, args)
+			if err != nil {
+				return err
+			}
+			changes, err := s.Add(cmd.Context(), files)
+			printChanges(cmd.OutOrStdout(), changes)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
+	return cmd
+}
+
+func newPullCommand() *cobra.Command {
+	var name string
+	cmd := &cobra.Command{
+		Use:   "pull",
+		Short: "Bring this checkout up to date, merging local edits",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			s, err := openSession(cmd.Context(), name)
+			if err != nil {
+				return err
+			}
+			changes, err := s.Pull(cmd.Context())
+			if len(changes) == 0 && err == nil {
+				fmt.Fprintln(cmd.OutOrStdout(), "Already up to date.")
+			}
+			printChanges(cmd.OutOrStdout(), changes)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
+	return cmd
+}
+
+func newPushCommand() *cobra.Command {
+	var name string
+	cmd := &cobra.Command{
+		Use:   "push",
+		Short: "Share local edits with your other machines",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			s, err := openSession(cmd.Context(), name)
+			if err != nil {
+				return err
+			}
+			changes, err := s.Push(cmd.Context())
+			if len(changes) == 0 && err == nil {
+				fmt.Fprintln(cmd.OutOrStdout(), "Nothing to push.")
+			}
+			printChanges(cmd.OutOrStdout(), changes)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
+	return cmd
+}
+
+func newStatusCommand() *cobra.Command {
+	var name string
+	cmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show what's synced, changed or conflicting",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			out := cmd.OutOrStdout()
+			s, err := openSession(cmd.Context(), name)
+			if err != nil {
+				return err
+			}
+			files, err := s.Status()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "%s  %s\n\n", s.Project.Name(), s.Project.ID)
+			if len(files) == 0 {
+				fmt.Fprintln(out, "No files yet. Add some with `portal add <file>`.")
+				return nil
+			}
+			tw := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+			for _, f := range files {
+				fmt.Fprintf(tw, "  %s\t%s\t%s\n", f.Path, f.State, statusHint(f))
+			}
+			return tw.Flush()
+		},
+	}
+	cmd.Flags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
+	return cmd
+}
+
+func statusHint(f engine.FileStatus) string {
+	switch f.State {
+	case engine.Synced:
+		return fmt.Sprintf("v%d", f.LocalVersion)
+	case engine.Modified:
+		return "→ portal push"
+	case engine.Behind, engine.New:
+		return fmt.Sprintf("v%d by %s → portal pull", f.RemoteVersion, f.By)
+	case engine.Diverged:
+		return fmt.Sprintf("v%d by %s → portal pull merges", f.RemoteVersion, f.By)
+	case engine.Conflict:
+		return keyList(f.Keys) + " → portal resolve " + f.Path
+	case engine.Missing:
+		return "→ portal pull restores it"
+	}
+	return ""
+}
+
+func keyList(keys []string) string {
+	if len(keys) == 1 && keys[0] == "" {
+		return "whole file"
+	}
+	return strings.Join(keys, ", ")
+}
+
+func printChanges(out io.Writer, changes []engine.Change) {
+	if len(changes) == 0 {
+		return
+	}
+	tw := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+	for _, c := range changes {
+		detail := c.Detail
+		if c.Action == "conflict" {
+			detail = keyList(c.Keys) + " changed on both sides → portal resolve " + c.Path
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t%s\n", c.Path, c.Action, detail)
+	}
+	tw.Flush()
+}
+
+func newResolveCommand() *cobra.Command {
+	var name string
+	var mine, theirs, show bool
+	var keep []string
+	cmd := &cobra.Command{
+		Use:   "resolve <file>",
+		Short: "Settle a conflict, key by key",
+		Long: `Settle a conflict left by ` + "`portal pull`" + `. With no choice, shows what conflicts.
+
+  portal resolve .env                      # show the conflicting keys
+  portal resolve .env --mine               # keep this machine's values
+  portal resolve .env --theirs             # take the other machine's values
+  portal resolve .env --keep PORT=mine --keep STRIPE_KEY=theirs
+
+Values are masked unless you add --show. Then run ` + "`portal push`" + `.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out := cmd.OutOrStdout()
+			s, err := openSession(cmd.Context(), name)
+			if err != nil {
+				return err
+			}
+			paths, err := rootRelative(s.Project.Root, args)
+			if err != nil {
+				return err
+			}
+			path := paths[0]
+			if mine && theirs {
+				return fmt.Errorf("choose --mine or --theirs, not both")
+			}
+			choices := map[string]envfile.Side{}
+			for _, k := range keep {
+				key, side, ok := strings.Cut(k, "=")
+				switch {
+				case ok && side == "mine":
+					choices[key] = envfile.Mine
+				case ok && side == "theirs":
+					choices[key] = envfile.Theirs
+				default:
+					return fmt.Errorf("--keep %q: use KEY=mine or KEY=theirs", k)
+				}
+			}
+			if !mine && !theirs && len(choices) == 0 {
+				cs, err := s.Conflicts(path)
+				if err != nil {
+					return err
+				}
+				if len(cs) == 0 {
+					fmt.Fprintf(out, "%s has no conflict.\n", path)
+					return nil
+				}
+				return showConflicts(out, path, cs, show)
+			}
+			ch, err := s.Resolve(path, func(key string) envfile.Side {
+				if side, ok := choices[key]; ok {
+					return side
+				}
+				if mine {
+					return envfile.Mine
+				}
+				if theirs {
+					return envfile.Theirs
+				}
+				return envfile.Unresolved
+			})
+			if err != nil {
+				return err
+			}
+			printChanges(out, []engine.Change{ch})
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
+	cmd.Flags().BoolVar(&mine, "mine", false, "keep this machine's version of every conflicting key")
+	cmd.Flags().BoolVar(&theirs, "theirs", false, "take the other machine's version of every conflicting key")
+	cmd.Flags().StringArrayVar(&keep, "keep", nil, "KEY=mine or KEY=theirs (repeatable)")
+	cmd.Flags().BoolVar(&show, "show", false, "show values unmasked")
+	return cmd
+}
+
+func showConflicts(out io.Writer, path string, cs []engine.ConflictDetail, show bool) error {
+	view := mask
+	if show {
+		view = reveal
+	}
+	sort.Slice(cs, func(i, j int) bool { return cs[i].Key < cs[j].Key })
+	fmt.Fprintf(out, "%s: %d %s changed on both machines\n\n", path, len(cs), plural(len(cs), "key", "keys"))
+	tw := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(tw, "  key\tmine\ttheirs\twas")
+	for _, c := range cs {
+		key := c.Key
+		if key == "" {
+			key = "(whole file)"
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", key, view(c.Mine), view(c.Theirs), view(c.Base))
+	}
+	tw.Flush()
+	if !show {
+		fmt.Fprintf(out, "\nValues are masked; add --show to see them.")
+	}
+	fmt.Fprintf(out, "\nKeep one side with --mine / --theirs, or per key with --keep KEY=mine.\n")
+	return nil
+}
+
+func reveal(v *string) string {
+	if v == nil {
+		return "(deleted)"
+	}
+	return strconv.Quote(*v)
+}
+
+// mask shows enough of a secret to tell values apart, never all of it.
+func mask(v *string) string {
+	switch {
+	case v == nil:
+		return "(deleted)"
+	case *v == "":
+		return `""`
+	case len(*v) <= 6:
+		return strings.Repeat("•", len(*v))
+	default:
+		return (*v)[:4] + "…" + fmt.Sprintf(" (%d chars)", len(*v))
+	}
+}
+
+// runExec replaces the process with the child; tests swap it out.
+var runExec = inject.Exec
+
+func newRunCommand() *cobra.Command {
+	var name string
+	var files []string
+	var quiet bool
+	cmd := &cobra.Command{
+		Use:   "run [--file .env]... -- <command> [args...]",
+		Short: "Run a command with the project's secrets in its environment",
+		Long: `Run a command with the project's env files injected into its environment.
+Secrets are decrypted in memory and never written to disk, so this works on
+machines that only ever run agents:
+
+  portal run -- claude
+  portal run --file .env.production -- npm start
+
+Defaults to .env, then .env.local on top. Values from the files override
+the current environment.`,
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := openSession(cmd.Context(), name)
+			if err != nil {
+				return err
+			}
+			rel, err := rootRelative(s.Project.Root, files)
+			if err != nil {
+				return err
+			}
+			env, used, err := s.Env(rel)
+			if err != nil {
+				return err
+			}
+			if !quiet {
+				fmt.Fprintf(cmd.ErrOrStderr(), "portal: %d %s from %s\n", len(env), plural(len(env), "variable", "variables"), strings.Join(used, " + "))
+			}
+			return runExec(args, env, os.Environ())
+		},
+	}
+	cmd.Flags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
+	cmd.Flags().StringArrayVarP(&files, "file", "f", nil, "env file to inject (repeatable; later files win)")
+	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "don't print the injection summary")
+	return cmd
+}

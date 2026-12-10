@@ -1,0 +1,196 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/mohamed-aalabou/portal/internal/engine"
+	"github.com/mohamed-aalabou/portal/internal/home"
+)
+
+// Environment variables the CLI reads. Secrets come from the environment,
+// never flags, so they stay out of `ps` and shell history.
+const (
+	EnvRelay        = "PORTAL_RELAY"
+	EnvRegistration = "PORTAL_REGISTRATION_TOKEN"
+)
+
+func newLoginCommand() *cobra.Command {
+	var relayURL, account, name string
+	var noWait bool
+	var wait time.Duration
+	cmd := &cobra.Command{
+		Use:   "login",
+		Short: "Connect this machine to Portal",
+		Long: `Connect this machine to a relay.
+
+The first machine creates your account:
+  portal login --relay https://relay.example.com
+
+Every other machine joins it, then gets approved by one you already trust:
+  portal login --relay https://relay.example.com --account <id>
+
+Accounts on a private relay need $` + EnvRegistration + `.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			out := cmd.OutOrStdout()
+			h, err := home.Open()
+			if err != nil {
+				return err
+			}
+			if relayURL == "" {
+				relayURL = os.Getenv(EnvRelay)
+			}
+
+			// Already logged in (or pending): finish or show who we are.
+			if cfg, err := h.LoadConfig(); err == nil && relayURL == "" && account == "" {
+				if !cfg.Approved {
+					return waitForApproval(cmd.Context(), out, h, cfg.Relay, cfg.AccountID, name, noWait, wait)
+				}
+				e, err := engine.Load(cmd.Context(), h)
+				if err != nil {
+					return err
+				}
+				printIdentity(out, e)
+				return nil
+			}
+			if relayURL == "" {
+				return fmt.Errorf("which relay? pass --relay <url> (or set $%s)", EnvRelay)
+			}
+			if account != "" {
+				return waitForApproval(cmd.Context(), out, h, relayURL, account, name, noWait, wait)
+			}
+			e, err := engine.CreateAccount(cmd.Context(), h, relayURL, name, os.Getenv(EnvRegistration))
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "Created your Portal account. This machine is %s.\n\n", e.Device.Public().Name)
+			printIdentity(out, e)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&relayURL, "relay", "", "relay URL (default $"+EnvRelay+")")
+	cmd.Flags().StringVar(&account, "account", "", "join this existing account")
+	cmd.Flags().StringVar(&name, "name", "", "name for this machine (default: hostname)")
+	cmd.Flags().BoolVar(&noWait, "no-wait", false, "print the device card and exit instead of waiting for approval")
+	cmd.Flags().DurationVar(&wait, "wait", 10*time.Minute, "how long to wait for approval")
+	return cmd
+}
+
+func printIdentity(out io.Writer, e *engine.Engine) {
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(tw, "machine\t%s\n", e.Device.Public().Name)
+	fmt.Fprintf(tw, "account\t%s\n", e.Config.AccountID)
+	fmt.Fprintf(tw, "relay\t%s\n", e.Config.Relay)
+	fmt.Fprintf(tw, "machines\t%d\n", e.Chain.Active())
+	tw.Flush()
+	fmt.Fprintf(out, "\nAdd another machine: on it, run\n  portal login --relay %s --account %s\n", e.Config.Relay, e.Config.AccountID)
+}
+
+func waitForApproval(ctx context.Context, out io.Writer, h *home.Home, relayURL, account, name string, noWait bool, wait time.Duration) error {
+	e, card, err := engine.Join(ctx, h, relayURL, account, name)
+	if err != nil {
+		return err
+	}
+	if e != nil {
+		fmt.Fprintf(out, "This machine (%s) is approved.\n\n", e.Device.Public().Name)
+		printIdentity(out, e)
+		return nil
+	}
+	fmt.Fprintf(out, "This machine needs approval. On a machine that's already logged in, run:\n\n  portal device add %s\n\n", card)
+	if noWait {
+		fmt.Fprintln(out, "Then run `portal login` here again to finish.")
+		return nil
+	}
+	fmt.Fprintln(out, "Waiting for approval… (Ctrl-C to stop; run `portal login` later to finish)")
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return errors.New("still not approved; run `portal login` again once it is")
+		case <-tick.C:
+			e, err := engine.Load(ctx, h)
+			if errors.Is(err, engine.ErrPending) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "\nApproved. This machine (%s) is on your account.\n", e.Device.Public().Name)
+			return nil
+		}
+	}
+}
+
+func newDeviceCommand() *cobra.Command {
+	cmd := &cobra.Command{Use: "device", Short: "Manage the machines on your account"}
+	cmd.AddCommand(&cobra.Command{
+		Use:   "add <card>",
+		Short: "Approve a machine from its device card",
+		Long: `Approve a machine. Its card is printed by ` + "`portal login --account …`" + ` on that machine.
+Only approve cards you copied from the machine yourself: an approved
+machine can read every project's secrets.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			e, err := loadEngine(cmd.Context())
+			if err != nil {
+				return err
+			}
+			d, n, err := e.AddDevice(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Approved %s (%s). It can now read %d %s.\n", d.Name, d.ID[:8], n, plural(n, "project", "projects"))
+			return nil
+		},
+	}, &cobra.Command{
+		Use:   "ls",
+		Short: "List the machines on your account",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			e, err := loadEngine(cmd.Context())
+			if err != nil {
+				return err
+			}
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			for _, d := range e.Chain.Devices() {
+				me := ""
+				if d.ID == e.Device.ID() {
+					me = "this machine"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\n", d.Name, d.ID[:8], me)
+			}
+			return tw.Flush()
+		},
+	})
+	return cmd
+}
+
+func loadEngine(ctx context.Context) (*engine.Engine, error) {
+	h, err := home.Open()
+	if err != nil {
+		return nil, err
+	}
+	e, err := engine.Load(ctx, h)
+	if errors.Is(err, engine.ErrPending) {
+		return nil, errors.New("this machine is waiting for approval: run `portal login` to see its device card")
+	}
+	return e, err
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}

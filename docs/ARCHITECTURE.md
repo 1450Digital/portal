@@ -54,7 +54,8 @@ portal/
     keystore/            OS keychain + file fallback
     vault/               vault keys, membership, rotation
     envfile/             .env parser/writer that round-trips (order, comments, quotes) + key-level 3-way merge
-    sync/                log client, conflict detection, apply
+    engine/              client core: login, chain trust, vault views, pull/push/merge/resolve
+    home/                per-machine state dir ($PORTAL_HOME): config, encrypted log cache, checkouts
     project/             git remote normalisation, project identity, worktree detection
     daemon/              service lifecycle, watcher, LocalAPI server
     localapi/            API types shared by CLI and app
@@ -123,7 +124,7 @@ portal/
 | **M0** | Foundation: toolchains, Go module, monorepo, CI (lint, test, cross-compile darwin/linux × arm64/amd64), Tauri hello-world tray, `ui/` tokens | `make build` produces `portal` for 4 targets; the tray app opens with the v2 tokens |
 | **M1** ✓ | Crypto core + PROTOCOL.md: device keys, keystore, sealing, signed chain, vault keys | Unit tests with fixed test vectors; tampered chain, wrong device and replay are all rejected |
 | **M2** ✓ | Relay: device-signed requests, device registry, grants, signed vault log, WebSocket push, SQLite store, `portal relay`. OIDC sign-up gate deferred to the hosted relay | Two devices sync an encrypted file through a local relay (`internal/relay` tests, also against a live `portal relay --dev`) |
-| **M3** | CLI MVP: `login`, `init`, `push`, `pull`, `status`, `run`, plus the round-tripping `.env` parser and three-way merge | Laptop ↔ one VPS stay in sync; a conflict is detected and resolved from the CLI |
+| **M3** ✓ | CLI MVP: `login`, `device add/ls`, `init`, `add`, `status`, `pull`, `push`, `resolve`, `run`, plus the round-tripping `.env` parser and key-level three-way merge | Laptop ↔ VPS stay in sync and a conflict is resolved from the CLI (`cmd/portal` end-to-end test: real binary, real relay, two machines) |
 | **M4** | Pairing: `join` / `approve` with words + SPAKE2, inject-only mode | A fresh VPS goes from zero to running `portal run -- claude` in under 60 seconds |
 | **M5** | Daemon: background service, watcher, worktree auto-fill, shell hook, LocalAPI | A new worktree gets its `.env` with no command run |
 | **M6** | Desktop app: tray, Fleet, Project, Pairing, Conflict, Onboarding import (per DESIGN.md) | Every v2 screen works against the real LocalAPI |

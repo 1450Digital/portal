@@ -145,16 +145,28 @@ func TestOpenBackendSelection(t *testing.T) {
 	// macOS always uses the Keychain.
 	t.Setenv(EnvBackend, "")
 	keyring.MockInitWithError(errors.New("no dbus session"))
-	if s, _ := open(dir, "darwin"); s.Name() != "os keychain" {
+	if s, _ := open(dir, "", "darwin"); s.Name() != "os keychain" {
 		t.Errorf("darwin: got %q", s.Name())
 	}
 	// Headless Linux (no Secret Service reachable) falls back to the file.
-	if s, _ := open(dir, "linux"); s.Name() != "file "+filepath.Join(dir, fileName) {
+	if s, _ := open(dir, "", "linux"); s.Name() != "file "+filepath.Join(dir, fileName) {
 		t.Errorf("headless linux: got %q", s.Name())
 	}
 	// Linux desktop with a working Secret Service uses it.
 	keyring.MockInit()
-	if s, _ := open(dir, "linux"); s.Name() != "os keychain" {
+	if s, _ := open(dir, "", "linux"); s.Name() != "os keychain" {
 		t.Errorf("linux desktop: got %q", s.Name())
+	}
+}
+
+func TestKeychainAccountsAreSeparate(t *testing.T) {
+	keyring.MockInit()
+	a, b := Keychain{Account: "device-a"}, Keychain{Account: "device-b"}
+	a.Save([]byte("a"))
+	if _, err := b.Load(); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("accounts share an entry: %v", err)
+	}
+	if got, _ := a.Load(); string(got) != "a" {
+		t.Fatal("named account lost its secret")
 	}
 }

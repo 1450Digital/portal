@@ -36,12 +36,18 @@ type Store interface {
 
 // Open picks the best available backend. configDir is Portal's config
 // directory (e.g. ~/.config/portal) and is used only by the file backend.
-func Open(configDir string) (Store, error) { return open(configDir, runtime.GOOS) }
+func Open(configDir string) (Store, error) { return open(configDir, "", runtime.GOOS) }
 
-func open(configDir, goos string) (Store, error) {
+// OpenAccount is Open with a named keychain entry, so several Portal homes on
+// one machine (PORTAL_HOME) keep separate device keys.
+func OpenAccount(configDir, account string) (Store, error) {
+	return open(configDir, account, runtime.GOOS)
+}
+
+func open(configDir, account, goos string) (Store, error) {
 	switch b := os.Getenv(EnvBackend); b {
 	case "keychain":
-		return Keychain{}, nil
+		return Keychain{Account: account}, nil
 	case "file":
 		return &File{Dir: configDir}, nil
 	case "":
@@ -49,7 +55,7 @@ func open(configDir, goos string) (Store, error) {
 		return nil, fmt.Errorf("keystore: %s=%q: want keychain or file", EnvBackend, b)
 	}
 	if goos == "darwin" || keychainAvailable() {
-		return Keychain{}, nil
+		return Keychain{Account: account}, nil
 	}
 	// Headless Linux (a VPS): no Secret Service on the session bus.
 	return &File{Dir: configDir}, nil
@@ -75,13 +81,20 @@ func DefaultConfigDir() (string, error) {
 }
 
 // Keychain stores the secret in the OS keychain (macOS Keychain, or Secret
-// Service on Linux desktops).
-type Keychain struct{}
+// Service on Linux desktops). Account defaults to "device".
+type Keychain struct{ Account string }
+
+func (k Keychain) account() string {
+	if k.Account == "" {
+		return keychainAccount
+	}
+	return k.Account
+}
 
 func (Keychain) Name() string { return "os keychain" }
 
-func (Keychain) Load() ([]byte, error) {
-	s, err := keyring.Get(keychainService, keychainAccount)
+func (k Keychain) Load() ([]byte, error) {
+	s, err := keyring.Get(keychainService, k.account())
 	if errors.Is(err, keyring.ErrNotFound) {
 		return nil, ErrNotFound
 	}
@@ -95,15 +108,15 @@ func (Keychain) Load() ([]byte, error) {
 	return b, nil
 }
 
-func (Keychain) Save(secret []byte) error {
-	if err := keyring.Set(keychainService, keychainAccount, base64.StdEncoding.EncodeToString(secret)); err != nil {
+func (k Keychain) Save(secret []byte) error {
+	if err := keyring.Set(keychainService, k.account(), base64.StdEncoding.EncodeToString(secret)); err != nil {
 		return fmt.Errorf("keystore: writing keychain: %w", err)
 	}
 	return nil
 }
 
-func (Keychain) Delete() error {
-	err := keyring.Delete(keychainService, keychainAccount)
+func (k Keychain) Delete() error {
+	err := keyring.Delete(keychainService, k.account())
 	if errors.Is(err, keyring.ErrNotFound) {
 		return ErrNotFound
 	}

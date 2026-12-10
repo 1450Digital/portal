@@ -1,6 +1,6 @@
 # Portal Protocol v1: keys, device chain, vaults
 
-Status: M2 draft, 2026-12-10. Implemented in `internal/crypto`, `internal/devicechain`, `internal/vault`, `internal/vaultlog`, `internal/keystore`, `internal/relay`.
+Status: M2 draft, 2026-12-10. Implemented in `internal/crypto`, `internal/devicechain`, `internal/vault`, `internal/vaultlog`, `internal/keystore`, `internal/relay`, `internal/engine`.
 Golden vectors: `internal/crypto/testdata/vectors.json`. Any other implementation (Rust, TypeScript) must reproduce them byte for byte.
 
 **Security goal:** a relay that is fully compromised (database, code, TLS) can delay or withhold data, but it can **not** read secrets, add a device, swap a vault key, or roll a client back to an older device list or key without being detected.
@@ -187,6 +187,12 @@ A verifier holding a verified ChainState checks each entry against the previous 
 4. **Epochs.** The first entry has epoch 1 and is not a `rotate`. A `rotate` has `epoch = previous.epoch + 1`, `base_version = 0` and an empty ciphertext. `put` and `delete` keep `previous.epoch` and carry a non-empty ciphertext.
 
 **Revocation.** After revoking device D at chain seq `r`, an honest device appends a `rotate` with `chain_seq ≥ r` (§5.3). Rule 2 then forces every later entry to `chain_seq ≥ r`, and rule 3 rejects D's signatures from that point on. Until that rotate lands, D can still write. That is the same window in which it still holds the key.
+
+### 5.5 Reserved paths
+
+Paths under `.portal/` hold Portal's own metadata. Clients never write them to disk.
+
+- `.portal/project.json` (`{"project_id": "github.com/acme/api"}`) is the vault's first entry. It is how every machine maps a checkout to its vault without the relay learning project names.
 
 ## 6. Local key storage
 

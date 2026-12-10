@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
@@ -133,6 +134,16 @@ func (s *State) Device(id string) (pcrypto.DevicePublic, bool) {
 
 // Active returns the number of active devices.
 func (s *State) Active() int { return len(s.active) }
+
+// Devices returns the active devices in the order they were added.
+func (s *State) Devices() []pcrypto.DevicePublic {
+	out := make([]pcrypto.DevicePublic, 0, len(s.active))
+	for _, d := range s.active {
+		out = append(out, d)
+	}
+	sort.Slice(out, func(i, j int) bool { return s.history[out[i].ID].added < s.history[out[j].ID].added })
+	return out
+}
 
 // ActiveAt returns the device if it was active at chain sequence seq: added at
 // or before seq and not revoked at or before seq. Used to check log entries

@@ -1,0 +1,292 @@
+// Package engine is the client side of Portal: it binds this machine to an
+// account, keeps a verified view of the device chain and vault logs, and
+// syncs project files. The CLI (and later the daemon) are thin shells over it.
+//
+// Trust rule: nothing from the relay is used until it has been verified
+// against the pinned account and the last verified chain checkpoint.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
+	"github.com/mohamed-aalabou/portal/internal/devicechain"
+	"github.com/mohamed-aalabou/portal/internal/home"
+	"github.com/mohamed-aalabou/portal/internal/keystore"
+	"github.com/mohamed-aalabou/portal/internal/relayclient"
+	"github.com/mohamed-aalabou/portal/internal/vault"
+)
+
+// Errors the CLI turns into guidance.
+var (
+	ErrPending      = errors.New("this machine is waiting to be approved")
+	ErrRemoved      = errors.New("this machine is no longer on the account (it was removed, or the relay refuses it)")
+	ErrAlreadyIn    = errors.New("already logged in")
+	ErrChainInvalid = errors.New("SECURITY: the relay served a device list that does not verify")
+)
+
+// Engine is a logged-in machine.
+type Engine struct {
+	Home   *home.Home
+	Config *home.Config
+	Device *pcrypto.DeviceKeys
+	Client *relayclient.Client
+	Chain  *devicechain.State
+	Now    func() time.Time
+}
+
+// Load opens the logged-in machine and verifies the current device chain.
+func Load(ctx context.Context, h *home.Home) (*Engine, error) {
+	cfg, err := h.LoadConfig()
+	if err != nil {
+		return nil, err
+	}
+	e, err := build(h, cfg, "")
+	if err != nil {
+		return nil, err
+	}
+	if !cfg.Approved {
+		if err := e.SyncChain(ctx); err != nil {
+			if errors.Is(err, ErrRemoved) {
+				return nil, ErrPending
+			}
+			return nil, err
+		}
+		cfg.Approved = true
+		return e, h.SaveConfig(cfg)
+	}
+	return e, e.SyncChain(ctx)
+}
+
+func build(h *home.Home, cfg *home.Config, name string) (*Engine, error) {
+	dev, err := loadOrCreateDevice(h, name)
+	if err != nil {
+		return nil, err
+	}
+	c, err := relayclient.New(cfg.Relay, dev, cfg.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{Home: h, Config: cfg, Device: dev, Client: c, Now: time.Now}, nil
+}
+
+func loadOrCreateDevice(h *home.Home, name string) (*pcrypto.DeviceKeys, error) {
+	ks, err := h.Keystore()
+	if err != nil {
+		return nil, err
+	}
+	secret, err := ks.Load()
+	if err == nil {
+		return pcrypto.UnmarshalDeviceSecret(secret)
+	}
+	if !errors.Is(err, keystore.ErrNotFound) {
+		return nil, err
+	}
+	if name == "" {
+		name = DefaultDeviceName()
+	}
+	dev, err := pcrypto.GenerateDevice(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := ks.Save(dev.MarshalSecret()); err != nil {
+		return nil, err
+	}
+	return dev, nil
+}
+
+var nameSanitizer = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+
+// DefaultDeviceName is the hostname, cleaned up.
+func DefaultDeviceName() string {
+	h, err := os.Hostname()
+	if err != nil || h == "" {
+		return "machine"
+	}
+	h = strings.TrimSuffix(strings.TrimSuffix(h, ".local"), ".lan")
+	return strings.ToLower(strings.Trim(nameSanitizer.ReplaceAllString(h, "-"), "-"))
+}
+
+// CreateAccount makes this machine the first device of a new account.
+func CreateAccount(ctx context.Context, h *home.Home, relayURL, name, token string) (*Engine, error) {
+	if cfg, err := h.LoadConfig(); err == nil {
+		return nil, fmt.Errorf("%w to account %s", ErrAlreadyIn, cfg.AccountID)
+	}
+	cfg := &home.Config{Relay: relayURL, Vaults: map[string]string{}}
+	e, err := build(h, cfg, name)
+	if err != nil {
+		return nil, err
+	}
+	g := devicechain.Genesis(e.Device, e.Now())
+	acct, err := e.Client.CreateAccount(ctx, g, token)
+	if err != nil {
+		return nil, err
+	}
+	cfg.AccountID, cfg.DeviceName, cfg.Approved = acct, e.Device.Public().Name, true
+	if err := e.SyncChain(ctx); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+// Join binds this machine to an existing account. It returns the device
+// card to approve on a trusted machine; e is nil until approval.
+func Join(ctx context.Context, h *home.Home, relayURL, account, name string) (e *Engine, card string, err error) {
+	if raw, err := pcrypto.DecodeID(account); err != nil || len(raw) != 32 {
+		return nil, "", fmt.Errorf("%q is not an account id", account)
+	}
+	cfg, err := h.LoadConfig()
+	switch {
+	case err == nil && cfg.AccountID != account:
+		return nil, "", fmt.Errorf("%w to account %s", ErrAlreadyIn, cfg.AccountID)
+	case err == nil && cfg.Relay != relayURL:
+		return nil, "", fmt.Errorf("%w via relay %s", ErrAlreadyIn, cfg.Relay)
+	case errors.Is(err, home.ErrNotLoggedIn):
+		cfg = &home.Config{Relay: relayURL, AccountID: account, Vaults: map[string]string{}}
+	case err != nil:
+		return nil, "", err
+	}
+	if e, err = build(h, cfg, name); err != nil {
+		return nil, "", err
+	}
+	cfg.DeviceName = e.Device.Public().Name
+	if err := h.SaveConfig(cfg); err != nil {
+		return nil, "", err
+	}
+	card = Card(e.Device.Public())
+	if e, err = Load(ctx, h); errors.Is(err, ErrPending) {
+		return nil, card, nil
+	}
+	return e, card, err
+}
+
+// SyncChain fetches the device chain and accepts it only if it verifies
+// against the pinned account and extends the last checkpoint.
+func (e *Engine) SyncChain(ctx context.Context) error {
+	links, err := e.Client.Chain(ctx)
+	if err != nil {
+		var api *relayclient.APIError
+		if errors.As(err, &api) && api.Status == 401 {
+			return ErrRemoved
+		}
+		return err
+	}
+	var st *devicechain.State
+	if cp := e.Config.Checkpoint; cp != nil {
+		st, err = devicechain.VerifyExtends(links, *cp)
+	} else {
+		st, err = devicechain.Verify(links, e.Config.AccountID)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrChainInvalid, err)
+	}
+	if _, ok := st.Device(e.Device.ID()); !ok {
+		return ErrRemoved
+	}
+	e.Chain = st
+	cp := st.Checkpoint()
+	if e.Config.Checkpoint == nil || *e.Config.Checkpoint != cp {
+		e.Config.Checkpoint = &cp
+		return e.Home.SaveConfig(e.Config)
+	}
+	return nil
+}
+
+const cardPrefix = "portal-device:"
+
+// Card encodes a device's public identity for copy-paste approval.
+func Card(d pcrypto.DevicePublic) string {
+	return cardPrefix + pcrypto.EncodeID(pcrypto.Enc("portal/v1/card", d.ID, d.Name, d.SignPub, d.BoxPub))
+}
+
+// ParseCard decodes and validates a device card.
+func ParseCard(s string) (pcrypto.DevicePublic, error) {
+	raw, ok := strings.CutPrefix(strings.TrimSpace(s), cardPrefix)
+	if !ok {
+		return pcrypto.DevicePublic{}, fmt.Errorf("not a device card (they start with %q)", cardPrefix)
+	}
+	b, err := pcrypto.DecodeID(raw)
+	if err != nil {
+		return pcrypto.DevicePublic{}, fmt.Errorf("device card is damaged: %w", err)
+	}
+	dec := pcrypto.NewDecoder(b)
+	label := dec.Text()
+	d := pcrypto.DevicePublic{ID: dec.Text(), Name: dec.Text(), SignPub: dec.Bytes(), BoxPub: dec.Bytes()}
+	if err := dec.Finish(); err != nil || label != "portal/v1/card" {
+		return pcrypto.DevicePublic{}, errors.New("device card is damaged")
+	}
+	if err := d.Validate(); err != nil {
+		return pcrypto.DevicePublic{}, fmt.Errorf("device card does not verify: %w", err)
+	}
+	return d, nil
+}
+
+// AddDevice approves a device card: it signs the device onto the chain and
+// hands it the key of every vault this machine can read.
+func (e *Engine) AddDevice(ctx context.Context, card string) (pcrypto.DevicePublic, int, error) {
+	d, err := ParseCard(card)
+	if err != nil {
+		return d, 0, err
+	}
+	if _, ok := e.Chain.Device(d.ID); !ok {
+		for attempt := 0; ; attempt++ {
+			l, err := e.Chain.NewAdd(e.Device, d, e.Now())
+			if err != nil {
+				return d, 0, err
+			}
+			err = e.Client.AppendLink(ctx, l)
+			if _, conflict := relayclient.IsConflict(err); conflict && attempt < 2 {
+				if err := e.SyncChain(ctx); err != nil {
+					return d, 0, err
+				}
+				continue
+			}
+			if err != nil {
+				return d, 0, err
+			}
+			break
+		}
+		if err := e.SyncChain(ctx); err != nil {
+			return d, 0, err
+		}
+	}
+	n, err := e.grantAll(ctx, d)
+	return d, n, err
+}
+
+// grantAll gives d the current key of every vault this machine can open.
+func (e *Engine) grantAll(ctx context.Context, d pcrypto.DevicePublic) (int, error) {
+	vs, err := e.Client.Vaults(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, info := range vs {
+		v, err := e.OpenVault(ctx, info.VaultID)
+		if errors.Is(err, ErrNoAccess) {
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		k, err := v.currentKey()
+		if err != nil {
+			return n, err
+		}
+		g, err := k.GrantTo(e.Device, d)
+		if err != nil {
+			return n, err
+		}
+		if err := e.Client.PutGrants(ctx, v.ID, []vault.Grant{g}); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}

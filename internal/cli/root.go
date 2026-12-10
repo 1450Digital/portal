@@ -24,6 +24,15 @@ func NewRootCommand() *cobra.Command {
 
 	root.AddCommand(
 		newVersionCommand(),
+		newLoginCommand(),
+		newInitCommand(),
+		newAddCommand(),
+		newStatusCommand(),
+		newPullCommand(),
+		newPushCommand(),
+		newResolveCommand(),
+		newRunCommand(),
+		newDeviceCommand(),
 		notYet("daemon", "Run the background sync service", "M5"),
 		newRelayCommand(),
 	)

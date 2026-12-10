@@ -30,6 +30,28 @@ npm install     # JS workspaces (ui, app)
 make app-dev    # desktop app with hot reload
 ```
 
+## Try it
+
+```bash
+./bin/portal relay --dev                          # terminal 1: a local relay
+
+cd ~/code/your-repo                               # terminal 2: your laptop
+portal login --relay http://127.0.0.1:8740
+portal init                                       # finds untracked .env files
+
+# another machine (or another PORTAL_HOME on this one):
+portal login --relay http://127.0.0.1:8740 --account <id>   # prints a device card
+# back on the laptop:
+portal device add portal-device:…
+
+portal pull                                       # on the new machine
+portal run -- claude                              # secrets injected, nothing on disk
+```
+
+Day to day: `portal status`, `portal push`, `portal pull` (merges `.env` key by key), `portal resolve .env`.
+
+## Relay
+
 Run a local relay (stores only ciphertext; open registration, loopback only):
 
 ```bash

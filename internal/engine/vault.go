@@ -1,0 +1,320 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/mohamed-aalabou/portal/internal/home"
+	"github.com/mohamed-aalabou/portal/internal/relayclient"
+	"github.com/mohamed-aalabou/portal/internal/relayproto"
+	"github.com/mohamed-aalabou/portal/internal/vault"
+	"github.com/mohamed-aalabou/portal/internal/vaultlog"
+)
+
+// Vault errors.
+var (
+	ErrNoAccess   = errors.New("this machine has no key for the vault")
+	ErrMoved      = errors.New("the vault changed while writing")
+	ErrLogInvalid = errors.New("SECURITY: the relay served a vault log that does not verify")
+)
+
+// ReservedPrefix holds Portal's own metadata inside a vault. Never written
+// to disk.
+const ReservedPrefix = ".portal/"
+
+const projectMetaPath = ".portal/project.json"
+
+type projectMeta struct {
+	ProjectID string `json:"project_id"`
+}
+
+// Version is one decrypted log entry. Content lives in memory only.
+type Version struct {
+	Seq     uint64
+	Op      vaultlog.Op
+	Path    string
+	Content []byte
+	Author  string
+	At      time.Time
+	Base    uint64
+}
+
+// Vault is a verified, decrypted view of one vault's log.
+type Vault struct {
+	ID        string
+	ProjectID string
+
+	e        *Engine
+	keys     map[uint64]*vault.Key
+	entries  []vaultlog.Entry
+	head     vaultlog.Head
+	versions []*Version // versions[i].Seq == i+1
+	latest   map[string]*Version
+}
+
+// Head returns the newest log seq.
+func (v *Vault) Head() uint64 { return v.head.Seq }
+
+// At returns the version at seq, or nil.
+func (v *Vault) At(seq uint64) *Version {
+	if seq == 0 || seq > uint64(len(v.versions)) {
+		return nil
+	}
+	return v.versions[seq-1]
+}
+
+// FileVersion numbers versions per file: the first version of path is 1,
+// whatever its position in the vault-wide log.
+func (v *Vault) FileVersion(path string, seq uint64) int {
+	n := 0
+	for _, ver := range v.versions {
+		if ver.Seq > seq {
+			break
+		}
+		if ver.Path == path {
+			n++
+		}
+	}
+	return n
+}
+
+// Latest returns the newest version of path (possibly a delete), or nil.
+func (v *Vault) Latest(path string) *Version { return v.latest[path] }
+
+// Paths lists the user files in the vault, excluding deleted and reserved ones.
+func (v *Vault) Paths() []string {
+	var out []string
+	for p, ver := range v.latest {
+		if ver.Op == vaultlog.OpPut && !strings.HasPrefix(p, ReservedPrefix) {
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// DeviceName resolves an author ID for display.
+func (v *Vault) DeviceName(id string) string {
+	for _, d := range v.e.Chain.Devices() {
+		if d.ID == id {
+			return d.Name
+		}
+	}
+	return id[:8]
+}
+
+func (v *Vault) currentKey() (*vault.Key, error) {
+	epoch := v.head.Epoch
+	if v.head.Seq == 0 {
+		epoch = 1
+	}
+	k := v.keys[epoch]
+	if k == nil {
+		return nil, fmt.Errorf("%w (epoch %d)", ErrNoAccess, epoch)
+	}
+	return k, nil
+}
+
+// OpenVault loads a vault: grants are checked against the verified chain,
+// the cached log is re-verified, and new entries are fetched, verified and
+// decrypted. A cached log the relay's new entries don't extend is a fork and
+// is refused.
+func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
+	grants, err := e.Client.Grants(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(grants, func(i, j int) bool { return grants[i].Epoch < grants[j].Epoch })
+	v := &Vault{ID: id, e: e, keys: map[uint64]*vault.Key{}, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+	for _, g := range grants {
+		k, err := vault.Accept(g, e.Device, e.Chain, 0)
+		if err != nil {
+			return nil, fmt.Errorf("SECURITY: refusing a vault key for %s: %w", id, err)
+		}
+		v.keys[g.Epoch] = k
+	}
+	if len(v.keys) == 0 {
+		return nil, ErrNoAccess
+	}
+
+	cache, err := e.Home.LoadVault(id)
+	if err != nil {
+		// It is only a cache of what the relay holds: rebuild it.
+		cache = &home.VaultCache{}
+	}
+	for i := range cache.Entries {
+		if err := v.apply(&cache.Entries[i]); err != nil {
+			// The local cache no longer verifies (edited on disk, or written
+			// by an older build). Start over from the relay.
+			v = &Vault{ID: id, e: e, keys: v.keys, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+			break
+		}
+	}
+	cached := len(v.entries)
+	if err := v.fetch(ctx); err != nil {
+		return nil, err
+	}
+	if len(v.entries) != cached {
+		if err := e.Home.SaveVault(id, &home.VaultCache{Entries: v.entries}); err != nil {
+			return nil, err
+		}
+	}
+	if meta := v.Latest(projectMetaPath); meta != nil {
+		var m projectMeta
+		if json.Unmarshal(meta.Content, &m) == nil {
+			v.ProjectID = m.ProjectID
+		}
+	}
+	return v, nil
+}
+
+// fetch pulls and applies every entry after the current head.
+func (v *Vault) fetch(ctx context.Context) error {
+	for {
+		page, err := v.e.Client.Log(ctx, v.ID, v.head.Seq, relayproto.MaxLogLimit)
+		if err != nil {
+			return err
+		}
+		for i := range page {
+			if err := v.apply(&page[i]); err != nil {
+				return err
+			}
+		}
+		if len(page) < relayproto.MaxLogLimit {
+			return nil
+		}
+	}
+}
+
+// apply verifies and decrypts one entry on top of the current head.
+func (v *Vault) apply(en *vaultlog.Entry) error {
+	h, err := vaultlog.Verify(en, v.ID, v.head, v.e.Chain)
+	if err != nil {
+		return fmt.Errorf("%w: entry %d: %v", ErrLogInvalid, en.Seq, err)
+	}
+	ver := &Version{Seq: en.Seq, Op: en.Op, Author: en.AuthorID, At: time.Unix(en.IssuedAt, 0), Base: en.BaseVersion}
+	if en.Op != vaultlog.OpRotate {
+		k := v.keys[en.Epoch]
+		if k == nil {
+			return fmt.Errorf("%w (epoch %d)", ErrNoAccess, en.Epoch)
+		}
+		if ver.Path, ver.Content, err = k.OpenFile(en.Seq, en.Ciphertext); err != nil {
+			return fmt.Errorf("%w: entry %d does not decrypt: %v", ErrLogInvalid, en.Seq, err)
+		}
+		v.latest[ver.Path] = ver
+	}
+	v.entries = append(v.entries, *en)
+	v.versions = append(v.versions, ver)
+	v.head = h
+	return nil
+}
+
+// write seals and appends one version. On a sequence race it returns ErrMoved;
+// refresh the vault and decide again.
+func (v *Vault) write(ctx context.Context, op vaultlog.Op, path string, content []byte, base uint64) (*Version, error) {
+	k, err := v.currentKey()
+	if err != nil {
+		return nil, err
+	}
+	ct, err := k.SealFile(v.head.Seq+1, path, content)
+	if err != nil {
+		return nil, err
+	}
+	en := vaultlog.Sign(v.e.Device, v.ID, v.head, v.e.Chain.Seq,
+		vaultlog.Draft{Op: op, Epoch: k.Epoch, BaseVersion: base, Ciphertext: ct}, v.e.Now())
+	if err := v.e.Client.Append(ctx, en); err != nil {
+		if _, ok := relayclient.IsConflict(err); ok {
+			return nil, ErrMoved
+		}
+		return nil, err
+	}
+	if err := v.apply(&en); err != nil {
+		return nil, err
+	}
+	if err := v.e.Home.SaveVault(v.ID, &home.VaultCache{Entries: v.entries}); err != nil {
+		return nil, err
+	}
+	return v.versions[len(v.versions)-1], nil
+}
+
+// refresh pulls entries written since the vault was opened.
+func (v *Vault) refresh(ctx context.Context) error {
+	n := len(v.entries)
+	if err := v.fetch(ctx); err != nil {
+		return err
+	}
+	if len(v.entries) != n {
+		return v.e.Home.SaveVault(v.ID, &home.VaultCache{Entries: v.entries})
+	}
+	return nil
+}
+
+// CreateVault makes a vault for a project and grants it to every device.
+func (e *Engine) CreateVault(ctx context.Context, projectID string) (*Vault, error) {
+	id, err := vault.NewVaultID()
+	if err != nil {
+		return nil, err
+	}
+	if err := e.Client.CreateVault(ctx, id); err != nil {
+		return nil, err
+	}
+	k, err := vault.NewKey(id, 1)
+	if err != nil {
+		return nil, err
+	}
+	var grants []vault.Grant
+	for _, d := range e.Chain.Devices() {
+		g, err := k.GrantTo(e.Device, d)
+		if err != nil {
+			return nil, err
+		}
+		grants = append(grants, g)
+	}
+	if err := e.Client.PutGrants(ctx, id, grants); err != nil {
+		return nil, err
+	}
+	v := &Vault{ID: id, ProjectID: projectID, e: e, keys: map[uint64]*vault.Key{1: k}, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+	meta, _ := json.Marshal(projectMeta{ProjectID: projectID})
+	if _, err := v.write(ctx, vaultlog.OpPut, projectMetaPath, meta, 0); err != nil {
+		return nil, err
+	}
+	e.Config.Vaults[id] = projectID
+	return v, e.Home.SaveConfig(e.Config)
+}
+
+// FindVault returns the vault for a project, or nil if none exists yet. The
+// project of each vault is learned once, by decrypting its metadata, and
+// remembered in the config.
+func (e *Engine) FindVault(ctx context.Context, projectID string) (*Vault, error) {
+	vs, err := e.Client.Vaults(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, info := range vs {
+		if known, ok := e.Config.Vaults[info.VaultID]; ok && known != projectID {
+			continue
+		}
+		v, err := e.OpenVault(ctx, info.VaultID)
+		if errors.Is(err, ErrNoAccess) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if e.Config.Vaults[info.VaultID] != v.ProjectID {
+			e.Config.Vaults[info.VaultID] = v.ProjectID
+			if err := e.Home.SaveConfig(e.Config); err != nil {
+				return nil, err
+			}
+		}
+		if v.ProjectID == projectID {
+			return v, nil
+		}
+	}
+	return nil, nil
+}
