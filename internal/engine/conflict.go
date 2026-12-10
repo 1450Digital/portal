@@ -1,0 +1,116 @@
+package engine
+
+import (
+	"sort"
+	"time"
+
+	"github.com/mohamed-aalabou/portal/internal/envfile"
+	"github.com/mohamed-aalabou/portal/internal/project"
+)
+
+// ConflictView describes a conflict for display, values masked.
+type ConflictView struct {
+	Root      string        `json:"root"`
+	Path      string        `json:"path"`
+	Project   string        `json:"project"`
+	Me        string        `json:"me"`
+	Them      string        `json:"them"` // who wrote the conflicting version
+	ThemAt    time.Time     `json:"them_at"`
+	BaseAt    time.Time     `json:"base_at"`
+	Keys      []ConflictKey `json:"keys"`   // need a decision
+	Merged    []MergedKey   `json:"merged"` // resolved automatically
+	Unchanged int           `json:"unchanged"`
+}
+
+// ConflictKey is one key both sides changed. Values are masked; Absent
+// means the side deleted the key.
+type ConflictKey struct {
+	Key    string `json:"key"`
+	Base   string `json:"base"`
+	Mine   string `json:"mine"`
+	Theirs string `json:"theirs"`
+}
+
+// MergedKey is a key only one side changed.
+type MergedKey struct {
+	Key  string `json:"key"`
+	How  string `json:"how"`  // added, changed, removed
+	From string `json:"from"` // device name
+}
+
+func maskPtr(v *string) string {
+	if v == nil {
+		return "(not set)"
+	}
+	return Mask(*v)
+}
+
+// ConflictView explains a conflicted file, or returns nil if path has none.
+func (s *Session) ConflictView(path string) (*ConflictView, error) {
+	in, err := s.inspect(path)
+	if err != nil || in == nil || in.State != Conflict {
+		return nil, err
+	}
+	theirs := s.Vault.At(in.st.Conflict)
+	if theirs == nil {
+		return nil, nil
+	}
+	cv := &ConflictView{
+		Root: s.Project.Root, Path: path, Project: s.Project.ID,
+		Me: s.e.Device.Public().Name, Them: s.Vault.DeviceName(theirs.Author), ThemAt: theirs.At,
+	}
+	if b := s.Vault.At(in.st.Seq); b != nil {
+		cv.BaseAt = b.At
+	}
+	_, cs := merge(path, in.base, in.disk, theirs.Content, nil)
+	conflicted := map[string]bool{}
+	for _, c := range cs {
+		conflicted[c.Key] = true
+		key := c.Key
+		if key == "" {
+			key = "(whole file)"
+		}
+		cv.Keys = append(cv.Keys, ConflictKey{Key: key, Base: maskPtr(c.Base), Mine: maskPtr(c.Mine), Theirs: maskPtr(c.Theirs)})
+	}
+	if !project.IsEnvFormat(path) {
+		return cv, nil
+	}
+	base := envfile.Parse(in.base).Map()
+	mine := envfile.Parse(in.disk).Map()
+	them := envfile.Parse(theirs.Content).Map()
+	keys := map[string]bool{}
+	for _, m := range []map[string]string{base, mine, them} {
+		for k := range m {
+			keys[k] = true
+		}
+	}
+	how := func(k string, side map[string]string) string {
+		b, inBase := base[k]
+		v, inSide := side[k]
+		switch {
+		case !inBase && inSide:
+			return "added"
+		case inBase && !inSide:
+			return "removed"
+		case b != v:
+			return "changed"
+		}
+		return ""
+	}
+	for k := range keys {
+		if conflicted[k] {
+			continue
+		}
+		hm, ht := how(k, mine), how(k, them)
+		switch {
+		case hm == "" && ht == "":
+			cv.Unchanged++
+		case ht != "":
+			cv.Merged = append(cv.Merged, MergedKey{Key: k, How: ht, From: cv.Them})
+		default:
+			cv.Merged = append(cv.Merged, MergedKey{Key: k, How: hm, From: cv.Me})
+		}
+	}
+	sort.Slice(cv.Merged, func(i, j int) bool { return cv.Merged[i].Key < cv.Merged[j].Key })
+	return cv, nil
+}

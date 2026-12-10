@@ -1,0 +1,205 @@
+import { Laptop, Plus, RefreshCw, Server } from "lucide-react";
+import { Button, SectionHeader, StatusSquare, type Tone } from "@portal/ui";
+import type { Overlay, Route } from "../App";
+import { type Cell, type FileChange, type Model, type Status, ago, changeKeys, machineOnline, plural, shortProject } from "../api";
+import { Stat, Topbar } from "./common";
+
+const cellTone: Record<Cell["state"], Tone> = { synced: "ok", behind: "warn", conflict: "danger", none: "empty" };
+
+export function Fleet({
+  status,
+  model,
+  go,
+  open,
+  refresh,
+}: {
+  status: Status;
+  model: Model;
+  go: (r: Route) => void;
+  open: (o: Overlay) => void;
+  refresh: () => void;
+}) {
+  const machines = model.machines ?? [];
+  const projects = model.projects ?? [];
+  const conflicts = model.conflicts ?? [];
+  const seen = (m: { last_seen?: string }) => !!m.last_seen && !m.last_seen.startsWith("0001");
+  const online = machines.filter(machineOnline);
+  const offline = machines.filter((m) => !machineOnline(m) && seen(m));
+  const fresh = machines.filter((m) => !machineOnline(m) && !seen(m));
+  const machinesNote = [
+    `${online.length} online`,
+    offline.length > 0 && `${offline.length} offline ${ago(offline[0].last_seen)}`,
+    fresh.length > 0 && `${fresh.length} not synced yet`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const secrets = projects.reduce((n, p) => n + p.secrets, 0);
+  const relayHost = (() => {
+    try {
+      return new URL(status.relay).host;
+    } catch {
+      return status.relay;
+    }
+  })();
+
+  return (
+    <>
+      <Topbar crumbs={["personal", "fleet"]}>
+        <Button variant="ghost" icon={<RefreshCw size={13} />} onClick={refresh}>
+          Sync now
+        </Button>
+        <Button icon={<Plus size={14} />} onClick={() => open({ kind: "add-machine" })}>
+          Add machine
+        </Button>
+      </Topbar>
+      <div className="content">
+        <div className="heading">
+          <h1 className="p-title">Fleet</h1>
+          <p className="p-desc">Every machine your agents run on, and whether it matches the others.</p>
+        </div>
+
+        <div className="stats">
+          <Stat
+            label="machines"
+            value={machines.length}
+            note={machinesNote}
+          />
+          <Stat label="secrets" value={secrets} note={`across ${plural(projects.length, "project")}`} />
+          <Stat
+            label="last sync"
+            value={status.offline ? "—" : ago(status.last_sync)}
+            note={status.offline ? "relay unreachable, using cache" : `relay · ${relayHost}`}
+          />
+          {conflicts.length > 0 ? (
+            <Stat
+              label="conflicts"
+              value={conflicts.length}
+              tone="danger"
+              note={`${shortProject(conflicts[0].project)}/${conflicts[0].path}  Review →`}
+              onNote={() => open({ kind: "conflict", ref: conflicts[0] })}
+            />
+          ) : (
+            <Stat label="conflicts" value={0} note="all clear" />
+          )}
+        </div>
+
+        <section>
+          <SectionHeader
+            index="01"
+            tone="ok"
+            title="Sync map"
+            hint="projects × machines"
+            right={
+              <span className="legend">
+                <span><StatusSquare tone="ok" /> synced</span>
+                <span><StatusSquare tone="warn" /> behind</span>
+                <span><StatusSquare tone="danger" /> conflict</span>
+                <span><StatusSquare tone="empty" /> not there</span>
+              </span>
+            }
+          />
+          {projects.length === 0 ? (
+            <div className="empty">
+              <span className="p-secondary">No projects yet.</span>
+              <button className="link p-secondary" onClick={() => open({ kind: "import" })}>
+                Import env files from this Mac →
+              </button>
+            </div>
+          ) : (
+            <div className="syncmap" style={{ gridTemplateColumns: `minmax(200px, 1.4fr) repeat(${machines.length}, minmax(120px, 1fr))` }}>
+              <div className="syncmap-head" />
+              {machines.map((m) => (
+                <div key={m.id} className="syncmap-head syncmap-machine">
+                  <span className="syncmap-machine-name">
+                    {m.self ? <Laptop size={13} /> : <Server size={13} />}
+                    <span style={{ color: machineOnline(m) ? "var(--text)" : "var(--text-4)" }}>{m.name}</span>
+                  </span>
+                  <span className="p-label">
+                    {m.self ? "this machine" : machineOnline(m) ? `seen ${ago(m.last_seen)} ago` : m.last_seen && !m.last_seen.startsWith("0001") ? `offline ${ago(m.last_seen)}` : "not synced yet"}
+                  </span>
+                </div>
+              ))}
+              {projects.map((p) => (
+                <Row key={p.vault_id}>
+                  <button className="syncmap-project" onClick={() => go({ view: "project", id: p.id })}>
+                    <span style={{ fontWeight: 500 }}>{p.name}</span>
+                    <span className="p-label">
+                      {plural(p.files?.length ?? 0, "file")} · {plural(p.secrets, "secret")}
+                    </span>
+                  </button>
+                  {machines.map((m) => {
+                    const c = p.sync[m.id] ?? { state: "none" };
+                    const conflict = m.self ? conflicts.find((x) => x.project === p.id) : undefined;
+                    return (
+                      <div key={m.id} className="syncmap-cell">
+                        <StatusSquare tone={cellTone[c.state]} size={14} />
+                        {c.state === "behind" && <span className="p-label" style={{ color: "var(--warn)" }}>{c.behind} behind</span>}
+                        {c.state === "conflict" && (
+                          <button
+                            className="p-label link"
+                            style={{ color: "var(--danger)" }}
+                            onClick={() => conflict && open({ kind: "conflict", ref: conflict })}
+                          >
+                            conflict
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </Row>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section>
+          <SectionHeader index="02" tone="agent" title="Activity" hint={status.live ? "live" : "every minute"} />
+          <ActivityList items={(model.history ?? []).slice(0, 8)} />
+        </section>
+      </div>
+    </>
+  );
+}
+
+function Row({ children }: { children: React.ReactNode }) {
+  return <>{children}</>;
+}
+
+export function changeTone(c: FileChange): Tone {
+  if (c.op === "delete" || (c.removed?.length ?? 0) > 0) return "danger";
+  if ((c.changed?.length ?? 0) > 0) return "warn";
+  return "ok";
+}
+
+export function describe(c: FileChange): { subject: string; verb: string } {
+  if (c.op === "delete") return { subject: c.path, verb: "deleted" };
+  const keys = changeKeys(c);
+  if (keys.length === 0) return { subject: c.path, verb: "updated" };
+  const verb = c.added?.length && !c.changed?.length && !c.removed?.length ? "added" : c.removed?.length && !c.added?.length && !c.changed?.length ? "removed" : "changed";
+  const subject = keys.length === 1 ? keys[0] : `${keys[0]} +${keys.length - 1}`;
+  return { subject, verb: `${verb} in ${c.path}` };
+}
+
+export function ActivityList({ items, showProject = true }: { items: FileChange[]; showProject?: boolean }) {
+  if (items.length === 0) return <div className="empty"><span className="p-secondary">Nothing has changed yet.</span></div>;
+  return (
+    <div className="rows">
+      {items.map((c) => {
+        const d = describe(c);
+        return (
+          <div key={`${c.project}-${c.seq}`} className="row">
+            <span className="p-label row-time">{ago(c.at)}</span>
+            <StatusSquare tone={changeTone(c)} />
+            <span className="p-mono">{d.subject}</span>
+            <span className="p-secondary">
+              {d.verb}
+              {showProject && <> · {c.project}</>}
+            </span>
+            <span style={{ flex: 1 }} />
+            <span className="p-label">{c.by}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}

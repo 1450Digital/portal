@@ -42,15 +42,23 @@ type Daemon struct {
 	Home  *home.Home
 	Log   *slog.Logger
 	Every Intervals
+	// ScanHome is where the onboarding import looks (default: the user's
+	// home directory).
+	ScanHome string
 
 	e        *engine.Engine
 	sessions map[string]*engine.Session // by checkout root
 	pending  map[string]string          // root/path -> content hash seen last tick
 	last     map[string]string          // root/path -> last recorded action, to skip repeats
 	kick     chan struct{}
+	ops      chan func(context.Context)
+
+	pairMu   sync.Mutex
+	pairings map[string]*pendingPairing
 
 	mu     sync.Mutex
 	status Status
+	model  *Model
 }
 
 // Status is the daemon's state, served on the LocalAPI.
@@ -114,7 +122,7 @@ func (d *Daemon) record(root string, cs []engine.Change) {
 	defer d.mu.Unlock()
 	for _, c := range cs {
 		key, what := root+"\x00"+c.Path, c.Action+"\x00"+c.Detail
-		if c.Action == "skipped" && d.last[key] == what {
+		if (c.Action == "skipped" || c.Action == "conflict") && d.last[key] == what {
 			continue // reported already; don't repeat it every sync
 		}
 		d.last[key] = what
@@ -154,6 +162,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.Every = DefaultIntervals
 	}
 	d.sessions, d.pending, d.last, d.kick = map[string]*engine.Session{}, map[string]string{}, map[string]string{}, make(chan struct{}, 1)
+	d.init()
 
 	e, err := engine.Load(ctx, d.Home)
 	if err != nil {
@@ -188,6 +197,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 			return nil
 		case <-d.kick:
 			d.syncAll(ctx)
+		case op := <-d.ops:
+			op(ctx)
 		case <-full.C:
 			d.syncAll(ctx)
 		case <-files.C:
@@ -267,6 +278,13 @@ func (d *Daemon) syncAll(ctx context.Context) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Root < out[j].Root })
 	d.setCheckouts(out, nil)
+	if m, err := d.buildModel(ctx, out); err != nil {
+		d.Log.Warn("building app model", "err", err)
+	} else {
+		d.mu.Lock()
+		d.model = m
+		d.mu.Unlock()
+	}
 }
 
 func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) Checkout {
@@ -412,6 +430,7 @@ func (d *Daemon) fill(ctx context.Context, root string) {
 		return
 	}
 	d.Log.Info("new checkout", "root", root, "project", p.ID)
+	d.record(root, []engine.Change{{Action: "filled", Detail: "new checkout of " + p.ID}})
 	if d.e.Config.InjectOnly() {
 		// Nothing to write; remember it so `portal status` and the app see it.
 		s.Track()

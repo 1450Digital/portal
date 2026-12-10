@@ -2,9 +2,9 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "app-web",
+      "name": "app",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev", "-w", "app"],
+      "runtimeArgs": ["--prefix", "app", "run", "dev"],
       "port": 1420
     }
   ]

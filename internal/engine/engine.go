@@ -281,6 +281,11 @@ func (e *Engine) AddDevice(ctx context.Context, card string) (pcrypto.DevicePubl
 // addDevice signs d onto the chain (if it isn't already) and grants it every
 // vault. It returns how many projects d can now read.
 func (e *Engine) addDevice(ctx context.Context, d pcrypto.DevicePublic) (int, error) {
+	return e.addDeviceTo(ctx, d, nil)
+}
+
+// addDeviceTo is addDevice limited to the vaults in only (nil: all).
+func (e *Engine) addDeviceTo(ctx context.Context, d pcrypto.DevicePublic, only map[string]bool) (int, error) {
 	if _, ok := e.Chain.Device(d.ID); !ok {
 		for attempt := 0; ; attempt++ {
 			l, err := e.Chain.NewAdd(e.Device, d, e.Now())
@@ -303,17 +308,21 @@ func (e *Engine) addDevice(ctx context.Context, d pcrypto.DevicePublic) (int, er
 			return 0, err
 		}
 	}
-	return e.grantAll(ctx, d)
+	return e.grant(ctx, d, only)
 }
 
-// grantAll gives d the current key of every vault this machine can open.
-func (e *Engine) grantAll(ctx context.Context, d pcrypto.DevicePublic) (int, error) {
+// grant gives d the current key of every vault this machine can open (or
+// only those in only).
+func (e *Engine) grant(ctx context.Context, d pcrypto.DevicePublic, only map[string]bool) (int, error) {
 	vs, err := e.Client.Vaults(ctx)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
 	for _, info := range vs {
+		if only != nil && !only[info.VaultID] {
+			continue
+		}
 		v, err := e.OpenVault(ctx, info.VaultID)
 		if errors.Is(err, ErrNoAccess) {
 			continue

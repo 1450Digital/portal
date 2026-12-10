@@ -28,17 +28,104 @@ var ErrRunning = errors.New("a portal daemon is already running for this machine
 // ErrNotRunning means nothing answers on the socket.
 var ErrNotRunning = errors.New("the portal daemon is not running (start it with `portal daemon install`, or `portal daemon run` in a terminal)")
 
+// HeaderClient must be on every request that changes something. A web page
+// can't send a custom header to another origin without a CORS preflight,
+// which nothing here answers, so even a dev proxy can't be driven by one.
+const HeaderClient = "Portal-Client"
+
+func reply(w http.ResponseWriter, v any, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	json.NewEncoder(w).Encode(v)
+}
+
+func readJSON(r *http.Request, v any) error {
+	return json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(v)
+}
+
 func (d *Daemon) handler() http.Handler {
+	d.init()
 	m := http.NewServeMux()
 	m.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(d.Snapshot())
+		reply(w, d.Snapshot(), nil)
+	})
+	m.HandleFunc("GET /v1/model", func(w http.ResponseWriter, _ *http.Request) {
+		m := d.Model()
+		if m == nil {
+			m = &Model{}
+		}
+		reply(w, m, nil)
 	})
 	m.HandleFunc("POST /v1/sync", func(w http.ResponseWriter, _ *http.Request) {
 		d.Kick()
 		w.WriteHeader(http.StatusAccepted)
 	})
-	return m
+	m.HandleFunc("GET /v1/conflict", func(w http.ResponseWriter, r *http.Request) {
+		cv, err := d.Conflict(r.Context(), r.URL.Query().Get("root"), r.URL.Query().Get("path"))
+		reply(w, cv, err)
+	})
+	m.HandleFunc("POST /v1/resolve", func(w http.ResponseWriter, r *http.Request) {
+		var req ResolveRequest
+		err := readJSON(r, &req)
+		if err == nil {
+			err = d.Resolve(r.Context(), req)
+		}
+		reply(w, map[string]bool{"ok": err == nil}, err)
+	})
+	m.HandleFunc("POST /v1/pairings", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Code string `json:"code"`
+		}
+		var pr PairingRequest
+		err := readJSON(r, &req)
+		if err == nil {
+			pr, err = d.BeginPairing(r.Context(), req.Code)
+		}
+		reply(w, pr, err)
+	})
+	m.HandleFunc("POST /v1/pairings/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var dec PairingDecision
+		var res PairingResult
+		err := readJSON(r, &dec)
+		if err == nil {
+			res, err = d.DecidePairing(r.Context(), r.PathValue("id"), dec)
+		}
+		reply(w, res, err)
+	})
+	m.HandleFunc("GET /v1/import", func(w http.ResponseWriter, r *http.Request) {
+		cands, roots, err := d.ScanImports(r.Context())
+		home := d.ScanHome
+		if home == "" {
+			home, _ = os.UserHomeDir()
+		}
+		reply(w, map[string]any{"files": cands, "roots": roots, "home": home}, err)
+	})
+	m.HandleFunc("POST /v1/import", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Files []ImportFile `json:"files"`
+		}
+		var cs any
+		err := readJSON(r, &req)
+		if err == nil {
+			cs, err = d.Import(r.Context(), req.Files)
+		}
+		reply(w, map[string]any{"changes": cs}, err)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Header.Get(HeaderClient) == "" {
+			http.Error(w, "missing "+HeaderClient+" header", http.StatusForbidden)
+			return
+		}
+		if r.Header.Get("Origin") != "" && r.Header.Get(HeaderClient) == "" {
+			http.Error(w, "cross-origin requests are not allowed", http.StatusForbidden)
+			return
+		}
+		m.ServeHTTP(w, r)
+	})
 }
 
 // prepareSocketDir makes sure the socket's directory exists, is a real
@@ -127,6 +214,7 @@ func (c *Client) do(ctx context.Context, method, path string, out any) error {
 	if err != nil {
 		return err
 	}
+	req.Header.Set(HeaderClient, "cli")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

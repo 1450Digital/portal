@@ -1,95 +1,175 @@
-import { Activity, Bot, ChevronsUpDown, Copy, FolderGit2, Plus, Server, Settings, Users } from "lucide-react";
-import type { ReactNode } from "react";
-import { Button, Logo, Mosaic, SectionHeader, StatusSquare } from "@portal/ui";
+import { Activity as ActivityIcon, ChevronsUpDown, Plus, Server } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Logo, StatusSquare } from "@portal/ui";
+import { type ConflictRef, type Model, type Project, useDaemon } from "./api";
+import { AddMachine } from "./screens/AddMachine";
+import { ActivityView } from "./screens/Activity";
+import { ConflictDialog } from "./screens/Conflict";
+import { Fleet } from "./screens/Fleet";
+import { NotRunning } from "./screens/NotRunning";
+import { Onboarding } from "./screens/Onboarding";
+import { ProjectView } from "./screens/Project";
 
-const INSTALL = "curl -fsSL portal.sh/install | sh && portal join";
+export type Route = { view: "fleet" } | { view: "activity" } | { view: "project"; id: string };
 
-const nav: { label: string; icon: ReactNode; active?: boolean }[] = [
-  { label: "Fleet", icon: <Server size={15} />, active: true },
-  { label: "Projects", icon: <FolderGit2 size={15} /> },
-  { label: "Activity", icon: <Activity size={15} /> },
-  { label: "Agent access", icon: <Bot size={15} /> },
-  { label: "Team", icon: <Users size={15} /> },
-  { label: "Settings", icon: <Settings size={15} /> },
-];
+export type Overlay = { kind: "add-machine" } | { kind: "conflict"; ref: ConflictRef } | { kind: "import" } | null;
+
+const SKIPPED_IMPORT = "portal.onboarding.skipped";
 
 export function App() {
+  const [daemon, refresh] = useDaemon();
+  const [route, setRoute] = useState<Route>({ view: "fleet" });
+  const [overlay, setOverlay] = useState<Overlay>(null);
+  const [skipped, setSkipped] = useState(() => localStorage.getItem(SKIPPED_IMPORT) === "1");
+
+  // The tray's "Add a machine…" and "Resolve conflict…" open the window here.
+  const model = daemon.state === "up" ? daemon.model : null;
+  useEffect(() => {
+    if (!window.__TAURI_INTERNALS__) return;
+    let off: (() => void) | undefined;
+    import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<string>("navigate", (e) => {
+        if (e.payload === "add-machine") setOverlay({ kind: "add-machine" });
+        if (e.payload === "conflict") setOverlay((o) => (model?.conflicts?.[0] ? { kind: "conflict", ref: model.conflicts[0] } : o));
+      }).then((u) => (off = u)),
+    );
+    return () => off?.();
+  }, [model]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOverlay(null);
+      if ((e.metaKey || e.ctrlKey) && e.key === "n") setOverlay({ kind: "add-machine" });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  if (daemon.state === "loading") return <div className="window" />;
+  if (daemon.state === "down") return <NotRunning />;
+
+  const { status } = daemon;
+  const m = daemon.model;
+  const projects = m.projects ?? [];
+  const firstRun = m.built && projects.length === 0 && !skipped;
+
+  if (firstRun || overlay?.kind === "import") {
+    return (
+      <Onboarding
+        onDone={() => {
+          localStorage.setItem(SKIPPED_IMPORT, "1");
+          setSkipped(true);
+          setOverlay(null);
+          refresh();
+        }}
+      />
+    );
+  }
+
+  const project = route.view === "project" ? projects.find((p) => p.id === route.id) : undefined;
+
   return (
     <div className="window">
-      {/* 38px drag region; macOS traffic lights overlay it (titleBarStyle: Overlay) */}
       <div className="titlebar" data-tauri-drag-region />
       <div className="body">
-        <aside className="sidebar">
-          <div className="workspace">
-            <Logo />
-            <span className="workspace-name">Personal</span>
-            <ChevronsUpDown size={13} color="var(--text-5)" />
-          </div>
-          {nav.map((item) => (
-            <div key={item.label} className={item.active ? "nav nav-active" : "nav"}>
-              {item.icon}
-              {item.label}
-            </div>
-          ))}
-          <div className="p-label sidebar-label">projects</div>
-          <div className="nav nav-muted">none yet</div>
-          <div style={{ flex: 1 }} />
-          <div className="p-hairline" />
-          <div className="sidebar-status">
-            <StatusSquare tone="empty" />
-            <span className="p-label">daemon not running</span>
-          </div>
-        </aside>
-
+        <Sidebar model={m} route={route} go={setRoute} offline={!!status.offline} live={status.live} onImport={() => setOverlay({ kind: "import" })} />
         <main className="main">
-          <header className="topbar">
-            <span className="p-label" style={{ flex: 1 }}>
-              personal <span className="crumb-sep">/</span> <span style={{ color: "var(--text-2)" }}>fleet</span>
-            </span>
-            <Button icon={<Plus size={14} />}>Add machine</Button>
-          </header>
-
-          <div className="content">
-            <div className="heading">
-              <h1 className="p-title">Fleet</h1>
-              <p className="p-desc">Every machine your agents run on, and whether it matches the others.</p>
-            </div>
-
-            <div className="stats">
-              <Stat label="machines" value="1" note="this mac" />
-              <Stat label="secrets" value="0" note="nothing imported yet" />
-              <Stat label="last sync" value="—" note="no relay yet" />
-              <Stat label="conflicts" value="0" note="all clear" />
-            </div>
-
-            <section>
-              <SectionHeader index="01" tone="brand" title="Add your first machine" hint="a laptop, a VPS, a CI runner" />
-              <div className="pairing">
-                <Mosaic width={640} height={128} cell={32} palette="brand" seed={7} />
-                <div className="pairing-command">
-                  <span className="p-mono" style={{ flex: 1 }}>
-                    <span style={{ color: "var(--text-5)" }}>$</span> {INSTALL}
-                  </span>
-                  <Copy size={13} color="var(--text-4)" />
-                </div>
-              </div>
-              <p className="p-label" style={{ marginTop: 12 }}>
-                run it on the new machine, then approve the three words here
-              </p>
-            </section>
-          </div>
+          {route.view === "fleet" && (
+            <Fleet status={status} model={m} go={setRoute} open={setOverlay} refresh={refresh} />
+          )}
+          {route.view === "activity" && <ActivityView status={status} model={m} />}
+          {route.view === "project" &&
+            (project ? (
+              <ProjectView project={project} model={m} status={status} open={setOverlay} refresh={refresh} />
+            ) : (
+              <Fleet status={status} model={m} go={setRoute} open={setOverlay} refresh={refresh} />
+            ))}
         </main>
       </div>
+      {overlay?.kind === "add-machine" && (
+        <AddMachine
+          model={m}
+          relay={status.relay}
+          close={() => {
+            setOverlay(null);
+            refresh();
+          }}
+        />
+      )}
+      {overlay?.kind === "conflict" && (
+        <ConflictDialog
+          conflict={overlay.ref}
+          close={() => {
+            setOverlay(null);
+            refresh();
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function Stat({ label, value, note }: { label: string; value: string; note: string }) {
+function projectTone(p: Project, me: string, conflicts: ConflictRef[]) {
+  if (conflicts.some((c) => c.project === p.id)) return "danger" as const;
+  if (Object.entries(p.sync).some(([id, c]) => id !== me && c.state === "behind")) return "warn" as const;
+  return "ok" as const;
+}
+
+function Sidebar({
+  model,
+  route,
+  go,
+  offline,
+  live,
+  onImport,
+}: {
+  onImport: () => void;
+  model: Model;
+  route: Route;
+  go: (r: Route) => void;
+  offline: boolean;
+  live: boolean;
+}) {
+  const projects = model.projects ?? [];
   return (
-    <div className="stat">
-      <span className="p-label">{label}</span>
-      <span className="p-num">{value}</span>
-      <span className="p-secondary">{note}</span>
-    </div>
+    <aside className="sidebar">
+      <div className="workspace">
+        <Logo />
+        <span className="workspace-name">Personal</span>
+        <ChevronsUpDown size={13} color="var(--text-5)" />
+      </div>
+      <button className={route.view === "fleet" ? "nav nav-active" : "nav"} onClick={() => go({ view: "fleet" })}>
+        <Server size={15} />
+        Fleet
+      </button>
+      <button className={route.view === "activity" ? "nav nav-active" : "nav"} onClick={() => go({ view: "activity" })}>
+        <ActivityIcon size={15} />
+        Activity
+      </button>
+      <div className="sidebar-label">
+        <span className="p-label">projects</span>
+        <button className="icon-button" aria-label="Import env files" title="Import env files from this machine" onClick={onImport}>
+          <Plus size={13} />
+        </button>
+      </div>
+      {projects.length === 0 && <div className="nav nav-muted">none yet</div>}
+      {projects.map((p) => (
+        <button
+          key={p.vault_id}
+          className={route.view === "project" && route.id === p.id ? "nav nav-project nav-active" : "nav nav-project"}
+          onClick={() => go({ view: "project", id: p.id })}
+        >
+          <StatusSquare tone={projectTone(p, model.me, model.conflicts ?? [])} />
+          <span className="nav-project-name">{p.name}</span>
+          <span className="p-label">{p.secrets}</span>
+        </button>
+      ))}
+      <div style={{ flex: 1 }} />
+      <div className="p-hairline" />
+      <div className="sidebar-status">
+        <StatusSquare tone={offline ? "warn" : "ok"} />
+        <span className="p-label">{offline ? "relay unreachable · cached" : live ? "end-to-end encrypted · live" : "end-to-end encrypted"}</span>
+      </div>
+    </aside>
   );
 }

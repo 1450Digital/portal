@@ -145,6 +145,9 @@ type Reply struct {
 	Approver  string `json:"approver,omitempty"`
 	Projects  int    `json:"projects,omitempty"`
 	Reason    string `json:"reason,omitempty"`
+	// Mode, if set, is how the approver decided secrets reach the new
+	// machine ("files" or "inject"), overriding what it asked for.
+	Mode string `json:"mode,omitempty"`
 }
 
 // Joiner is the new machine's side.

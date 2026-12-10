@@ -56,6 +56,7 @@ type Vault struct {
 	keys     map[uint64]*vault.Key
 	grants   []vault.Grant
 	seen     map[string]uint64
+	receipts map[string]vaultlog.Receipt
 	entries  []vaultlog.Entry
 	head     vaultlog.Head
 	versions []*Version // versions[i].Seq == i+1

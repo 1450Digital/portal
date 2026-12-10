@@ -57,8 +57,7 @@ portal/
     engine/              client core: login, chain trust, vault views, pull/push/merge/resolve
     home/                per-machine state dir ($PORTAL_HOME): config, encrypted log cache, checkouts
     project/             git remote normalisation, project identity, worktree detection
-    daemon/              sync loop, worktree/clone fill, LocalAPI socket, launchd/systemd service, shell hook
-    localapi/            API types shared by CLI and app
+    daemon/              sync loop, worktree/clone fill, LocalAPI (status, app model, actions), launchd/systemd service, shell hook
     pairing/             pairing codes, CPace handshake, encrypted request/reply
     relay/               server: auth, device registry, vault log, push
     inject/              `portal run`: env injection into a child process
@@ -105,7 +104,19 @@ portal/
 - It watches by polling (tracked files every second, pushed once their content has been stable for a tick). That's cheaper than a watcher dependency for a handful of small files, and it works on network filesystems.
 - Changes from other machines arrive live over the relay's event stream; a full sync every minute is the fallback.
 - CLI commands and the daemon share one lock per machine (`$PORTAL_HOME/lock`), so they never interleave.
-- The daemon serves its state on a LocalAPI: HTTP over a unix socket (0600, in a 0700 directory) that carries status, never secrets. `portal daemon status`, the shell hook and the desktop app (M6) all read it.
+- The daemon serves its state on a LocalAPI: HTTP over a unix socket (0600, in a 0700 directory) that carries status, never secrets. `portal daemon status`, the shell hook and the desktop app all use it. Every request that changes something must carry a `Portal-Client` header, and requests with an `Origin` but no such header are refused, so a web page can't drive it even through a dev proxy.
+
+  | Endpoint | What |
+  |---|---|
+  | `GET /v1/status` | machine, relay, checkouts and their file states, recent activity |
+  | `GET /v1/model` | what the app shows, rebuilt each sync: machines, projects (files, key names with masked values, history), the sync map from head receipts, conflicts |
+  | `POST /v1/sync` | sync now |
+  | `GET /v1/conflict?root&path`, `POST /v1/resolve` | a conflict with masked values and what merged on its own; pick a side per key |
+  | `POST /v1/pairings`, `POST /v1/pairings/{id}` | approve a `portal join` from the app: the code first (returns the authenticated request), then the decision (projects, mode) |
+  | `GET /v1/import`, `POST /v1/import` | onboarding: env files in git checkouts under `~/code`, `~/dev` and friends plus `roots`, and putting the chosen ones on Portal |
+
+  Values are masked before they leave the daemon: URLs keep everything but their password (and token-like usernames and query strings), long values keep four characters at each end, short ones show nothing.
+- The desktop app holds no state. Its Rust side has one command, `daemon(method, path, body)`, a small HTTP/1.0 client over the same socket (it finds it the way the CLI does: `$PORTAL_HOME`, else `~/.config/portal`). The tray polls status every 3 s and rebuilds its menu only when what it shows changes. Under `vite dev` in a plain browser, `/localapi/*` is proxied to the socket so the screens can be checked against a real daemon. Not built yet: the Agent access screen (it needs `portal run` sessions tracked), Team, Settings, and revoking machines from the app.
 - The shell hook (`eval "$(portal hook zsh)"`) asks the daemon when you `cd` into a repo and prints a line only when something needs you (a conflict, a file it didn't write, a relay warning).
 - Offline, machines work from their verified cache (device chain, grants and log, all still encrypted): `status` and `run` keep working, and pushes wait.
 
@@ -134,7 +145,7 @@ portal/
 | **M3** ✓ | CLI MVP: `login`, `device add/ls`, `init`, `add`, `status`, `pull`, `push`, `resolve`, `run`, plus the round-tripping `.env` parser and key-level three-way merge | Laptop ↔ VPS stay in sync and a conflict is resolved from the CLI (`cmd/portal` end-to-end test: real binary, real relay, two machines) |
 | **M4** ✓ | Pairing: `join` / `approve` with a word code + CPace PAKE, inject-only mode, checksum-verifying installer | A fresh VPS goes from zero to running `portal run -- claude` in under 60 seconds (`cmd/portal` test: install script → join → approve → run, about 0.5 s locally) |
 | **M5** ✓ | Daemon: background service (launchd/systemd), watcher, worktree and clone auto-fill, shell hook, LocalAPI; offline cache, machine lock, head receipts | A new worktree gets its `.env` with no command run (`cmd/portal` test with the real daemon process) |
-| **M6** | Desktop app: tray, Fleet, Project, Pairing, Conflict, Onboarding import (per DESIGN.md) | Every v2 screen works against the real LocalAPI |
+| **M6** ✓ | Desktop app: tray, Fleet, Project, Pairing, Conflict, Onboarding import (per DESIGN.md) | Every v2 screen works against the real LocalAPI (`internal/daemon` app-flow test; screens checked against a live demo fleet) |
 | **M7** | Private alpha: installer, signed/notarised builds, auto-update, recovery kit | 10 builders running it on their own fleets |
 | Later | Brokered mode + MCP server, teams and sharing, web dashboard, Windows, history UI, dev DB snapshots, more config types (tfvars, kubeconfig) | |
 

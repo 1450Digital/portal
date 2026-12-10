@@ -196,20 +196,20 @@ Paths under `.portal/` hold Portal's own metadata. Clients never write them to d
 
 ### 5.6 Head receipts
 
-After every sync and every write, a device signs what it has verified:
+After every sync and every write, a device signs what it has verified. If its head hasn't moved, it re-signs the same receipt every 5 minutes or so, which is how other machines (and the app's "offline 3h") know it is still around:
 
 ```
 receipt = { vault_id, device_id, seq, hash = H(entry[seq]), issued_at }
 sig     = Sign(device, "portal/v1/receipt", enc("portal/v1/receipt", vault_id, device_id, seq, hash, issued_at))
 ```
 
-The relay keeps the latest receipt per device and vault (`PUT`/`GET /v1/accounts/{a}/vaults/{v}/receipts`). It accepts only a device's own, correctly signed receipt, and never replaces one with a lower `seq`. Clients verify every receipt against the chain (active devices only) and compare it with their own verified log:
+The relay keeps the latest receipt per device and vault (`PUT`/`GET /v1/accounts/{a}/vaults/{v}/receipts`). It accepts only a device's own, correctly signed receipt, and never replaces one with a lower `seq` (an equal one is a heartbeat). Clients verify every receipt against the chain (active devices only) and compare it with their own verified log:
 
 - **Fork.** A receipt with `seq ≤` the local head whose `hash` differs from the local entry at `seq` means the relay showed the two devices different histories. The vault is refused, as a security event.
 - **Withholding.** A receipt with `seq >` the local head, still there after a refetch, means another device has verified entries the relay is not serving this one. The client warns and names that device.
 - **Replay.** Each client remembers the highest `seq` it has seen per device. A relay that later serves an older receipt (to hide newer activity) is treated as withholding up to the remembered `seq`.
 
-What it can't catch: a relay that withholds the same entries from *every* device, or partitions devices so they never see each other's receipts. Both look like "nothing new happened". Out-of-band comparison (the app showing heads side by side, M6) is the backstop.
+What it can't catch: a relay that withholds the same entries from *every* device, or partitions devices so they never see each other's receipts. Both look like "nothing new happened". Out-of-band comparison is the backstop: the app's sync map shows each machine's verified head per project, so a partition shows up as machines that stay "behind".
 
 ## 6. Local key storage
 
@@ -311,8 +311,8 @@ k_approver           = HKDF-Expand(K, "portal/v1/pair/{confirm,joiner,approver}"
 - The joiner checks `confirm` in constant time before sending anything. With the wrong words, it reveals nothing.
 - The approver learns the joiner is genuine when `a2` decrypts.
 - `Request` = the device's public identity, hostname, OS/arch and mode (`files` or `inject`). It is authenticated by the words, so the approver can trust what it displays.
-- `Reply` = approved or not, plus the **account ID**. The joiner pins that account ID, so the relay can't steer it to another account.
-- On approval, the approver signs the device onto the chain (§4) and grants it every vault (§5.1) **before** sending `b2`.
+- `Reply` = approved or not, plus the **account ID**, the number of projects granted, and optionally the **mode** the approver chose (`files` or `inject`), which overrides the one the joiner asked for. The joiner pins that account ID, so the relay can't steer it to another account.
+- On approval, the approver signs the device onto the chain (§4) and grants it every vault (§5.1), or only the ones the person picked, **before** sending `b2`.
 - The joiner then verifies the chain from the pinned account, and checks that it is on it.
 
 ### 8.2 Relay mailbox

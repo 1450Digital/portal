@@ -130,3 +130,34 @@ func TestForkIsRefused(t *testing.T) {
 		t.Fatalf("fork not detected: %v", err)
 	}
 }
+
+// An idle machine re-signs its unchanged head now and then, so the others
+// can tell it is still around.
+func TestReceiptHeartbeat(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	laptop, vps := newPair(t, ctx)
+	v := vps.session(ctx).Vault
+	issued := func() int64 {
+		v, err := laptop.e.OpenVault(ctx, v.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Receipts()[vps.e.Device.ID()].IssuedAt
+	}
+	first := issued()
+	if first == 0 {
+		t.Fatal("no receipt from the VPS")
+	}
+	now := time.Now()
+	vps.e.Now = func() time.Time { return now.Add(time.Minute) }
+	vps.session(ctx)
+	if issued() != first {
+		t.Fatal("republished before the heartbeat was due")
+	}
+	vps.e.Now = func() time.Time { return now.Add(ReceiptHeartbeat + time.Minute) }
+	vps.session(ctx)
+	if got := issued(); got <= first {
+		t.Fatalf("idle machine's receipt not refreshed: %d", got)
+	}
+}

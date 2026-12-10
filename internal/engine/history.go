@@ -1,0 +1,177 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/mohamed-aalabou/portal/internal/envfile"
+	"github.com/mohamed-aalabou/portal/internal/project"
+	"github.com/mohamed-aalabou/portal/internal/vaultlog"
+)
+
+// Mask hides a secret for display, keeping just enough to tell values apart:
+// a URL keeps everything but its password (hosts and ports are config, not
+// secrets); a long value keeps four characters at each end, the way payment
+// dashboards show the last four digits; a short one shows nothing.
+func Mask(v string) string {
+	const dots = "••••"
+	if u, err := url.Parse(v); err == nil && u.Scheme != "" && u.Host != "" && !strings.Contains(u.Host, "@") {
+		// user:password keeps the user; a lone user (https://TOKEN@host) is
+		// the secret itself. Query strings often carry keys too.
+		out := u.Scheme + "://"
+		if u.User != nil {
+			if _, has := u.User.Password(); has {
+				out += u.User.Username() + ":" + dots + "@"
+			} else {
+				out += dots + "@"
+			}
+		}
+		out += u.Host + u.EscapedPath()
+		if u.RawQuery != "" {
+			out += "?" + dots
+		}
+		return out
+	}
+	switch {
+	case v == "":
+		return `""`
+	case len(v) <= 8:
+		return strings.Repeat("•", len(v))
+	case len(v) <= 16:
+		return v[:2] + dots
+	default:
+		return v[:4] + dots + v[len(v)-4:]
+	}
+}
+
+// FileChange is one version of a file, described by key names only.
+type FileChange struct {
+	Seq     uint64    `json:"seq"`
+	Path    string    `json:"path"`
+	Op      string    `json:"op"` // put, delete
+	By      string    `json:"by"` // device name
+	At      time.Time `json:"at"`
+	Added   []string  `json:"added,omitempty"`
+	Changed []string  `json:"changed,omitempty"`
+	Removed []string  `json:"removed,omitempty"`
+}
+
+// KeyInfo is one key of an env file as it stands, with its value masked.
+type KeyInfo struct {
+	Key    string    `json:"key"`
+	Masked string    `json:"masked"`
+	At     time.Time `json:"at"` // last changed
+	By     string    `json:"by"`
+}
+
+// History lists every change to user files, oldest first, with the keys
+// each one touched (for env files).
+func (v *Vault) History() []FileChange {
+	prev := map[string]map[string]string{}
+	var out []FileChange
+	for _, ver := range v.versions {
+		if strings.HasPrefix(ver.Path, ReservedPrefix) || ver.Op == vaultlog.OpRotate {
+			continue
+		}
+		c := FileChange{Seq: ver.Seq, Path: ver.Path, Op: string(ver.Op), By: v.DeviceName(ver.Author), At: ver.At}
+		if project.IsEnvFormat(ver.Path) {
+			now := map[string]string{}
+			if ver.Op == vaultlog.OpPut {
+				now = envfile.Parse(ver.Content).Map()
+			}
+			before := prev[ver.Path]
+			for k, val := range now {
+				if old, ok := before[k]; !ok {
+					c.Added = append(c.Added, k)
+				} else if old != val {
+					c.Changed = append(c.Changed, k)
+				}
+			}
+			for k := range before {
+				if _, ok := now[k]; !ok {
+					c.Removed = append(c.Removed, k)
+				}
+			}
+			sort.Strings(c.Added)
+			sort.Strings(c.Changed)
+			sort.Strings(c.Removed)
+			prev[ver.Path] = now
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// Keys describes the keys of an env file at its latest version: masked
+// values and who last changed each.
+func (v *Vault) Keys(path string) []KeyInfo {
+	l := v.Latest(path)
+	if l == nil || l.Op != vaultlog.OpPut || !project.IsEnvFormat(path) {
+		return nil
+	}
+	doc := envfile.Parse(l.Content)
+	last := map[string]FileChange{}
+	for _, c := range v.History() {
+		if c.Path != path {
+			continue
+		}
+		for _, k := range append(c.Added, c.Changed...) {
+			last[k] = c
+		}
+	}
+	var out []KeyInfo
+	for _, k := range doc.Keys() {
+		val, _ := doc.Get(k)
+		c := last[k]
+		out = append(out, KeyInfo{Key: k, Masked: Mask(val), At: c.At, By: c.By})
+	}
+	return out
+}
+
+// Versions returns every decrypted version, oldest first.
+func (v *Vault) Versions() []*Version { return v.versions }
+
+// Receipts are the verified head receipts from the last cross-check, by
+// device ID (empty when offline).
+func (v *Vault) Receipts() map[string]vaultlog.Receipt { return v.receipts }
+
+// ReadableVaults opens every vault this machine holds a key for.
+func (e *Engine) ReadableVaults(ctx context.Context) ([]*Vault, error) {
+	var ids []string
+	infos, err := e.Client.Vaults(ctx)
+	switch {
+	case err == nil:
+		for _, i := range infos {
+			ids = append(ids, i.VaultID)
+		}
+	case isUnreachable(err):
+		for id := range e.Config.Vaults {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+	default:
+		return nil, err
+	}
+	var out []*Vault
+	for _, id := range ids {
+		v, err := e.OpenVault(ctx, id)
+		if errors.Is(err, ErrNoAccess) {
+			continue
+		}
+		if err != nil {
+			return out, err
+		}
+		if v.ProjectID != "" && e.Config.Vaults[id] != v.ProjectID {
+			e.Config.Vaults[id] = v.ProjectID
+			if err := e.Home.SaveConfig(e.Config); err != nil {
+				return out, err
+			}
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}

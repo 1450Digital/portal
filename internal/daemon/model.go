@@ -1,0 +1,151 @@
+package daemon
+
+import (
+	"context"
+	"path"
+	"sort"
+	"time"
+
+	"github.com/mohamed-aalabou/portal/internal/engine"
+)
+
+// Model is everything the desktop app shows, rebuilt on every sync and
+// served from memory. Key names and masked values only: never a secret.
+type Model struct {
+	Built     time.Time     `json:"built"`
+	Me        string        `json:"me"`
+	Machines  []Machine     `json:"machines"`
+	Projects  []Project     `json:"projects"`
+	Conflicts []ConflictRef `json:"conflicts"`
+	History   []Event       `json:"history"` // newest first, across projects
+}
+
+// Machine is one device on the account.
+type Machine struct {
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Self     bool      `json:"self"`
+	LastSeen time.Time `json:"last_seen,omitempty"` // newest signed receipt
+}
+
+// Cell is one project on one machine in the sync map.
+type Cell struct {
+	State  string `json:"state"` // synced, behind, conflict, none
+	Behind uint64 `json:"behind,omitempty"`
+}
+
+// Project is one vault.
+type Project struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	VaultID   string          `json:"vault_id"`
+	Files     []ProjectFile   `json:"files"`
+	Secrets   int             `json:"secrets"`
+	Sync      map[string]Cell `json:"sync"` // by machine ID
+	Checkouts []Checkout      `json:"checkouts"`
+	History   []Event         `json:"history"` // newest first
+}
+
+// ProjectFile is one file in a project, at its latest version.
+type ProjectFile struct {
+	Path    string           `json:"path"`
+	Version int              `json:"version"`
+	By      string           `json:"by"`
+	At      time.Time        `json:"at"`
+	Keys    []engine.KeyInfo `json:"keys,omitempty"`
+}
+
+// ConflictRef points at a conflicted file on this machine.
+type ConflictRef struct {
+	Root    string   `json:"root"`
+	Path    string   `json:"path"`
+	Project string   `json:"project"`
+	Keys    []string `json:"keys"`
+}
+
+// Event is one change to a project's files.
+type Event struct {
+	engine.FileChange
+	Project string `json:"project"`
+}
+
+const historyLimit = 50
+
+// buildModel opens every readable vault and combines it with the local
+// checkouts' state. Runs on the sync loop.
+func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error) {
+	vs, err := d.e.ReadableVaults(ctx)
+	if err != nil {
+		return nil, err
+	}
+	me := d.e.Device.ID()
+	m := &Model{Built: time.Now(), Me: me}
+	seen := map[string]time.Time{}
+	for _, dev := range d.e.Chain.Devices() {
+		m.Machines = append(m.Machines, Machine{ID: dev.ID, Name: dev.Name, Self: dev.ID == me})
+	}
+	byProject := map[string][]Checkout{}
+	for _, co := range cos {
+		byProject[co.Project] = append(byProject[co.Project], co)
+		for _, f := range co.Files {
+			if f.State == engine.Conflict {
+				m.Conflicts = append(m.Conflicts, ConflictRef{Root: co.Root, Path: f.Path, Project: co.Project, Keys: f.Keys})
+			}
+		}
+	}
+	for _, v := range vs {
+		p := Project{ID: v.ProjectID, Name: path.Base(v.ProjectID), VaultID: v.ID, Sync: map[string]Cell{}, Checkouts: byProject[v.ProjectID]}
+		if p.ID == "" {
+			p.Name = v.ID[:8]
+		}
+		for _, f := range v.Paths() {
+			l := v.Latest(f)
+			pf := ProjectFile{Path: f, Version: v.FileVersion(f, l.Seq), By: v.DeviceName(l.Author), At: l.At, Keys: v.Keys(f)}
+			p.Secrets += len(pf.Keys)
+			p.Files = append(p.Files, pf)
+		}
+		hist := v.History()
+		for i := len(hist) - 1; i >= 0 && len(p.History) < historyLimit; i-- {
+			p.History = append(p.History, Event{FileChange: hist[i], Project: p.Name})
+		}
+		m.History = append(m.History, p.History...)
+
+		rs := v.Receipts()
+		for _, mc := range m.Machines {
+			r, ok := rs[mc.ID]
+			switch {
+			case !ok:
+				p.Sync[mc.ID] = Cell{State: "none"}
+			case r.Seq >= v.Head():
+				p.Sync[mc.ID] = Cell{State: "synced"}
+			default:
+				p.Sync[mc.ID] = Cell{State: "behind", Behind: v.Head() - r.Seq}
+			}
+			if ok {
+				if t := time.Unix(r.IssuedAt, 0); t.After(seen[mc.ID]) {
+					seen[mc.ID] = t
+				}
+			}
+		}
+		for _, co := range p.Checkouts {
+			for _, f := range co.Files {
+				if f.State == engine.Conflict {
+					p.Sync[me] = Cell{State: "conflict"}
+				}
+			}
+		}
+		m.Projects = append(m.Projects, p)
+	}
+	for i := range m.Machines {
+		m.Machines[i].LastSeen = seen[m.Machines[i].ID]
+		if m.Machines[i].Self {
+			m.Machines[i].LastSeen = time.Now()
+		}
+	}
+	sort.Slice(m.Projects, func(i, j int) bool { return m.Projects[i].Name < m.Projects[j].Name })
+	sort.SliceStable(m.History, func(i, j int) bool { return m.History[i].At.After(m.History[j].At) })
+	if len(m.History) > historyLimit {
+		m.History = m.History[:historyLimit]
+	}
+	return m, nil
+}

@@ -124,3 +124,14 @@ body {
   background: var(--line);
   flex-shrink: 0;
 }
+
+.p-button:not(:disabled):hover {
+  filter: brightness(0.88);
+}
+
+.p-button:focus-visible,
+button:focus-visible,
+input:focus-visible {
+  outline: 1px solid var(--brand-text);
+  outline-offset: 2px;
+}

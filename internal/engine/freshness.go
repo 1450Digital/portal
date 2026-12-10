@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/mohamed-aalabou/portal/internal/relayclient"
 	"github.com/mohamed-aalabou/portal/internal/vaultlog"
@@ -53,6 +54,7 @@ func (v *Vault) crossCheck(ctx context.Context) error {
 	}
 	me := v.e.Device.ID()
 	v.Withheld = nil
+	v.receipts = map[string]vaultlog.Receipt{}
 	refetched := false
 	for i := range rs {
 		r := &rs[i]
@@ -78,6 +80,7 @@ func (v *Vault) crossCheck(ctx context.Context) error {
 			v.Withheld = append(v.Withheld, Lag{Device: v.DeviceName(r.DeviceID), Seq: claimed, Have: v.head.Seq})
 		}
 		v.seen[r.DeviceID] = claimed
+		v.receipts[r.DeviceID] = *r
 	}
 	return v.publishReceipt(ctx)
 }
@@ -89,7 +92,11 @@ func (v *Vault) publishReceipt(ctx context.Context) error {
 		v.seen = map[string]uint64{}
 	}
 	me := v.e.Device.ID()
-	if v.head.Seq <= v.seen[me] {
+	// Republish an unchanged head now and then: the receipt's time is how
+	// other machines know this one is still around (the app's "offline 3h").
+	mine, ok := v.receipts[me]
+	stale := ok && v.e.Now().Unix()-mine.IssuedAt > int64(ReceiptHeartbeat/time.Second)
+	if v.head.Seq <= v.seen[me] && !stale {
 		return nil
 	}
 	// 409: the relay holds a newer receipt from us (another process on
@@ -100,5 +107,14 @@ func (v *Vault) publishReceipt(ctx context.Context) error {
 		return err
 	}
 	v.seen[me] = v.head.Seq
+	if v.receipts != nil {
+		v.receipts[me] = vaultlog.Receipt{VaultID: v.ID, DeviceID: me, Seq: v.head.Seq, Hash: v.head.Hash, IssuedAt: v.e.Now().Unix()}
+	}
 	return nil
 }
+
+// ReceiptHeartbeat is how old this machine's receipt may get before a sync
+// republishes it unchanged.
+const ReceiptHeartbeat = 5 * time.Minute
+
+func isUnreachable(err error) bool { return relayclient.IsUnreachable(err) }

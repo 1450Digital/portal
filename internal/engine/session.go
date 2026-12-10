@@ -108,14 +108,15 @@ const (
 
 // FileStatus describes one file.
 type FileStatus struct {
-	Path   string
-	State  State
-	Local  uint64 // log seq of the version on disk (0: none)
-	Remote uint64 // log seq of the newest version on the relay
+	Path   string `json:"path"`
+	State  State  `json:"state"`
+	Local  uint64 `json:"local"`  // log seq of the version on disk (0: none)
+	Remote uint64 `json:"remote"` // log seq of the newest version on the relay
 	// LocalVersion and RemoteVersion number versions per file, for display.
-	LocalVersion, RemoteVersion int
-	By                          string   // device that wrote the newest version
-	Keys                        []string // conflicting keys; "" means the whole file
+	LocalVersion  int      `json:"local_version"`
+	RemoteVersion int      `json:"remote_version"`
+	By            string   `json:"by"`             // device that wrote the newest version
+	Keys          []string `json:"keys,omitempty"` // conflicting keys; "" means the whole file
 }
 
 type inspection struct {
@@ -220,10 +221,10 @@ func (s *Session) Status() ([]FileStatus, error) {
 
 // Change is something pull, push, add or resolve did (or refused to do).
 type Change struct {
-	Path   string
-	Action string // pulled, merged, conflict, pushed, behind, skipped, added
-	Detail string
-	Keys   []string
+	Path   string   `json:"path"`
+	Action string   `json:"action"` // pulled, merged, conflict, pushed, behind, skipped, added
+	Detail string   `json:"detail,omitempty"`
+	Keys   []string `json:"keys,omitempty"`
 }
 
 func merge(path string, base, mine, theirs []byte, r envfile.Resolver) ([]byte, []envfile.Conflict) {

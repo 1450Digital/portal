@@ -63,16 +63,21 @@ type ButtonProps = {
   icon?: ReactNode;
   children: ReactNode;
   onClick?: () => void;
+  disabled?: boolean;
+  type?: "button" | "submit";
 };
 
 /** Primary = White Base fill + black text. Purple is never a button colour. */
-export function Button({ variant = "primary", icon, children, onClick }: ButtonProps) {
+export function Button({ variant = "primary", icon, children, onClick, disabled, type = "button" }: ButtonProps) {
   const primary = variant === "primary";
   return (
     <button
-      type="button"
+      type={type}
       onClick={onClick}
+      disabled={disabled}
+      className="p-button"
       style={{
+        opacity: disabled ? 0.4 : 1,
         display: "inline-flex",
         alignItems: "center",
         gap: 8,
@@ -83,7 +88,7 @@ export function Button({ variant = "primary", icon, children, onClick }: ButtonP
         color: primary ? "#000000" : "var(--text)",
         font: "500 13px/18px var(--font-ui)",
         whiteSpace: "nowrap",
-        cursor: "pointer",
+        cursor: disabled ? "default" : "pointer",
       }}
     >
       {icon}

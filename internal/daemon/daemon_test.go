@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -87,12 +88,13 @@ func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)
 func start(t *testing.T, h *home.Home) *Daemon {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	d := &Daemon{Home: h, Log: quiet(), Every: fast}
+	// ScanHome: the onboarding scan never looks at the real home directory.
+	d := &Daemon{Home: h, Log: quiet(), Every: fast, ScanHome: t.TempDir()}
 	done := make(chan error, 1)
 	go func() { done <- d.Run(ctx) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
 			t.Errorf("daemon: %v", err)
 		}
 	})

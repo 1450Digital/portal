@@ -1,0 +1,298 @@
+// The daemon's LocalAPI, typed. Mirrors internal/daemon (model.go, actions.go)
+// and engine (FileStatus, ConflictView). Key names and masked values only.
+import { useCallback, useEffect, useRef, useState } from "react";
+
+export type FileState = "synced" | "modified" | "behind" | "diverged" | "conflict" | "not pulled" | "missing";
+
+export interface FileStatus {
+  path: string;
+  state: FileState;
+  local: number;
+  remote: number;
+  local_version: number;
+  remote_version: number;
+  by: string;
+  keys?: string[];
+}
+
+export interface Checkout {
+  root: string;
+  project: string;
+  files: FileStatus[] | null;
+  warnings?: string[];
+  error?: string;
+}
+
+export interface ActivityItem {
+  at: string;
+  root: string;
+  path: string;
+  action: string;
+  detail?: string;
+}
+
+export interface Status {
+  pid: number;
+  started: string;
+  machine: string;
+  account: string;
+  relay: string;
+  mode: string;
+  offline?: string;
+  live: boolean;
+  last_sync: string;
+  checkouts: Checkout[] | null;
+  activity: ActivityItem[] | null;
+}
+
+export interface Machine {
+  id: string;
+  name: string;
+  self: boolean;
+  last_seen?: string;
+}
+
+export interface Cell {
+  state: "synced" | "behind" | "conflict" | "none";
+  behind?: number;
+}
+
+export interface KeyInfo {
+  key: string;
+  masked: string;
+  at: string;
+  by: string;
+}
+
+export interface ProjectFile {
+  path: string;
+  version: number;
+  by: string;
+  at: string;
+  keys?: KeyInfo[] | null;
+}
+
+export interface FileChange {
+  seq: number;
+  path: string;
+  op: "put" | "delete";
+  by: string;
+  at: string;
+  added?: string[];
+  changed?: string[];
+  removed?: string[];
+  project: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  vault_id: string;
+  files: ProjectFile[] | null;
+  secrets: number;
+  sync: Record<string, Cell>;
+  checkouts: Checkout[] | null;
+  history: FileChange[] | null;
+}
+
+export interface ConflictRef {
+  root: string;
+  path: string;
+  project: string;
+  keys: string[] | null;
+}
+
+export interface Model {
+  built: string;
+  me: string;
+  machines: Machine[] | null;
+  projects: Project[] | null;
+  conflicts: ConflictRef[] | null;
+  history: FileChange[] | null;
+}
+
+export interface ConflictView {
+  root: string;
+  path: string;
+  project: string;
+  me: string;
+  them: string;
+  them_at: string;
+  base_at: string;
+  keys: { key: string; base: string; mine: string; theirs: string }[] | null;
+  merged: { key: string; how: "added" | "changed" | "removed"; from: string }[] | null;
+  unchanged: number;
+}
+
+export interface PairingRequest {
+  id: string;
+  name: string;
+  hostname: string;
+  os: string;
+  arch: string;
+  mode: "files" | "inject";
+  address: string;
+}
+
+export interface PairingResult {
+  approved: boolean;
+  machine?: string;
+  projects?: number;
+  error?: string;
+}
+
+export interface ImportCandidate {
+  root: string;
+  path: string;
+  project: string;
+  vars: number;
+  ignored: boolean;
+  known: boolean;
+}
+
+/** Thrown when no daemon is listening. */
+export class NotRunning extends Error {}
+
+type Transport = (method: "GET" | "POST", path: string, body?: unknown) => Promise<unknown>;
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: unknown;
+  }
+}
+
+// In the app: a Tauri command over the daemon's unix socket. In a plain
+// browser (vite dev): the dev server's /localapi proxy to the same socket.
+const tauri: Transport = async (method, path, body) => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  try {
+    return await invoke("daemon", { method, path, body: body === undefined ? null : JSON.stringify(body) });
+  } catch (e) {
+    const msg = String(e);
+    if (msg === "daemon not running") throw new NotRunning(msg);
+    throw new Error(msg);
+  }
+};
+
+const proxy: Transport = async (method, path, body) => {
+  const res = await fetch(`/localapi${path}`, {
+    method,
+    headers: { "Portal-Client": "desktop", "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (res.status === 502) throw new NotRunning("daemon not running");
+  const text = await res.text();
+  const json = text ? JSON.parse(text) : null;
+  if (!res.ok) throw new Error(json?.error ?? text);
+  return json;
+};
+
+const transport: Transport = typeof window !== "undefined" && window.__TAURI_INTERNALS__ ? tauri : proxy;
+
+export const api = {
+  status: () => transport("GET", "/v1/status") as Promise<Status>,
+  model: () => transport("GET", "/v1/model") as Promise<Model>,
+  sync: () => transport("POST", "/v1/sync"),
+  conflict: (root: string, path: string) =>
+    transport("GET", `/v1/conflict?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`) as Promise<ConflictView>,
+  resolve: (r: { root: string; path: string; side?: "mine" | "theirs"; keep?: Record<string, "mine" | "theirs"> }) =>
+    transport("POST", "/v1/resolve", r),
+  beginPairing: (code: string) => transport("POST", "/v1/pairings", { code }) as Promise<PairingRequest>,
+  decidePairing: (id: string, d: { approve: boolean; vaults?: string[] | null; mode?: string }) =>
+    transport("POST", `/v1/pairings/${id}`, d) as Promise<PairingResult>,
+  scanImports: () => transport("GET", "/v1/import") as Promise<{ files: ImportCandidate[] | null; roots: string[] | null; home: string }>,
+  import: (files: { root: string; path: string }[]) => transport("POST", "/v1/import", { files }),
+};
+
+export type Daemon =
+  | { state: "loading" }
+  | { state: "down" }
+  | { state: "up"; status: Status; model: Model; error?: string };
+
+/** Polls the daemon. refresh() asks for a sync and polls right away. */
+export function useDaemon(every = 2000): [Daemon, () => void] {
+  const [d, setD] = useState<Daemon>({ state: "loading" });
+  const tick = useRef<() => void>(() => {});
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      clearTimeout(timer);
+      try {
+        const [status, model] = await Promise.all([api.status(), api.model()]);
+        if (alive) setD({ state: "up", status, model });
+      } catch (e) {
+        if (alive) setD(e instanceof NotRunning ? { state: "down" } : (prev) => (prev.state === "up" ? { ...prev, error: String(e) } : { state: "down" }));
+      }
+      if (alive) timer = setTimeout(poll, every);
+    };
+    tick.current = poll;
+    poll();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [every]);
+  const refresh = useCallback(() => {
+    api.sync().catch(() => {});
+    setTimeout(() => tick.current(), 600);
+  }, []);
+  return [d, refresh];
+}
+
+// ---- display helpers ----
+
+export function ago(t?: string): string {
+  if (!t || t.startsWith("0001")) return "never";
+  const s = Math.max(0, Math.round((Date.now() - new Date(t).getTime()) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
+export function clock(t: string): string {
+  const d = new Date(t);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** ~/code/x for paths under the user's home. */
+export function tilde(p: string, home?: string): string {
+  const h = home ?? guessHome(p);
+  return h && p.startsWith(h + "/") ? "~" + p.slice(h.length) : p;
+}
+
+/** A path short enough for a side column: the tail matters most. */
+export function shortPath(p: string, max = 34, home?: string): string {
+  const t = tilde(p, home);
+  if (t.length <= max) return t;
+  const parts = t.split("/");
+  let out = parts.pop() ?? "";
+  while (parts.length && out.length + parts[parts.length - 1].length + 1 <= max - 2) out = parts.pop() + "/" + out;
+  return "…/" + out;
+}
+
+function guessHome(p: string): string | undefined {
+  const m = p.match(/^(\/Users\/[^/]+|\/home\/[^/]+|\/root)/);
+  return m?.[1];
+}
+
+export function plural(n: number, one: string, many = one + "s"): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+export function shortProject(id: string): string {
+  return id.split("/").pop() || id;
+}
+
+/** The keys a change touched, for one-line summaries. */
+export function changeKeys(c: FileChange): string[] {
+  return [...(c.added ?? []), ...(c.changed ?? []), ...(c.removed ?? [])];
+}
+
+/** A machine is offline if nothing has been heard from it in 10 minutes. */
+export function machineOnline(m: Machine): boolean {
+  if (m.self) return true;
+  if (!m.last_seen || m.last_seen.startsWith("0001")) return false;
+  return Date.now() - new Date(m.last_seen).getTime() < 10 * 60 * 1000;
+}

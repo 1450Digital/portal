@@ -107,6 +107,9 @@ func PairJoin(ctx context.Context, h *home.Home, o JoinOptions) (*Engine, pairin
 	if reply, err = j.OpenReply(b2); err != nil {
 		return nil, reply, err
 	}
+	if reply.Mode == ModeFiles || reply.Mode == ModeInject {
+		cfg.Mode = reply.Mode
+	}
 	if !reply.Approved {
 		if reply.Reason != "" {
 			return nil, reply, fmt.Errorf("%w: %s", ErrDeclined, reply.Reason)
@@ -151,6 +154,21 @@ type JoinRequest struct {
 // machine is added to the device chain and granted every project before the
 // joiner is told.
 func (e *Engine) ApprovePairing(ctx context.Context, code string, confirm func(JoinRequest) bool) (pcrypto.DevicePublic, int, error) {
+	return e.ApprovePairingWith(ctx, code, func(r JoinRequest) Decision { return Decision{Approve: confirm(r)} })
+}
+
+// Decision is the approver's answer to a join request.
+type Decision struct {
+	Approve bool
+	// Vaults limits which vaults the machine is granted (nil: all of them).
+	Vaults []string
+	// Mode overrides how secrets reach the machine ("": as it asked).
+	Mode string
+}
+
+// ApprovePairingWith is ApprovePairing with a choice of projects and mode,
+// as the desktop app offers.
+func (e *Engine) ApprovePairingWith(ctx context.Context, code string, decide func(JoinRequest) Decision) (pcrypto.DevicePublic, int, error) {
 	var none pcrypto.DevicePublic
 	c, err := pairing.ParseCode(code)
 	if err != nil {
@@ -193,18 +211,29 @@ func (e *Engine) ApprovePairing(ctx context.Context, code string, confirm func(J
 		}
 		return e.Client.PutPairing(ctx, c.Nameplate, "b2", claim.Token, b2)
 	}
-	if !confirm(JoinRequest{Request: req, PeerIP: claim.PeerIP}) {
+	dec := decide(JoinRequest{Request: req, PeerIP: claim.PeerIP})
+	if dec.Mode != "" && dec.Mode != ModeFiles && dec.Mode != ModeInject {
+		dec.Approve = false
+	}
+	if !dec.Approve {
 		if err := answer(pairing.Reply{Reason: "declined on " + e.Device.Public().Name}); err != nil {
 			return req.Device, 0, err
 		}
 		return req.Device, 0, ErrDeclined
 	}
-	n, err := e.addDevice(ctx, req.Device)
+	var only map[string]bool
+	if dec.Vaults != nil {
+		only = map[string]bool{}
+		for _, v := range dec.Vaults {
+			only[v] = true
+		}
+	}
+	n, err := e.addDeviceTo(ctx, req.Device, only)
 	if err != nil {
 		_ = answer(pairing.Reply{Reason: "approval failed on " + e.Device.Public().Name})
 		return req.Device, 0, err
 	}
 	return req.Device, n, answer(pairing.Reply{
-		Approved: true, AccountID: e.Config.AccountID, Approver: e.Device.Public().Name, Projects: n,
+		Approved: true, AccountID: e.Config.AccountID, Approver: e.Device.Public().Name, Projects: n, Mode: dec.Mode,
 	})
 }

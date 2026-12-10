@@ -63,6 +63,15 @@ portal daemon status
 eval "$(portal hook zsh)"    # in ~/.zshrc: flags conflicts when you cd into a project
 ```
 
+## Desktop app
+
+The app is a window and a tray over the daemon: Fleet (projects × machines sync map), each project's files and key names (values masked), approving a `portal join`, resolving conflicts, and importing the env files already on your machine.
+
+```bash
+portal daemon install          # the app shows what the daemon sees
+cd app && npm run tauri dev    # or: npm run dev, then open http://localhost:1420 (proxied to the daemon)
+```
+
 ## Relay
 
 Run a local relay (stores only ciphertext; open registration, loopback only):
