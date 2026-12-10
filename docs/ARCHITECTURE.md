@@ -34,7 +34,7 @@ Status: agreed direction, 2026-12-10. Design: [DESIGN.md](DESIGN.md).
 | Component | Tech |
 |---|---|
 | CLI + daemon + relay | Go (single module), `cobra` CLI, `fsnotify`, `zalando/go-keyring` (file fallback on headless Linux) |
-| Crypto | `crypto/ed25519`, `golang.org/x/crypto` (X25519, XChaCha20-Poly1305, HKDF); SPAKE2 for pairing (vetted lib chosen in M4) |
+| Crypto | `crypto/ed25519`, `golang.org/x/crypto` (X25519, XChaCha20-Poly1305, HKDF); CPace over ristretto255 for pairing (`filippo.io/cpace`; see PROTOCOL §8) |
 | Local state | SQLite (`modernc.org/sqlite`, no cgo, so cross-compiling stays trivial) |
 | Relay storage | Postgres (`pgx` + `sqlc`); blobs in S3-compatible storage (R2). Self-host mode: SQLite + local disk |
 | Realtime | WebSocket (`coder/websocket`) for push; clients pull by sequence number |
@@ -59,7 +59,7 @@ portal/
     project/             git remote normalisation, project identity, worktree detection
     daemon/              service lifecycle, watcher, LocalAPI server
     localapi/            API types shared by CLI and app
-    pairing/             PAKE words, join/approve flow
+    pairing/             pairing codes, CPace handshake, encrypted request/reply
     relay/               server: auth, device registry, vault log, push
     inject/              `portal run`: env injection into a child process
   app/                   Tauri desktop app (src-tauri + React)
@@ -81,11 +81,13 @@ portal/
 
 ## 5. Pairing (`portal join`)
 
-1. New machine: `portal join` → generates device keys → opens a pairing session on the relay → prints three words (`7-guitar-ocean`).
-2. Trusted device (app or `portal approve`) shows the request with its hostname, OS and IP, and the same words.
-3. Both sides run SPAKE2 over the words via the relay. The resulting key authenticates the exchange of device public keys (no MITM, even by the relay).
-4. Trusted device signs "add device" onto the chain and wraps the selected vault keys to the new device.
-5. New machine installs the daemon (launchd/systemd) and pulls. Mode per device: **files on disk** or **inject only**.
+1. New machine: `portal join` generates device keys, opens a pairing session on the relay, and prints a code (`7-guitar-ocean`). The number is a public slot; the two words are the secret.
+2. Trusted machine: `portal approve 7-guitar-ocean` (later also the app). Both sides run a CPace PAKE over the words through the relay; a wrong word fails before anything is revealed, and the relay can't test guesses offline.
+3. The approver then sees the new machine's name, OS, hostname and mode (authenticated by the words) and the relay-reported IP, and confirms.
+4. The approver signs "add device" onto the chain and grants every vault key, then sends the account ID under the PAKE key. The new machine pins it and verifies it is on the signed chain.
+5. Mode per machine: **files on disk** (`pull` writes `.env` files) or **inject-only** (`portal run` only; `pull`/`resolve` refuse). Inject-only is the default advice for agent boxes. The daemon (M5) installs itself after joining.
+
+`scripts/install.sh` downloads the binary, checks it against `SHA256SUMS`, and passes any arguments to `portal join`, so a fresh VPS is one line: `curl -fsSL …/install.sh | sh -s -- --relay … --inject-only`.
 
 ## 6. Sync model
 
@@ -125,7 +127,7 @@ portal/
 | **M1** ✓ | Crypto core + PROTOCOL.md: device keys, keystore, sealing, signed chain, vault keys | Unit tests with fixed test vectors; tampered chain, wrong device and replay are all rejected |
 | **M2** ✓ | Relay: device-signed requests, device registry, grants, signed vault log, WebSocket push, SQLite store, `portal relay`. OIDC sign-up gate deferred to the hosted relay | Two devices sync an encrypted file through a local relay (`internal/relay` tests, also against a live `portal relay --dev`) |
 | **M3** ✓ | CLI MVP: `login`, `device add/ls`, `init`, `add`, `status`, `pull`, `push`, `resolve`, `run`, plus the round-tripping `.env` parser and key-level three-way merge | Laptop ↔ VPS stay in sync and a conflict is resolved from the CLI (`cmd/portal` end-to-end test: real binary, real relay, two machines) |
-| **M4** | Pairing: `join` / `approve` with words + SPAKE2, inject-only mode | A fresh VPS goes from zero to running `portal run -- claude` in under 60 seconds |
+| **M4** ✓ | Pairing: `join` / `approve` with a word code + CPace PAKE, inject-only mode, checksum-verifying installer | A fresh VPS goes from zero to running `portal run -- claude` in under 60 seconds (`cmd/portal` test: install script → join → approve → run, about 0.5 s locally) |
 | **M5** | Daemon: background service, watcher, worktree auto-fill, shell hook, LocalAPI | A new worktree gets its `.env` with no command run |
 | **M6** | Desktop app: tray, Fleet, Project, Pairing, Conflict, Onboarding import (per DESIGN.md) | Every v2 screen works against the real LocalAPI |
 | **M7** | Private alpha: installer, signed/notarised builds, auto-update, recovery kit | 10 builders running it on their own fleets |

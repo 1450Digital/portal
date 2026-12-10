@@ -25,6 +25,8 @@ const (
 	HeaderTimestamp = "Portal-Timestamp"
 	HeaderNonce     = "Portal-Nonce"
 	HeaderSignature = "Portal-Signature"
+	// HeaderPairingToken authorises one side of a pairing session.
+	HeaderPairingToken = "Portal-Pairing-Token"
 
 	requestLabel  = "portal/v1/request"
 	requestSigCtx = "request"

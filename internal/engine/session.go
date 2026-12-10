@@ -225,7 +225,16 @@ func (s *Session) conflictKeys(in *inspection, theirs *Version) []string {
 // Pull brings every file up to date: fast-forwards untouched files, merges
 // local edits with remote ones key by key, and records conflicts without
 // touching the file on disk.
+// InjectOnly reports whether this machine keeps secrets off disk.
+func (s *Session) InjectOnly() bool { return s.e.Config.InjectOnly() }
+
+// ErrInjectOnly refuses commands that would write secrets to disk.
+var ErrInjectOnly = errors.New("this machine is inject-only: secrets never touch its disk. Use `portal run -- <command>`")
+
 func (s *Session) Pull(ctx context.Context) ([]Change, error) {
+	if s.e.Config.InjectOnly() {
+		return nil, ErrInjectOnly
+	}
 	if err := s.Vault.refresh(ctx); err != nil {
 		return nil, err
 	}
@@ -418,6 +427,9 @@ func (s *Session) Add(ctx context.Context, paths []string) ([]Change, error) {
 // key ("" is the whole file for non-.env files). The result is written to
 // disk; push it to share.
 func (s *Session) Resolve(path string, pick envfile.Resolver) (Change, error) {
+	if s.e.Config.InjectOnly() {
+		return Change{}, ErrInjectOnly
+	}
 	in, err := s.inspect(path)
 	if err != nil {
 		return Change{}, err
@@ -474,7 +486,9 @@ func (s *Session) Env(files []string) (map[string]string, []string, error) {
 	for _, f := range files {
 		f = filepath.ToSlash(filepath.Clean(f))
 		var content []byte
-		if s.co.Files[f] != nil {
+		// On inject-only machines the vault is the only source: a stray
+		// file on disk never shadows it.
+		if s.co.Files[f] != nil && !s.e.Config.InjectOnly() {
 			if b, err := s.read(f); err == nil {
 				content = b
 			}

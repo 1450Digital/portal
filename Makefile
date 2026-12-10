@@ -30,7 +30,7 @@ lint:
 fmt:
 	gofmt -w .
 
-## cross: static binaries for every supported target into dist/
+## cross: static binaries for every supported target, SHA256SUMS and install.sh into dist/
 cross:
 	@for t in $(TARGETS); do \
 		os=$${t%/*}; arch=$${t#*/}; \
@@ -38,6 +38,8 @@ cross:
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" \
 			-o dist/portal_$${os}_$${arch} ./cmd/portal || exit 1; \
 	done
+	@cd dist && (command -v sha256sum >/dev/null && sha256sum portal_* || shasum -a 256 portal_*) > SHA256SUMS
+	@cp scripts/install.sh dist/install.sh
 
 ## app-install: install desktop app dependencies
 app-install:

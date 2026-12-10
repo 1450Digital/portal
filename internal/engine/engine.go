@@ -234,30 +234,36 @@ func (e *Engine) AddDevice(ctx context.Context, card string) (pcrypto.DevicePubl
 	if err != nil {
 		return d, 0, err
 	}
+	n, err := e.addDevice(ctx, d)
+	return d, n, err
+}
+
+// addDevice signs d onto the chain (if it isn't already) and grants it every
+// vault. It returns how many projects d can now read.
+func (e *Engine) addDevice(ctx context.Context, d pcrypto.DevicePublic) (int, error) {
 	if _, ok := e.Chain.Device(d.ID); !ok {
 		for attempt := 0; ; attempt++ {
 			l, err := e.Chain.NewAdd(e.Device, d, e.Now())
 			if err != nil {
-				return d, 0, err
+				return 0, err
 			}
 			err = e.Client.AppendLink(ctx, l)
 			if _, conflict := relayclient.IsConflict(err); conflict && attempt < 2 {
 				if err := e.SyncChain(ctx); err != nil {
-					return d, 0, err
+					return 0, err
 				}
 				continue
 			}
 			if err != nil {
-				return d, 0, err
+				return 0, err
 			}
 			break
 		}
 		if err := e.SyncChain(ctx); err != nil {
-			return d, 0, err
+			return 0, err
 		}
 	}
-	n, err := e.grantAll(ctx, d)
-	return d, n, err
+	return e.grantAll(ctx, d)
 }
 
 // grantAll gives d the current key of every vault this machine can open.

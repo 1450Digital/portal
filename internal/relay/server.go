@@ -43,13 +43,14 @@ type Server struct {
 	cfg    Config
 	hub    *hub
 	nonces *nonceCache
+	pairs  *pairings
 	log    *slog.Logger
 	mux    *http.ServeMux
 }
 
 // NewServer returns a relay serving from store.
 func NewServer(store Store, cfg Config) *Server {
-	s := &Server{store: store, cfg: cfg, hub: newHub(), nonces: newNonceCache(), log: cfg.Logger}
+	s := &Server{store: store, cfg: cfg, hub: newHub(), nonces: newNonceCache(), pairs: newPairings(), log: cfg.Logger}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -65,6 +66,10 @@ func NewServer(store Store, cfg Config) *Server {
 	m.HandleFunc("POST /v1/accounts/{account}/vaults/{vault}/log", s.authenticated(s.appendEntry))
 	m.HandleFunc("GET /v1/accounts/{account}/vaults/{vault}/log", s.authenticated(s.getLog))
 	m.HandleFunc("GET /v1/accounts/{account}/events", s.authenticated(s.events))
+	m.HandleFunc("POST /v1/pairings", s.openPairing)
+	m.HandleFunc("POST /v1/pairings/{nameplate}/claim", s.claimPairing)
+	m.HandleFunc("PUT /v1/pairings/{nameplate}/{slot}", s.putPairingSlot)
+	m.HandleFunc("GET /v1/pairings/{nameplate}/{slot}", s.getPairingSlot)
 	s.mux = m
 	return s
 }

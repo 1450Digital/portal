@@ -256,3 +256,57 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any, ext
 	}
 	return nil
 }
+
+// --- pairing mailbox (PROTOCOL.md §8.2): unauthenticated, token per side ---
+
+// PairingClaim is what the approver learns when it claims a pairing.
+type PairingClaim struct {
+	Session []byte `json:"session"`
+	A1      []byte `json:"a1"`
+	Token   string `json:"token"`
+	PeerIP  string `json:"peer_ip"`
+}
+
+// OpenPairing registers a pairing session and returns its nameplate and the
+// joiner's token.
+func (c *Client) OpenPairing(ctx context.Context, session, a1 []byte) (int, string, error) {
+	var out struct {
+		Nameplate int    `json:"nameplate"`
+		Token     string `json:"token"`
+	}
+	err := c.send(ctx, http.MethodPost, "/v1/pairings", map[string][]byte{"session": session, "a1": a1}, &out, nil, false)
+	return out.Nameplate, out.Token, err
+}
+
+// ClaimPairing takes the approver side of a pairing.
+func (c *Client) ClaimPairing(ctx context.Context, nameplate int) (PairingClaim, error) {
+	var out PairingClaim
+	err := c.send(ctx, http.MethodPost, fmt.Sprintf("/v1/pairings/%d/claim", nameplate), nil, &out, nil, false)
+	return out, err
+}
+
+// PutPairing writes one slot.
+func (c *Client) PutPairing(ctx context.Context, nameplate int, slot, token string, data []byte) error {
+	h := http.Header{relayproto.HeaderPairingToken: {token}}
+	return c.send(ctx, http.MethodPut, fmt.Sprintf("/v1/pairings/%d/%s", nameplate, slot), map[string][]byte{"data": data}, nil, h, false)
+}
+
+// AwaitPairing long-polls a slot until it is written or ctx ends.
+func (c *Client) AwaitPairing(ctx context.Context, nameplate int, slot, token string) ([]byte, error) {
+	h := http.Header{relayproto.HeaderPairingToken: {token}}
+	for {
+		var out struct {
+			Data []byte `json:"data"`
+		}
+		err := c.send(ctx, http.MethodGet, fmt.Sprintf("/v1/pairings/%d/%s?wait=25", nameplate, slot), nil, &out, h, false)
+		if err != nil {
+			return nil, err
+		}
+		if out.Data != nil {
+			return out.Data, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+}

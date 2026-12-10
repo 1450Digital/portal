@@ -120,25 +120,7 @@ PORT=3000
 // a VPS that joined by card and has its own clone (via HTTPS, not SSH).
 func newPair(t *testing.T, ctx context.Context) (laptop, vps *machine) {
 	t.Helper()
-	t.Setenv(keystore.EnvBackend, "file")
-	relayURL := startRelay(t)
-
-	laptop = &machine{t: t, h: home.At(filepath.Join(t.TempDir(), "portal")), root: repo(t, "git@github.com:acme/storefront-api.git")}
-	var err error
-	if laptop.e, err = CreateAccount(ctx, laptop.h, relayURL, "macbook-pro", ""); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, laptop.root, ".env", laptopEnv)
-	p, _ := project.Detect(laptop.root, "")
-	s, created, err := laptop.e.InitProject(ctx, p)
-	if err != nil || !created {
-		t.Fatalf("init: created=%v %v", created, err)
-	}
-	cands, _ := project.Candidates(p.Root)
-	if ch, err := s.Add(ctx, cands); err != nil || actions(ch) != ".env:added" {
-		t.Fatalf("add: %v %v", actions(ch), err)
-	}
-
+	laptop, relayURL := newLaptop(t, ctx)
 	vps = &machine{t: t, h: home.At(filepath.Join(t.TempDir(), "portal")), root: repo(t, "https://github.com/Acme/storefront-api.git")}
 	e, card, err := Join(ctx, vps.h, relayURL, laptop.e.Config.AccountID, "hetzner-agents-1")
 	if err != nil || e != nil || !strings.HasPrefix(card, "portal-device:") {
@@ -155,6 +137,30 @@ func newPair(t *testing.T, ctx context.Context) (laptop, vps *machine) {
 		t.Fatal(err)
 	}
 	return laptop, vps
+}
+
+// newLaptop: the machine that created the account and added .env to a project.
+func newLaptop(t *testing.T, ctx context.Context) (laptop *machine, relayURL string) {
+	t.Helper()
+	t.Setenv(keystore.EnvBackend, "file")
+	relayURL = startRelay(t)
+
+	laptop = &machine{t: t, h: home.At(filepath.Join(t.TempDir(), "portal")), root: repo(t, "git@github.com:acme/storefront-api.git")}
+	var err error
+	if laptop.e, err = CreateAccount(ctx, laptop.h, relayURL, "macbook-pro", ""); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, laptop.root, ".env", laptopEnv)
+	p, _ := project.Detect(laptop.root, "")
+	s, created, err := laptop.e.InitProject(ctx, p)
+	if err != nil || !created {
+		t.Fatalf("init: created=%v %v", created, err)
+	}
+	cands, _ := project.Candidates(p.Root)
+	if ch, err := s.Add(ctx, cands); err != nil || actions(ch) != ".env:added" {
+		t.Fatalf("add: %v %v", actions(ch), err)
+	}
+	return laptop, relayURL
 }
 
 // M3 exit criterion, at the engine level: laptop ↔ VPS stay in sync, and a

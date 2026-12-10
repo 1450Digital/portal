@@ -208,7 +208,14 @@ func newStatusCommand() *cobra.Command {
 			}
 			tw := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 			for _, f := range files {
+				if s.InjectOnly() {
+					fmt.Fprintf(tw, "  %s\tin vault\tv%d by %s\n", f.Path, f.RemoteVersion, f.By)
+					continue
+				}
 				fmt.Fprintf(tw, "  %s\t%s\t%s\n", f.Path, f.State, statusHint(f))
+			}
+			if s.InjectOnly() {
+				defer fmt.Fprintln(out, "\nInject-only machine: files stay off disk. `portal run -- <command>` injects them.")
 			}
 			return tw.Flush()
 		},

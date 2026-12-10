@@ -261,7 +261,61 @@ All bodies are JSON. Byte fields are base64 (std). `{a}` is the account ID and `
 - Clock skew: 5 minutes.
 - Errors are `{"error": "<code>", "message": "…"}` with codes `unauthorized`, `forbidden`, `not_found`, `conflict`, `invalid`, `too_large`.
 
-## 8. Deliberately not in v1
+## 8. Pairing
+
+Pairing adds a machine to an account with a code like `7-guitar-ocean`, shown on the new machine and typed on a trusted one. It replaces copying device cards (`portal device add`, still available as a fallback).
+
+- The **nameplate** (`7`, 1–999) is a public slot on the relay.
+- The **two words**, from a fixed 256-word list, are a one-time password: 16 bits.
+
+The relay carries every message but can't test guesses offline. Each guess costs it a live, visible, failed pairing: 1 in 65,536 per attempt. Each code is valid for one session, which expires after 10 minutes.
+
+### 8.1 Handshake
+
+The PAKE is **CPace over ristretto255** (`filippo.io/cpace`, based on draft-haase-cpace-01). It is pre-standard and pinned. Replacing it with RFC CPace is tracked, and it is in scope for the external crypto review.
+
+```
+session  = 16 random bytes, chosen by the joiner
+context  = CPace(idA = "portal joiner", idB = "portal approver",
+                 ad  = enc("portal/v1/pair", session))
+password = "<word1>-<word2>"
+
+joiner   → relay : a1 = msgA                    (opens the session, gets the nameplate)
+approver → relay : b1 = msgB || confirm         (after typing the code)
+joiner   → relay : a2 = AEAD(k_joiner,   Request, enc(label, "a2", session))
+approver → relay : b2 = AEAD(k_approver, Reply,   enc(label, "b2", session))
+
+K                    = CPace output
+confirm, k_joiner,
+k_approver           = HKDF-Expand(K, "portal/v1/pair/{confirm,joiner,approver}", 32)
+```
+
+- The nameplate is not in the context: the joiner learns it from the relay only after sending `a1`. It is a routing slot. The random `session` is what binds both sides; a relay that hands the approver a different session gets a failed pairing.
+- The joiner checks `confirm` in constant time before sending anything. With the wrong words, it reveals nothing.
+- The approver learns the joiner is genuine when `a2` decrypts.
+- `Request` = the device's public identity, hostname, OS/arch and mode (`files` or `inject`). It is authenticated by the words, so the approver can trust what it displays.
+- `Reply` = approved or not, plus the **account ID**. The joiner pins that account ID, so the relay can't steer it to another account.
+- On approval, the approver signs the device onto the chain (§4) and grants it every vault (§5.1) **before** sending `b2`.
+- The joiner then verifies the chain from the pinned account, and checks that it is on it.
+
+### 8.2 Relay mailbox
+
+Pairing sessions live in relay memory. They are unauthenticated: the joiner has no account yet.
+
+| Method & path | Purpose |
+|---|---|
+| `POST /v1/pairings` | `{session, a1}` → `{nameplate, token}`. Opens a session and assigns a free nameplate. |
+| `POST /v1/pairings/{nameplate}/claim` | → `{session, a1, token, peer_ip}`. Only the first claim succeeds. |
+| `PUT /v1/pairings/{nameplate}/{slot}` | Writes `a2` (joiner token) or `b1`/`b2` (approver token). Each slot is written once. |
+| `GET /v1/pairings/{nameplate}/{slot}?wait=25` | Long-poll read by the other side's token. `204` if nothing arrived yet. |
+
+**Limits.**
+- 10-minute TTL per session, at most 999 active sessions (one per nameplate), 10 new sessions per IP per 10 minutes.
+- 16 KiB per slot.
+
+A hostile relay or third party can only **deny** a pairing. Examples: claiming the slot first, or writing garbage. Both show up as a failed pairing, never as a wrong device joining. `peer_ip` is the joiner's address as the relay saw it. It is shown to the approver but labelled as relay-reported.
+
+## 9. Deliberately not in v1
 
 - **Post-quantum hybrid** (X25519 + ML-KEM-768) for sealed boxes. The version byte leaves room for it, and it's the top candidate for v2 given how long-lived secrets are.
 - **Cross-account vault sharing** (teams). Grants will gain a signed team-membership proof.

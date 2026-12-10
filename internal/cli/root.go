@@ -25,6 +25,8 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(
 		newVersionCommand(),
 		newLoginCommand(),
+		newJoinCommand(),
+		newApproveCommand(),
 		newInitCommand(),
 		newAddCommand(),
 		newStatusCommand(),

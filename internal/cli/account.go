@@ -34,7 +34,10 @@ func newLoginCommand() *cobra.Command {
 The first machine creates your account:
   portal login --relay https://relay.example.com
 
-Every other machine joins it, then gets approved by one you already trust:
+Every other machine joins with a pairing code (see ` + "`portal join`" + `):
+  portal join --relay https://relay.example.com
+
+Without a code, a machine can join by device card instead:
   portal login --relay https://relay.example.com --account <id>
 
 Accounts on a private relay need $` + EnvRegistration + `.`,
@@ -90,8 +93,11 @@ func printIdentity(out io.Writer, e *engine.Engine) {
 	fmt.Fprintf(tw, "account\t%s\n", e.Config.AccountID)
 	fmt.Fprintf(tw, "relay\t%s\n", e.Config.Relay)
 	fmt.Fprintf(tw, "machines\t%d\n", e.Chain.Active())
+	if e.Config.InjectOnly() {
+		fmt.Fprintf(tw, "mode\tinject-only\n")
+	}
 	tw.Flush()
-	fmt.Fprintf(out, "\nAdd another machine: on it, run\n  portal login --relay %s --account %s\n", e.Config.Relay, e.Config.AccountID)
+	fmt.Fprintf(out, "\nAdd another machine: on it, run\n  portal join --relay %s\n", e.Config.Relay)
 }
 
 func waitForApproval(ctx context.Context, out io.Writer, h *home.Home, relayURL, account, name string, noWait bool, wait time.Duration) error {

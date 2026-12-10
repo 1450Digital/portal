@@ -72,9 +72,15 @@ type Config struct {
 	Approved bool `json:"approved"`
 	// Checkpoint is the last verified chain head (rollback/fork protection).
 	Checkpoint *devicechain.Checkpoint `json:"checkpoint,omitempty"`
+	// Mode is "inject" for machines that never write secret files to disk
+	// ("" or "files" otherwise).
+	Mode string `json:"mode,omitempty"`
 	// Vaults maps vault IDs to the project each belongs to.
 	Vaults map[string]string `json:"vaults,omitempty"`
 }
+
+// InjectOnly reports whether this machine keeps secrets off disk.
+func (c *Config) InjectOnly() bool { return c.Mode == "inject" }
 
 func (h *Home) configPath() string { return filepath.Join(h.Dir, "config.json") }
 

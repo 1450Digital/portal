@@ -21,31 +21,7 @@ func TestCLILaptopAndVPS(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the binary and runs a relay")
 	}
-	tmp := t.TempDir()
-	bin := filepath.Join(tmp, "portal")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
-
-	// Relay on a free loopback port.
-	ln, _ := net.Listen("tcp", "127.0.0.1:0")
-	addr := ln.Addr().String()
-	ln.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	relay := exec.CommandContext(ctx, bin, "relay", "--dev", "--addr", addr, "--data", filepath.Join(tmp, "relay"))
-	var relayLog bytes.Buffer
-	relay.Stdout, relay.Stderr = &relayLog, &relayLog
-	if err := relay.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if t.Failed() {
-			t.Logf("relay log:\n%s", relayLog.String())
-		}
-	}()
-	url := "http://" + addr
-	waitHealthy(t, url)
+	tmp, bin, url := startCLIRelay(t)
 
 	laptop := newCLIMachine(t, bin, tmp, "laptop", "git@github.com:acme/storefront-api.git")
 	vps := newCLIMachine(t, bin, tmp, "vps", "https://github.com/acme/storefront-api")
@@ -133,6 +109,37 @@ func TestCLILaptopAndVPS(t *testing.T) {
 	}
 }
 
+// startCLIRelay builds the binary and runs `portal relay --dev` on a free
+// loopback port for the life of the test.
+func startCLIRelay(t *testing.T) (tmp, bin, url string) {
+	t.Helper()
+	tmp = t.TempDir()
+	bin = filepath.Join(tmp, "portal")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	addr := ln.Addr().String()
+	ln.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	relay := exec.CommandContext(ctx, bin, "relay", "--dev", "--addr", addr, "--data", filepath.Join(tmp, "relay"))
+	var relayLog bytes.Buffer
+	relay.Stdout, relay.Stderr = &relayLog, &relayLog
+	if err := relay.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		relay.Wait()
+		if t.Failed() {
+			t.Logf("relay log:\n%s", relayLog.String())
+		}
+	})
+	url = "http://" + addr
+	waitHealthy(t, url)
+	return tmp, bin, url
+}
+
 type cliMachine struct {
 	t          *testing.T
 	bin, name  string
@@ -154,10 +161,14 @@ func newCLIMachine(t *testing.T, bin, tmp, name, remote string) *cliMachine {
 	return m
 }
 
+func (m *cliMachine) env() []string {
+	return append(os.Environ(), "PORTAL_HOME="+m.home, "PORTAL_KEYSTORE=file", "PORTAL_RELAY=")
+}
+
 func (m *cliMachine) run(args ...string) (stdout, stderr string, err error) {
 	cmd := exec.Command(m.bin, args...)
 	cmd.Dir = m.repo
-	cmd.Env = append(os.Environ(), "PORTAL_HOME="+m.home, "PORTAL_KEYSTORE=file", "PORTAL_RELAY=")
+	cmd.Env = m.env()
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
 	err = cmd.Run()

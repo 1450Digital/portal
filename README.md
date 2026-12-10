@@ -40,12 +40,17 @@ portal login --relay http://127.0.0.1:8740
 portal init                                       # finds untracked .env files
 
 # another machine (or another PORTAL_HOME on this one):
-portal login --relay http://127.0.0.1:8740 --account <id>   # prints a device card
+portal join --relay http://127.0.0.1:8740 --inject-only    # shows a code like 7-guitar-ocean
 # back on the laptop:
-portal device add portal-device:…
+portal approve 7-guitar-ocean
 
-portal pull                                       # on the new machine
-portal run -- claude                              # secrets injected, nothing on disk
+portal run -- claude                              # on the new machine: secrets injected, nothing on disk
+```
+
+Leave out `--inject-only` to get files on disk instead (`portal pull`). A fresh server can install and join in one line:
+
+```bash
+curl -fsSL <release-url>/install.sh | sh -s -- --relay https://relay.example.com --inject-only
 ```
 
 Day to day: `portal status`, `portal push`, `portal pull` (merges `.env` key by key), `portal resolve .env`.
