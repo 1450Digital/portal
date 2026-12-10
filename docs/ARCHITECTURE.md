@@ -33,7 +33,7 @@ Status: agreed direction, 2026-12-10. Design: [DESIGN.md](DESIGN.md).
 
 | Component | Tech |
 |---|---|
-| CLI + daemon + relay | Go (single module), `cobra` CLI, `fsnotify`, `zalando/go-keyring` (file fallback on headless Linux) |
+| CLI + daemon + relay | Go (single module), `cobra` CLI, polling watcher (no fsnotify; see §7), `zalando/go-keyring` (file fallback on headless Linux) |
 | Crypto | `crypto/ed25519`, `golang.org/x/crypto` (X25519, XChaCha20-Poly1305, HKDF); CPace over ristretto255 for pairing (`filippo.io/cpace`; see PROTOCOL §8) |
 | Local state | SQLite (`modernc.org/sqlite`, no cgo, so cross-compiling stays trivial) |
 | Relay storage | Postgres (`pgx` + `sqlc`); blobs in S3-compatible storage (R2). Self-host mode: SQLite + local disk |
@@ -57,7 +57,7 @@ portal/
     engine/              client core: login, chain trust, vault views, pull/push/merge/resolve
     home/                per-machine state dir ($PORTAL_HOME): config, encrypted log cache, checkouts
     project/             git remote normalisation, project identity, worktree detection
-    daemon/              service lifecycle, watcher, LocalAPI server
+    daemon/              sync loop, worktree/clone fill, LocalAPI socket, launchd/systemd service, shell hook
     localapi/            API types shared by CLI and app
     pairing/             pairing codes, CPace handshake, encrypted request/reply
     relay/               server: auth, device registry, vault log, push
@@ -85,7 +85,7 @@ portal/
 2. Trusted machine: `portal approve 7-guitar-ocean` (later also the app). Both sides run a CPace PAKE over the words through the relay; a wrong word fails before anything is revealed, and the relay can't test guesses offline.
 3. The approver then sees the new machine's name, OS, hostname and mode (authenticated by the words) and the relay-reported IP, and confirms.
 4. The approver signs "add device" onto the chain and grants every vault key, then sends the account ID under the PAKE key. The new machine pins it and verifies it is on the signed chain.
-5. Mode per machine: **files on disk** (`pull` writes `.env` files) or **inject-only** (`portal run` only; `pull`/`resolve` refuse). Inject-only is the default advice for agent boxes. The daemon (M5) installs itself after joining.
+5. Mode per machine: **files on disk** (`pull` writes `.env` files) or **inject-only** (`portal run` only; `pull`/`resolve` refuse). Inject-only is the default advice for agent boxes. After joining, `portal daemon install` keeps it in sync.
 
 `scripts/install.sh` downloads the binary, checks it against `SHA256SUMS`, and passes any arguments to `portal join`, so a fresh VPS is one line: `curl -fsSL …/install.sh | sh -s -- --relay … --inject-only`.
 
@@ -101,8 +101,13 @@ portal/
 ## 7. Project identity and worktrees
 
 - Project id = normalised git remote (`github.com/acme/storefront-api`) + optional subpath.
-- The daemon watches known roots (`~/code`, `/srv`, …) and `.git/worktrees`. Any checkout matching a project gets its files written (files mode), with `.gitignore` checked first.
-- The shell hook (`eval "$(portal hook zsh)"`) covers anything the watcher misses when you `cd` into a repo.
+- The daemon finds new checkouts of known projects: worktrees of every known checkout (`git worktree list`, every 2 s), and clones next to known checkouts or under configured `roots` (every 30 s). A new checkout gets only the files git ignores there; anything else is reported, not written.
+- It watches by polling (tracked files every second, pushed once their content has been stable for a tick). That's cheaper than a watcher dependency for a handful of small files, and it works on network filesystems.
+- Changes from other machines arrive live over the relay's event stream; a full sync every minute is the fallback.
+- CLI commands and the daemon share one lock per machine (`$PORTAL_HOME/lock`), so they never interleave.
+- The daemon serves its state on a LocalAPI: HTTP over a unix socket (0600, in a 0700 directory) that carries status, never secrets. `portal daemon status`, the shell hook and the desktop app (M6) all read it.
+- The shell hook (`eval "$(portal hook zsh)"`) asks the daemon when you `cd` into a repo and prints a line only when something needs you (a conflict, a file it didn't write, a relay warning).
+- Offline, machines work from their verified cache (device chain, grants and log, all still encrypted): `status` and `run` keep working, and pushes wait.
 
 ## 8. Agent modes
 
@@ -128,7 +133,7 @@ portal/
 | **M2** ✓ | Relay: device-signed requests, device registry, grants, signed vault log, WebSocket push, SQLite store, `portal relay`. OIDC sign-up gate deferred to the hosted relay | Two devices sync an encrypted file through a local relay (`internal/relay` tests, also against a live `portal relay --dev`) |
 | **M3** ✓ | CLI MVP: `login`, `device add/ls`, `init`, `add`, `status`, `pull`, `push`, `resolve`, `run`, plus the round-tripping `.env` parser and key-level three-way merge | Laptop ↔ VPS stay in sync and a conflict is resolved from the CLI (`cmd/portal` end-to-end test: real binary, real relay, two machines) |
 | **M4** ✓ | Pairing: `join` / `approve` with a word code + CPace PAKE, inject-only mode, checksum-verifying installer | A fresh VPS goes from zero to running `portal run -- claude` in under 60 seconds (`cmd/portal` test: install script → join → approve → run, about 0.5 s locally) |
-| **M5** | Daemon: background service, watcher, worktree auto-fill, shell hook, LocalAPI | A new worktree gets its `.env` with no command run |
+| **M5** ✓ | Daemon: background service (launchd/systemd), watcher, worktree and clone auto-fill, shell hook, LocalAPI; offline cache, machine lock, head receipts | A new worktree gets its `.env` with no command run (`cmd/portal` test with the real daemon process) |
 | **M6** | Desktop app: tray, Fleet, Project, Pairing, Conflict, Onboarding import (per DESIGN.md) | Every v2 screen works against the real LocalAPI |
 | **M7** | Private alpha: installer, signed/notarised builds, auto-update, recovery kit | 10 builders running it on their own fleets |
 | Later | Brokered mode + MCP server, teams and sharing, web dashboard, Windows, history UI, dev DB snapshots, more config types (tfvars, kubeconfig) | |

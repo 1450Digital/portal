@@ -1,0 +1,82 @@
+package daemon
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/mohamed-aalabou/portal/internal/engine"
+)
+
+// HookScript is what `portal hook <shell>` prints for the shell's rc file.
+// On every directory change it runs `portal hook check`, which asks the
+// daemon (never the relay) and prints at most a few lines, only when the
+// checkout needs attention. With no daemon it prints nothing.
+func HookScript(shell string) (string, error) {
+	switch shell {
+	case "zsh":
+		return `_portal_hook() {
+  [[ "$PWD" == "$_PORTAL_LAST_DIR" ]] && return
+  _PORTAL_LAST_DIR="$PWD"
+  command portal hook check 2>/dev/null
+}
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd _portal_hook
+`, nil
+	case "bash":
+		return `_portal_hook() {
+  [ "$PWD" = "$_PORTAL_LAST_DIR" ] && return
+  _PORTAL_LAST_DIR="$PWD"
+  command portal hook check 2>/dev/null
+}
+case ";${PROMPT_COMMAND:-};" in
+  *";_portal_hook;"*) ;;
+  *) PROMPT_COMMAND="_portal_hook${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
+esac
+`, nil
+	case "fish":
+		return `function _portal_hook --on-variable PWD
+  command portal hook check 2>/dev/null
+end
+_portal_hook
+`, nil
+	}
+	return "", fmt.Errorf("unsupported shell %q (zsh, bash or fish)", shell)
+}
+
+// Attention lists what needs doing in the checkout containing dir, one line
+// each. Empty when all is well or dir is not a known checkout.
+func Attention(st Status, dir string) []string {
+	var co *Checkout
+	for i := range st.Checkouts {
+		c := &st.Checkouts[i]
+		if (dir == c.Root || strings.HasPrefix(dir, c.Root+string(filepath.Separator))) && (co == nil || len(c.Root) > len(co.Root)) {
+			co = c
+		}
+	}
+	if co == nil {
+		return nil
+	}
+	var out []string
+	for _, w := range co.Warnings {
+		out = append(out, "portal: WARNING: "+w)
+	}
+	if co.Error != "" {
+		out = append(out, "portal: sync failed: "+co.Error)
+	}
+	for _, f := range co.Files {
+		switch f.State {
+		case engine.Conflict:
+			keys := strings.Join(f.Keys, ", ")
+			if keys == "" {
+				keys = "whole file"
+			}
+			out = append(out, fmt.Sprintf("portal: %s has a conflict (%s) → portal resolve %s", f.Path, keys, f.Path))
+		case engine.New:
+			if st.Mode != engine.ModeInject {
+				out = append(out, fmt.Sprintf("portal: %s is on Portal but not here (not in .gitignore) → portal pull", f.Path))
+			}
+		}
+	}
+	return out
+}

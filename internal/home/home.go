@@ -16,9 +16,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/mohamed-aalabou/portal/internal/devicechain"
 	"github.com/mohamed-aalabou/portal/internal/keystore"
+	"github.com/mohamed-aalabou/portal/internal/vault"
 	"github.com/mohamed-aalabou/portal/internal/vaultlog"
 )
 
@@ -75,12 +77,27 @@ type Config struct {
 	// Mode is "inject" for machines that never write secret files to disk
 	// ("" or "files" otherwise).
 	Mode string `json:"mode,omitempty"`
+	// Roots are extra directories the daemon watches for new clones of
+	// known projects (it always watches the parents of known checkouts).
+	Roots []string `json:"roots,omitempty"`
 	// Vaults maps vault IDs to the project each belongs to.
 	Vaults map[string]string `json:"vaults,omitempty"`
 }
 
 // InjectOnly reports whether this machine keeps secrets off disk.
 func (c *Config) InjectOnly() bool { return c.Mode == "inject" }
+
+// SocketPath is where the daemon serves its LocalAPI: in the home dir, or,
+// when that path is too long for a unix socket (about 104 bytes on macOS),
+// in a per-home 0700 directory under the system temp dir.
+func (h *Home) SocketPath() string {
+	p := filepath.Join(h.Dir, "daemon.sock")
+	if len(p) < 100 {
+		return p
+	}
+	sum := sha256.Sum256([]byte(h.Dir))
+	return filepath.Join(os.TempDir(), "portal-"+hex.EncodeToString(sum[:6]), "d.sock")
+}
 
 func (h *Home) configPath() string { return filepath.Join(h.Dir, "config.json") }
 
@@ -102,10 +119,30 @@ func (h *Home) LoadConfig() (*Config, error) {
 // SaveConfig writes the config atomically.
 func (h *Home) SaveConfig(c *Config) error { return writeJSON(h.configPath(), c) }
 
-// VaultCache is a vault's verified log, still encrypted.
+// VaultCache is a vault's verified log and its key grants, still encrypted,
+// so the machine can work offline.
 type VaultCache struct {
 	Entries []vaultlog.Entry `json:"entries"`
+	Grants  []vault.Grant    `json:"grants,omitempty"`
+	// Seen is the highest head each device has signed for, as this machine
+	// has observed (receipts never go backwards).
+	Seen map[string]uint64 `json:"seen,omitempty"`
 }
+
+func (h *Home) chainPath() string { return filepath.Join(h.Dir, "chain.json") }
+
+// LoadChain returns the cached device chain (nil if none). Callers verify it
+// against the pinned account and checkpoint.
+func (h *Home) LoadChain() ([]devicechain.Link, error) {
+	var links []devicechain.Link
+	if err := readJSON(h.chainPath(), &links); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	return links, nil
+}
+
+// SaveChain caches the verified device chain.
+func (h *Home) SaveChain(links []devicechain.Link) error { return writeJSON(h.chainPath(), links) }
 
 func (h *Home) vaultPath(id string) string { return filepath.Join(h.Dir, "vaults", id+".json") }
 
@@ -158,6 +195,32 @@ func (h *Home) LoadCheckout(root string) (*Checkout, error) {
 		c.Files = map[string]*FileState{}
 	}
 	return &c, nil
+}
+
+// Checkouts lists every checkout this machine has synced.
+func (h *Home) Checkouts() ([]*Checkout, error) {
+	ents, err := os.ReadDir(filepath.Join(h.Dir, "checkouts"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []*Checkout
+	for _, ent := range ents {
+		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		var c Checkout
+		if err := readJSON(filepath.Join(h.Dir, "checkouts", ent.Name()), &c); err != nil || c.Root == "" {
+			continue
+		}
+		if c.Files == nil {
+			c.Files = map[string]*FileState{}
+		}
+		out = append(out, &c)
+	}
+	return out, nil
 }
 
 // SaveCheckout writes a checkout's state.

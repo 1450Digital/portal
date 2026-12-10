@@ -48,9 +48,14 @@ type Version struct {
 type Vault struct {
 	ID        string
 	ProjectID string
+	// Withheld lists machines that have seen more of this vault than the
+	// relay gave us. Empty when offline (nothing to compare against).
+	Withheld []Lag
 
 	e        *Engine
 	keys     map[uint64]*vault.Key
+	grants   []vault.Grant
+	seen     map[string]uint64
 	entries  []vaultlog.Entry
 	head     vaultlog.Head
 	versions []*Version // versions[i].Seq == i+1
@@ -125,7 +130,17 @@ func (v *Vault) currentKey() (*vault.Key, error) {
 // decrypted. A cached log the relay's new entries don't extend is a fork and
 // is refused.
 func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
+	cache, err := e.Home.LoadVault(id)
+	if err != nil {
+		// It is only a cache of what the relay holds: rebuild it.
+		cache = &home.VaultCache{}
+	}
 	grants, err := e.Client.Grants(ctx, id)
+	offline := false
+	if relayclient.IsUnreachable(err) && len(cache.Grants) > 0 {
+		e.Offline = cmpOr(e.Offline, err)
+		grants, offline, err = cache.Grants, true, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -142,11 +157,6 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 		return nil, ErrNoAccess
 	}
 
-	cache, err := e.Home.LoadVault(id)
-	if err != nil {
-		// It is only a cache of what the relay holds: rebuild it.
-		cache = &home.VaultCache{}
-	}
 	for i := range cache.Entries {
 		if err := v.apply(&cache.Entries[i]); err != nil {
 			// The local cache no longer verifies (edited on disk, or written
@@ -155,14 +165,18 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 			break
 		}
 	}
-	cached := len(v.entries)
-	if err := v.fetch(ctx); err != nil {
-		return nil, err
-	}
-	if len(v.entries) != cached {
-		if err := e.Home.SaveVault(id, &home.VaultCache{Entries: v.entries}); err != nil {
+	v.grants = grants
+	v.seen = cache.Seen
+	if !offline {
+		if err := v.fetch(ctx); err != nil {
 			return nil, err
 		}
+		if err := v.crossCheck(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if err := v.saveCache(); err != nil {
+		return nil, err
 	}
 	if meta := v.Latest(projectMetaPath); meta != nil {
 		var m projectMeta
@@ -236,7 +250,10 @@ func (v *Vault) write(ctx context.Context, op vaultlog.Op, path string, content 
 	if err := v.apply(&en); err != nil {
 		return nil, err
 	}
-	if err := v.e.Home.SaveVault(v.ID, &home.VaultCache{Entries: v.entries}); err != nil {
+	// Best effort: the write has landed either way, and the next sync
+	// publishes the receipt if this one fails.
+	_ = v.publishReceipt(ctx)
+	if err := v.saveCache(); err != nil {
 		return nil, err
 	}
 	return v.versions[len(v.versions)-1], nil
@@ -244,14 +261,17 @@ func (v *Vault) write(ctx context.Context, op vaultlog.Op, path string, content 
 
 // refresh pulls entries written since the vault was opened.
 func (v *Vault) refresh(ctx context.Context) error {
-	n := len(v.entries)
 	if err := v.fetch(ctx); err != nil {
 		return err
 	}
-	if len(v.entries) != n {
-		return v.e.Home.SaveVault(v.ID, &home.VaultCache{Entries: v.entries})
+	if err := v.crossCheck(ctx); err != nil {
+		return err
 	}
-	return nil
+	return v.saveCache()
+}
+
+func (v *Vault) saveCache() error {
+	return v.e.Home.SaveVault(v.ID, &home.VaultCache{Entries: v.entries, Grants: v.grants, Seen: v.seen})
 }
 
 // CreateVault makes a vault for a project and grants it to every device.
@@ -292,6 +312,17 @@ func (e *Engine) CreateVault(ctx context.Context, projectID string) (*Vault, err
 // remembered in the config.
 func (e *Engine) FindVault(ctx context.Context, projectID string) (*Vault, error) {
 	vs, err := e.Client.Vaults(ctx)
+	if relayclient.IsUnreachable(err) {
+		// Offline: only vaults this machine already knows, from its cache.
+		e.Offline = cmpOr(e.Offline, err)
+		vs = nil
+		for id, pid := range e.Config.Vaults {
+			if pid == projectID {
+				vs = append(vs, relayproto.VaultInfo{VaultID: id})
+			}
+		}
+		err = nil
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -149,6 +149,9 @@ type (
 	GrantsMessage struct {
 		Grants []vault.Grant `json:"grants"`
 	}
+	ReceiptsMessage struct {
+		Receipts []vaultlog.Receipt `json:"receipts"`
+	}
 	AppendEntryRequest struct {
 		Entry vaultlog.Entry `json:"entry"`
 	}

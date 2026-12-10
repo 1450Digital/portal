@@ -41,6 +41,26 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("relay: %d %s: %s", e.Status, e.Code, e.Message)
 }
 
+// UnreachableError means the relay could not be reached at all (network
+// down, DNS, refused, TLS failure), as opposed to the relay answering with
+// an error. Clients fall back to their offline cache on it.
+type UnreachableError struct {
+	URL string
+	Err error
+}
+
+func (e *UnreachableError) Error() string {
+	return fmt.Sprintf("relay %s is unreachable: %v", e.URL, e.Err)
+}
+
+func (e *UnreachableError) Unwrap() error { return e.Err }
+
+// IsUnreachable reports whether err means the relay could not be reached.
+func IsUnreachable(err error) bool {
+	var u *UnreachableError
+	return errors.As(err, &u)
+}
+
 // IsConflict reports whether err is a sequence conflict, and the relay's head.
 func IsConflict(err error) (head uint64, ok bool) {
 	var api *APIError
@@ -235,7 +255,10 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any, ext
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("relayclient: %w", err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return &UnreachableError{URL: c.base.String(), Err: err}
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, relayproto.MaxBody+1))
@@ -255,6 +278,18 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any, ext
 		}
 	}
 	return nil
+}
+
+// PutReceipt publishes this device's head receipt for a vault.
+func (c *Client) PutReceipt(ctx context.Context, r vaultlog.Receipt) error {
+	return c.send(ctx, http.MethodPut, c.accountPath("/vaults/%s/receipts", r.VaultID), r, nil, nil, true)
+}
+
+// Receipts lists every device's latest head receipt for a vault.
+func (c *Client) Receipts(ctx context.Context, vaultID string) ([]vaultlog.Receipt, error) {
+	var out relayproto.ReceiptsMessage
+	err := c.send(ctx, http.MethodGet, c.accountPath("/vaults/%s/receipts", vaultID), nil, &out, nil, true)
+	return out.Receipts, err
 }
 
 // --- pairing mailbox (PROTOCOL.md §8.2): unauthenticated, token per side ---

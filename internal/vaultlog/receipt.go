@@ -1,0 +1,52 @@
+package vaultlog
+
+import (
+	"errors"
+	"time"
+
+	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
+	"github.com/mohamed-aalabou/portal/internal/devicechain"
+)
+
+const receiptSigCtx = "portal/v1/receipt"
+
+// ErrReceipt marks a head receipt that does not verify.
+var ErrReceipt = errors.New("vaultlog: bad head receipt")
+
+// Receipt is a device's signed statement "I have verified this vault's log
+// up to Seq, and entry Seq hashes to Hash" (PROTOCOL.md §5.6). Devices
+// publish them through the relay and check each other's: a relay that shows
+// two devices different logs, or holds entries back from one, gets caught
+// by the next device that compares.
+type Receipt struct {
+	VaultID  string `json:"vault_id"`
+	DeviceID string `json:"device_id"`
+	Seq      uint64 `json:"seq"`
+	Hash     []byte `json:"hash"`
+	IssuedAt int64  `json:"issued_at"`
+	Sig      []byte `json:"sig"`
+}
+
+// Body is the signed encoding.
+func (r *Receipt) Body() []byte {
+	return pcrypto.Enc(receiptSigCtx, r.VaultID, r.DeviceID, r.Seq, r.Hash, uint64(r.IssuedAt))
+}
+
+// SignReceipt states that dev has verified vaultID up to head.
+func SignReceipt(dev *pcrypto.DeviceKeys, vaultID string, head Head, now time.Time) Receipt {
+	r := Receipt{VaultID: vaultID, DeviceID: dev.ID(), Seq: head.Seq, Hash: head.Hash, IssuedAt: now.Unix()}
+	r.Sig = dev.Sign(receiptSigCtx, r.Body())
+	return r
+}
+
+// VerifyReceipt checks the signature against an active device on the chain.
+func VerifyReceipt(r *Receipt, vaultID string, chain *devicechain.State) error {
+	if r.VaultID != vaultID || len(r.Hash) != 32 {
+		return ErrReceipt
+	}
+	d, ok := chain.Device(r.DeviceID)
+	if !ok || !pcrypto.Verify(d.SignPub, receiptSigCtx, r.Body(), r.Sig) {
+		return ErrReceipt
+	}
+	return nil
+}

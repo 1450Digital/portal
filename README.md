@@ -55,6 +55,14 @@ curl -fsSL <release-url>/install.sh | sh -s -- --relay https://relay.example.com
 
 Day to day: `portal status`, `portal push`, `portal pull` (merges `.env` key by key), `portal resolve .env`.
 
+Or let the daemon do it:
+
+```bash
+portal daemon install        # launchd on macOS, systemd on Linux; syncs live, fills new worktrees
+portal daemon status
+eval "$(portal hook zsh)"    # in ~/.zshrc: flags conflicts when you cd into a project
+```
+
 ## Relay
 
 Run a local relay (stores only ciphertext; open registration, loopback only):

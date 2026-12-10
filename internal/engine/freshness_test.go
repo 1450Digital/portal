@@ -1,0 +1,132 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mohamed-aalabou/portal/internal/relayproto"
+	"github.com/mohamed-aalabou/portal/internal/vaultlog"
+)
+
+// evil is a relay that rewrites the JSON it serves to one device.
+type evil struct {
+	victim atomic.Value // device ID
+	log    atomic.Int64 // >0: serve the victim at most this many log entries
+	inject atomic.Value // vaultlog.Receipt to add to the victim's receipts
+}
+
+func (ev *evil) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		victim, _ := ev.victim.Load().(string)
+		if r.Method != http.MethodGet || victim == "" || r.Header.Get(relayproto.HeaderDevice) != victim {
+			next.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
+		body := rec.Body.Bytes()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/log") && ev.log.Load() > 0:
+			var m relayproto.LogResponse
+			json.Unmarshal(body, &m)
+			var kept []vaultlog.Entry
+			for _, e := range m.Entries {
+				if int64(e.Seq) <= ev.log.Load() {
+					kept = append(kept, e)
+				}
+			}
+			m.Entries = kept
+			body, _ = json.Marshal(m)
+		case strings.HasSuffix(r.URL.Path, "/receipts"):
+			if rc, ok := ev.inject.Load().(vaultlog.Receipt); ok {
+				var m relayproto.ReceiptsMessage
+				json.Unmarshal(body, &m)
+				m.Receipts = append(m.Receipts, rc)
+				body, _ = json.Marshal(m)
+			}
+		}
+		for k, v := range rec.Header() {
+			w.Header()[k] = v
+		}
+		w.Header().Del("Content-Length")
+		w.WriteHeader(rec.Code)
+		w.Write(body)
+	})
+}
+
+func TestHonestRelayRaisesNoAlarms(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	laptop, vps := newPair(t, ctx)
+	vs := vps.session(ctx)
+	if _, err := vs.Pull(ctx); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, laptop.root, ".env", laptopEnv+"A=1\n")
+	if _, err := laptop.session(ctx).Push(ctx); err != nil {
+		t.Fatal(err)
+	}
+	vs = vps.session(ctx)
+	if len(vs.Vault.Withheld) != 0 {
+		t.Fatalf("false alarm: %v", vs.Vault.Withheld)
+	}
+}
+
+func TestWithheldEntriesAreNoticed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ev := &evil{}
+	laptop, vps := newPairAt(t, ctx, startRelayWith(t, ev.wrap))
+	if _, err := vps.session(ctx).Pull(ctx); err != nil {
+		t.Fatal(err)
+	}
+	have := vps.session(ctx).Vault.Head()
+
+	// The laptop pushes; the relay hides the new entry from the VPS.
+	ev.victim.Store(vps.e.Device.ID())
+	ev.log.Store(int64(have))
+	writeFile(t, laptop.root, ".env", laptopEnv+"ROTATED=1\n")
+	if _, err := laptop.session(ctx).Push(ctx); err != nil {
+		t.Fatal(err)
+	}
+	vs := vps.session(ctx)
+	if vs.Vault.Head() != have {
+		t.Fatal("tamper didn't apply")
+	}
+	if len(vs.Vault.Withheld) != 1 || vs.Vault.Withheld[0].Device != "macbook-pro" || vs.Vault.Withheld[0].Seq != have+1 {
+		t.Fatalf("withholding not noticed: %+v", vs.Vault.Withheld)
+	}
+	if !strings.Contains(vs.Vault.Withheld[0].String(), "holding back 1 change that macbook-pro has seen") {
+		t.Fatal(vs.Vault.Withheld[0].String())
+	}
+	// Stops once the relay behaves.
+	ev.log.Store(0)
+	if vs = vps.session(ctx); len(vs.Vault.Withheld) != 0 || vs.Vault.Head() != have+1 {
+		t.Fatalf("after recovery: head %d, %v", vs.Vault.Head(), vs.Vault.Withheld)
+	}
+}
+
+func TestForkIsRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ev := &evil{}
+	laptop, vps := newPairAt(t, ctx, startRelayWith(t, ev.wrap))
+	v := vps.session(ctx).Vault
+
+	// The laptop has signed a head whose entry differs from what the VPS
+	// holds at that seq: the relay showed them different histories.
+	other := vaultlog.Head{Seq: v.Head(), Hash: bytes.Repeat([]byte{7}, 32)}
+	ev.inject.Store(vaultlog.SignReceipt(laptop.e.Device, v.ID, other, time.Now()))
+	ev.victim.Store(vps.e.Device.ID())
+	if _, err := vps.e.OpenVault(ctx, v.ID); !errors.Is(err, ErrForked) {
+		t.Fatalf("fork not detected: %v", err)
+	}
+}

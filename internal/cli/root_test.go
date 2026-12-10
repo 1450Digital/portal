@@ -27,20 +27,6 @@ func TestVersionCommand(t *testing.T) {
 	}
 }
 
-func TestPlannedCommandsReportMilestone(t *testing.T) {
-	for _, tc := range []struct{ cmd, milestone string }{
-		{"daemon", "M5"},
-	} {
-		_, err := run(t, tc.cmd)
-		if err == nil {
-			t.Fatalf("%s: expected a not-implemented error", tc.cmd)
-		}
-		if !strings.Contains(err.Error(), tc.milestone) {
-			t.Fatalf("%s: error %q should name milestone %s", tc.cmd, err, tc.milestone)
-		}
-	}
-}
-
 func TestRelayRefusesUnsafeStarts(t *testing.T) {
 	t.Setenv(EnvRegistrationToken, "")
 	t.Setenv("XDG_DATA_HOME", t.TempDir())

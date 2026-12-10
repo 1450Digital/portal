@@ -205,6 +205,53 @@ func Tracked(root string, paths []string) map[string]bool {
 	return out
 }
 
+// Worktrees lists every worktree of the repository containing root,
+// including the main one. Empty outside git.
+func Worktrees(root string) []string {
+	out, err := git(root, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	for _, line := range strings.Split(out, "\n") {
+		if d, ok := strings.CutPrefix(line, "worktree "); ok {
+			if real, err := filepath.EvalSymlinks(d); err == nil {
+				dirs = append(dirs, real)
+			}
+		}
+	}
+	return dirs
+}
+
+// FindRepos returns git checkouts under dir, at most depth levels down,
+// skipping dependency and build directories.
+func FindRepos(dir string, depth int) []string {
+	var out []string
+	var walk func(string, int)
+	walk = func(d string, left int) {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
+			if real, err := filepath.EvalSymlinks(d); err == nil {
+				out = append(out, real)
+			}
+			return
+		}
+		if left == 0 {
+			return
+		}
+		ents, err := os.ReadDir(d)
+		if err != nil {
+			return
+		}
+		for _, e := range ents {
+			if e.IsDir() && !skipDirs[e.Name()] && !strings.HasPrefix(e.Name(), ".") {
+				walk(filepath.Join(d, e.Name()), left-1)
+			}
+		}
+	}
+	walk(dir, depth)
+	return out
+}
+
 // Ignored reports whether git ignores path (relative to root). Outside a git
 // repo it reports true: there is nothing to accidentally commit to.
 func Ignored(root, rel string) bool {

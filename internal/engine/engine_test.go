@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -20,16 +21,24 @@ import (
 	"github.com/mohamed-aalabou/portal/internal/relay"
 )
 
-func startRelay(t *testing.T) string {
+func startRelay(t *testing.T) string { return startRelayWith(t, nil) }
+
+// startRelayWith runs a relay behind wrap, which can tamper with traffic
+// to play a malicious relay.
+func startRelayWith(t *testing.T, wrap func(http.Handler) http.Handler) string {
 	t.Helper()
 	store, err := relay.OpenSQLite(filepath.Join(t.TempDir(), "relay.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(relay.NewServer(store, relay.Config{
+	var h http.Handler = relay.NewServer(store, relay.Config{
 		OpenRegistration: true,
 		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}))
+	})
+	if wrap != nil {
+		h = wrap(h)
+	}
+	srv := httptest.NewServer(h)
 	t.Cleanup(func() { srv.Close(); store.Close() })
 	return srv.URL
 }
@@ -120,7 +129,12 @@ PORT=3000
 // a VPS that joined by card and has its own clone (via HTTPS, not SSH).
 func newPair(t *testing.T, ctx context.Context) (laptop, vps *machine) {
 	t.Helper()
-	laptop, relayURL := newLaptop(t, ctx)
+	return newPairAt(t, ctx, startRelay(t))
+}
+
+func newPairAt(t *testing.T, ctx context.Context, relayURL string) (laptop, vps *machine) {
+	t.Helper()
+	laptop = newLaptopAt(t, ctx, relayURL)
 	vps = &machine{t: t, h: home.At(filepath.Join(t.TempDir(), "portal")), root: repo(t, "https://github.com/Acme/storefront-api.git")}
 	e, card, err := Join(ctx, vps.h, relayURL, laptop.e.Config.AccountID, "hetzner-agents-1")
 	if err != nil || e != nil || !strings.HasPrefix(card, "portal-device:") {
@@ -142,8 +156,13 @@ func newPair(t *testing.T, ctx context.Context) (laptop, vps *machine) {
 // newLaptop: the machine that created the account and added .env to a project.
 func newLaptop(t *testing.T, ctx context.Context) (laptop *machine, relayURL string) {
 	t.Helper()
-	t.Setenv(keystore.EnvBackend, "file")
 	relayURL = startRelay(t)
+	return newLaptopAt(t, ctx, relayURL), relayURL
+}
+
+func newLaptopAt(t *testing.T, ctx context.Context, relayURL string) (laptop *machine) {
+	t.Helper()
+	t.Setenv(keystore.EnvBackend, "file")
 
 	laptop = &machine{t: t, h: home.At(filepath.Join(t.TempDir(), "portal")), root: repo(t, "git@github.com:acme/storefront-api.git")}
 	var err error
@@ -160,7 +179,7 @@ func newLaptop(t *testing.T, ctx context.Context) (laptop *machine, relayURL str
 	if ch, err := s.Add(ctx, cands); err != nil || actions(ch) != ".env:added" {
 		t.Fatalf("add: %v %v", actions(ch), err)
 	}
-	return laptop, relayURL
+	return laptop
 }
 
 // M3 exit criterion, at the engine level: laptop ↔ VPS stay in sync, and a

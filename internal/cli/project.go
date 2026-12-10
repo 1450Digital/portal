@@ -29,7 +29,16 @@ func openSession(ctx context.Context, name string) (*engine.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return e.OpenProject(ctx, p)
+	s, err := e.OpenProject(ctx, p)
+	if err == nil && e.Offline != nil {
+		fmt.Fprintf(os.Stderr, "portal: offline (%v); using this machine's verified cached copy\n", e.Offline)
+	}
+	if err == nil {
+		for _, l := range s.Vault.Withheld {
+			fmt.Fprintf(os.Stderr, "portal: WARNING: %s. Its view may be out of date; if this persists, the relay is misbehaving.\n", l)
+		}
+	}
+	return s, err
 }
 
 // rootRelative turns paths given relative to the working directory into

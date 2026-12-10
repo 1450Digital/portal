@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/mohamed-aalabou/portal/internal/envfile"
 	"github.com/mohamed-aalabou/portal/internal/home"
@@ -27,6 +28,27 @@ type Session struct {
 	Project *project.Project
 	Vault   *Vault
 	co      *home.Checkout
+}
+
+// OpenCheckout reopens a checkout this machine has synced before, from its
+// saved state (no git needed).
+func (e *Engine) OpenCheckout(ctx context.Context, co *home.Checkout) (*Session, error) {
+	v, err := e.OpenVault(ctx, co.VaultID)
+	if err != nil {
+		return nil, err
+	}
+	return e.session(&project.Project{ID: co.ProjectID, Root: co.Root}, v)
+}
+
+// KnowsProject reports whether any vault this machine can read belongs to
+// projectID (from local state only).
+func (e *Engine) KnowsProject(projectID string) bool {
+	for _, p := range e.Config.Vaults {
+		if p == projectID {
+			return true
+		}
+	}
+	return false
 }
 
 // OpenProject binds a checkout to its existing vault.
@@ -231,10 +253,59 @@ func (s *Session) InjectOnly() bool { return s.e.Config.InjectOnly() }
 // ErrInjectOnly refuses commands that would write secrets to disk.
 var ErrInjectOnly = errors.New("this machine is inject-only: secrets never touch its disk. Use `portal run -- <command>`")
 
-func (s *Session) Pull(ctx context.Context) ([]Change, error) {
+// lock takes the machine-wide lock and reloads this checkout's state, which
+// another process may have changed since the session was opened.
+func (s *Session) lock(ctx context.Context) (func(), error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	release, err := s.e.Home.Lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	co, err := s.e.Home.LoadCheckout(s.Project.Root)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	if co != nil && co.VaultID == s.Vault.ID {
+		s.co = co
+	}
+	return release, nil
+}
+
+// Pull brings every file up to date (see pullOne).
+func (s *Session) Pull(ctx context.Context) ([]Change, error) { return s.pull(ctx, false) }
+
+// AutoPull is Pull for unattended use (the daemon): a file this checkout has
+// never had is only written if git ignores it there, so the daemon never
+// creates a secret file that `git add .` would pick up.
+func (s *Session) AutoPull(ctx context.Context) ([]Change, error) { return s.pull(ctx, true) }
+
+// Reload re-reads this checkout's state, which another process may have
+// changed. Cheap: no network.
+func (s *Session) Reload() error {
+	co, err := s.e.Home.LoadCheckout(s.Project.Root)
+	if err == nil && co != nil && co.VaultID == s.Vault.ID {
+		s.co = co
+	}
+	return err
+}
+
+// Track records this checkout in local state without writing any file.
+func (s *Session) Track() error { return s.save() }
+
+// Refresh fetches new log entries and cross-checks receipts.
+func (s *Session) Refresh(ctx context.Context) error { return s.Vault.refresh(ctx) }
+
+func (s *Session) pull(ctx context.Context, unattended bool) ([]Change, error) {
 	if s.e.Config.InjectOnly() {
 		return nil, ErrInjectOnly
 	}
+	release, err := s.lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if err := s.Vault.refresh(ctx); err != nil {
 		return nil, err
 	}
@@ -245,6 +316,10 @@ func (s *Session) Pull(ctx context.Context) ([]Change, error) {
 			return out, err
 		}
 		if in == nil {
+			continue
+		}
+		if unattended && in.State == New && !project.Ignored(s.Project.Root, in.Path) {
+			out = append(out, Change{Path: in.Path, Action: "skipped", Detail: "not in .gitignore here; `portal pull` writes it anyway"})
 			continue
 		}
 		c, err := s.pullOne(in)
@@ -310,6 +385,11 @@ func (s *Session) pullOne(in *inspection) (*Change, error) {
 // Push uploads local edits. A file with newer remote changes is not pushed:
 // pull merges it first.
 func (s *Session) Push(ctx context.Context) ([]Change, error) {
+	release, err := s.lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if err := s.Vault.refresh(ctx); err != nil {
 		return nil, err
 	}
@@ -366,6 +446,11 @@ func (s *Session) pushOne(ctx context.Context, in *inspection) (*Change, error) 
 // tracked by git are refused; files git doesn't ignore are synced with a
 // warning so they don't get committed by accident.
 func (s *Session) Add(ctx context.Context, paths []string) ([]Change, error) {
+	release, err := s.lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if err := s.Vault.refresh(ctx); err != nil {
 		return nil, err
 	}
@@ -430,6 +515,11 @@ func (s *Session) Resolve(path string, pick envfile.Resolver) (Change, error) {
 	if s.e.Config.InjectOnly() {
 		return Change{}, ErrInjectOnly
 	}
+	release, err := s.lock(context.Background())
+	if err != nil {
+		return Change{}, err
+	}
+	defer release()
 	in, err := s.inspect(path)
 	if err != nil {
 		return Change{}, err

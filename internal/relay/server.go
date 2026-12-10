@@ -65,6 +65,8 @@ func NewServer(store Store, cfg Config) *Server {
 	m.HandleFunc("GET /v1/accounts/{account}/vaults/{vault}/grants", s.authenticated(s.getGrants))
 	m.HandleFunc("POST /v1/accounts/{account}/vaults/{vault}/log", s.authenticated(s.appendEntry))
 	m.HandleFunc("GET /v1/accounts/{account}/vaults/{vault}/log", s.authenticated(s.getLog))
+	m.HandleFunc("PUT /v1/accounts/{account}/vaults/{vault}/receipts", s.authenticated(s.putReceipt))
+	m.HandleFunc("GET /v1/accounts/{account}/vaults/{vault}/receipts", s.authenticated(s.getReceipts))
 	m.HandleFunc("GET /v1/accounts/{account}/events", s.authenticated(s.events))
 	m.HandleFunc("POST /v1/pairings", s.openPairing)
 	m.HandleFunc("POST /v1/pairings/{nameplate}/claim", s.claimPairing)
@@ -288,6 +290,61 @@ func (s *Server) getGrants(w http.ResponseWriter, r *http.Request) {
 	out := relayproto.GrantsMessage{Grants: make([]vault.Grant, len(raw))}
 	for i, b := range raw {
 		if err := json.Unmarshal(b, &out.Grants[i]); err != nil {
+			s.internal(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// --- head receipts (PROTOCOL.md §5.6) -----------------------------------------
+
+// putReceipt stores the caller's own signed receipt. The relay checks the
+// signature only to keep junk out; clients verify every receipt themselves.
+func (s *Server) putReceipt(w http.ResponseWriter, r *http.Request) {
+	c := callerFrom(r.Context())
+	v, ok := s.requireVault(w, r)
+	if !ok {
+		return
+	}
+	var rc vaultlog.Receipt
+	if !decode(w, c.body, &rc) {
+		return
+	}
+	if rc.DeviceID != c.device {
+		writeError(w, http.StatusForbidden, relayproto.CodeForbidden, "a device may only publish its own receipt")
+		return
+	}
+	if err := vaultlog.VerifyReceipt(&rc, v, c.chain); err != nil {
+		writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, err.Error())
+		return
+	}
+	err := s.store.PutReceipt(r.Context(), c.account, v, c.device, rc.Seq, c.body)
+	if errors.Is(err, ErrConflict) {
+		writeError(w, http.StatusConflict, relayproto.CodeConflict, "a newer receipt from this device is stored")
+		return
+	}
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) getReceipts(w http.ResponseWriter, r *http.Request) {
+	c := callerFrom(r.Context())
+	v, ok := s.requireVault(w, r)
+	if !ok {
+		return
+	}
+	raw, err := s.store.Receipts(r.Context(), c.account, v)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	out := relayproto.ReceiptsMessage{Receipts: make([]vaultlog.Receipt, len(raw))}
+	for i, b := range raw {
+		if err := json.Unmarshal(b, &out.Receipts[i]); err != nil {
 			s.internal(w, err)
 			return
 		}

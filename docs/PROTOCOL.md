@@ -160,7 +160,7 @@ When a device is revoked (chain §4), every vault it could read moves to `epoch 
 
 ### 5.4 Vault log
 
-Each vault is an append-only, hash-linked log of signed entries. The relay orders and stores them. It cannot forge, alter, reorder or drop an entry from the middle without detection. It *can* withhold the newest entries (freshness is out of scope for v1).
+Each vault is an append-only, hash-linked log of signed entries. The relay orders and stores them. It cannot forge, alter, reorder or drop an entry from the middle without detection. It *can* withhold the newest entries, or show two devices different tails; head receipts (§5.6) let devices catch both.
 
 ```
 Entry = { vault_id, seq, prev[32], chain_seq, epoch, op, base_version,
@@ -193,6 +193,23 @@ A verifier holding a verified ChainState checks each entry against the previous 
 Paths under `.portal/` hold Portal's own metadata. Clients never write them to disk.
 
 - `.portal/project.json` (`{"project_id": "github.com/acme/api"}`) is the vault's first entry. It is how every machine maps a checkout to its vault without the relay learning project names.
+
+### 5.6 Head receipts
+
+After every sync and every write, a device signs what it has verified:
+
+```
+receipt = { vault_id, device_id, seq, hash = H(entry[seq]), issued_at }
+sig     = Sign(device, "portal/v1/receipt", enc("portal/v1/receipt", vault_id, device_id, seq, hash, issued_at))
+```
+
+The relay keeps the latest receipt per device and vault (`PUT`/`GET /v1/accounts/{a}/vaults/{v}/receipts`). It accepts only a device's own, correctly signed receipt, and never replaces one with a lower `seq`. Clients verify every receipt against the chain (active devices only) and compare it with their own verified log:
+
+- **Fork.** A receipt with `seq ≤` the local head whose `hash` differs from the local entry at `seq` means the relay showed the two devices different histories. The vault is refused, as a security event.
+- **Withholding.** A receipt with `seq >` the local head, still there after a refetch, means another device has verified entries the relay is not serving this one. The client warns and names that device.
+- **Replay.** Each client remembers the highest `seq` it has seen per device. A relay that later serves an older receipt (to hide newer activity) is treated as withholding up to the remembered `seq`.
+
+What it can't catch: a relay that withholds the same entries from *every* device, or partitions devices so they never see each other's receipts. Both look like "nothing new happened". Out-of-band comparison (the app showing heads side by side, M6) is the backstop.
 
 ## 6. Local key storage
 
@@ -320,4 +337,4 @@ A hostile relay or third party can only **deny** a pairing. Examples: claiming t
 - **Post-quantum hybrid** (X25519 + ML-KEM-768) for sealed boxes. The version byte leaves room for it, and it's the top candidate for v2 given how long-lived secrets are.
 - **Cross-account vault sharing** (teams). Grants will gain a signed team-membership proof.
 - **Recovery kit** (M7).
-- **Log freshness and fork detection across devices.** The relay could withhold new entries or show two devices different tails. Devices will cross-check signed log heads (M5).
+- **Complete freshness.** Head receipts (§5.6) catch forks and withholding between devices that share receipts. A relay that withholds from every device at once, or partitions them, is not detected in-band.

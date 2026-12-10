@@ -35,7 +35,8 @@ func NewRootCommand() *cobra.Command {
 		newResolveCommand(),
 		newRunCommand(),
 		newDeviceCommand(),
-		notYet("daemon", "Run the background sync service", "M5"),
+		newDaemonCommand(),
+		newHookCommand(),
 		newRelayCommand(),
 	)
 	return root
@@ -49,19 +50,6 @@ func newVersionCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_, err := fmt.Fprintln(cmd.OutOrStdout(), version.String())
 			return err
-		},
-	}
-}
-
-// notYet registers a command that exists in the plan but is not built yet,
-// so the command tree matches the architecture from day one.
-func notYet(use, short, milestone string) *cobra.Command {
-	return &cobra.Command{
-		Use:   use,
-		Short: short + " (coming in " + milestone + ")",
-		Args:  cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			return fmt.Errorf("portal %s is not implemented yet (planned for %s)", use, milestone)
 		},
 	}
 }

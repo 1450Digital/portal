@@ -66,6 +66,7 @@ them into the command's environment, and ` + "`pull`" + ` is refused.`,
 			} else {
 				fmt.Fprintln(out, "\nIn a checkout, run `portal pull` (or `portal run -- <command>`).")
 			}
+			fmt.Fprintln(out, "To keep this machine in sync from now on: portal daemon install")
 			return nil
 		},
 	}

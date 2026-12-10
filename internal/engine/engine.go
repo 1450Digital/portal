@@ -39,6 +39,17 @@ type Engine struct {
 	Client *relayclient.Client
 	Chain  *devicechain.State
 	Now    func() time.Time
+	// Offline, if set, is why the relay couldn't be reached: the engine is
+	// working from its verified local cache, which may be out of date.
+	Offline error
+}
+
+// cmpOr returns a if it is non-nil, else b.
+func cmpOr(a, b error) error {
+	if a != nil {
+		return a
+	}
+	return b
 }
 
 // Load opens the logged-in machine and verifies the current device chain.
@@ -170,6 +181,9 @@ func Join(ctx context.Context, h *home.Home, relayURL, account, name string) (e 
 // against the pinned account and extends the last checkpoint.
 func (e *Engine) SyncChain(ctx context.Context) error {
 	links, err := e.Client.Chain(ctx)
+	if relayclient.IsUnreachable(err) && e.Config.Approved {
+		return e.offlineChain(err)
+	}
 	if err != nil {
 		var api *relayclient.APIError
 		if errors.As(err, &api) && api.Status == 401 {
@@ -177,6 +191,7 @@ func (e *Engine) SyncChain(ctx context.Context) error {
 		}
 		return err
 	}
+	e.Offline = nil
 	var st *devicechain.State
 	if cp := e.Config.Checkpoint; cp != nil {
 		st, err = devicechain.VerifyExtends(links, *cp)
@@ -192,9 +207,34 @@ func (e *Engine) SyncChain(ctx context.Context) error {
 	e.Chain = st
 	cp := st.Checkpoint()
 	if e.Config.Checkpoint == nil || *e.Config.Checkpoint != cp {
+		if err := e.Home.SaveChain(links); err != nil {
+			return err
+		}
 		e.Config.Checkpoint = &cp
 		return e.Home.SaveConfig(e.Config)
 	}
+	if cached, _ := e.Home.LoadChain(); len(cached) != len(links) {
+		return e.Home.SaveChain(links)
+	}
+	return nil
+}
+
+// offlineChain uses the cached chain when the relay can't be reached. It is
+// re-verified and must end exactly at the stored checkpoint.
+func (e *Engine) offlineChain(cause error) error {
+	links, err := e.Home.LoadChain()
+	if err != nil || len(links) == 0 || e.Config.Checkpoint == nil {
+		return cause
+	}
+	st, err := devicechain.VerifyExtends(links, *e.Config.Checkpoint)
+	if err != nil || st.Checkpoint() != *e.Config.Checkpoint {
+		return cause
+	}
+	if _, ok := st.Device(e.Device.ID()); !ok {
+		return ErrRemoved
+	}
+	e.Chain = st
+	e.Offline = cause
 	return nil
 }
 

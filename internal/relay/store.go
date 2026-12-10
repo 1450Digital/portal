@@ -45,6 +45,11 @@ type Store interface {
 	LastEntry(ctx context.Context, account, vault string) ([]byte, error)
 	Entries(ctx context.Context, account, vault string, after uint64, limit int) ([][]byte, error)
 
+	// PutReceipt stores a device's head receipt unless it already has one
+	// with a higher seq (ErrConflict).
+	PutReceipt(ctx context.Context, account, vault, device string, seq uint64, receipt []byte) error
+	Receipts(ctx context.Context, account, vault string) ([][]byte, error)
+
 	Close() error
 }
 
@@ -72,6 +77,15 @@ CREATE TABLE IF NOT EXISTS grants (
 	recipient_id TEXT    NOT NULL,
 	data         BLOB    NOT NULL,
 	PRIMARY KEY (account_id, vault_id, epoch, recipient_id),
+	FOREIGN KEY (account_id, vault_id) REFERENCES vaults(account_id, vault_id)
+);
+CREATE TABLE IF NOT EXISTS head_receipts (
+	account_id TEXT    NOT NULL,
+	vault_id   TEXT    NOT NULL,
+	device_id  TEXT    NOT NULL,
+	seq        INTEGER NOT NULL,
+	data       BLOB    NOT NULL,
+	PRIMARY KEY (account_id, vault_id, device_id),
 	FOREIGN KEY (account_id, vault_id) REFERENCES vaults(account_id, vault_id)
 );
 CREATE TABLE IF NOT EXISTS log_entries (
@@ -230,6 +244,23 @@ func (s *SQLite) LastEntry(ctx context.Context, account, vault string) ([]byte, 
 func (s *SQLite) Entries(ctx context.Context, account, vault string, after uint64, limit int) ([][]byte, error) {
 	return s.blobs(ctx, `SELECT data FROM log_entries WHERE account_id = ? AND vault_id = ? AND seq > ? ORDER BY seq LIMIT ?`,
 		account, vault, int64(after), limit)
+}
+
+func (s *SQLite) PutReceipt(ctx context.Context, account, vault, device string, seq uint64, receipt []byte) error {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO head_receipts (account_id, vault_id, device_id, seq, data) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (account_id, vault_id, device_id) DO UPDATE SET seq = excluded.seq, data = excluded.data
+		WHERE excluded.seq >= head_receipts.seq`, account, vault, device, int64(seq), receipt)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrConflict
+	}
+	return nil
+}
+
+func (s *SQLite) Receipts(ctx context.Context, account, vault string) ([][]byte, error) {
+	return s.blobs(ctx, `SELECT data FROM head_receipts WHERE account_id = ? AND vault_id = ? ORDER BY device_id`, account, vault)
 }
 
 func (s *SQLite) blobs(ctx context.Context, query string, args ...any) ([][]byte, error) {
