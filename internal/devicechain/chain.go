@@ -111,6 +111,8 @@ type State struct {
 	Head      [32]byte
 	active    map[string]pcrypto.DevicePublic
 	history   map[string]*span // every device ever added
+	// lastRevoke is the seq of the newest revoke link (0: none).
+	lastRevoke uint64
 }
 
 // span records when a device was added and, if so, revoked.
@@ -144,6 +146,36 @@ func (s *State) Devices() []pcrypto.DevicePublic {
 	sort.Slice(out, func(i, j int) bool { return s.history[out[i].ID].added < s.history[out[j].ID].added })
 	return out
 }
+
+// Ever returns a device that is or was on the chain, and the seq of the link
+// that revoked it (0 while it is active). Grants signed by a since-revoked
+// device stay checkable this way (PROTOCOL.md §5.1).
+func (s *State) Ever(id string) (d pcrypto.DevicePublic, revokedAt uint64, ok bool) {
+	sp, ok := s.history[id]
+	if !ok {
+		return pcrypto.DevicePublic{}, 0, false
+	}
+	if sp.gone {
+		revokedAt = sp.revoked
+	}
+	return sp.dev, revokedAt, true
+}
+
+// Revoked returns the devices that were removed, oldest first.
+func (s *State) Revoked() []pcrypto.DevicePublic {
+	var out []pcrypto.DevicePublic
+	for _, sp := range s.history {
+		if sp.gone {
+			out = append(out, sp.dev)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return s.history[out[i].ID].revoked < s.history[out[j].ID].revoked })
+	return out
+}
+
+// LastRevoke is the seq of the newest revoke link, or 0. A vault whose
+// current epoch began before it must rotate (PROTOCOL.md §5.3).
+func (s *State) LastRevoke() uint64 { return s.lastRevoke }
 
 // ActiveAt returns the device if it was active at chain sequence seq: added at
 // or before seq and not revoked at or before seq. Used to check log entries
@@ -241,6 +273,7 @@ func (s *State) apply(l *Link) error {
 		}
 		delete(s.active, l.Subject.ID)
 		s.history[l.Subject.ID].revoked, s.history[l.Subject.ID].gone = l.Seq, true
+		s.lastRevoke = l.Seq
 	case OpGenesis:
 		return fmt.Errorf("%w: genesis after link 0", ErrBadLinkage)
 	default:

@@ -1,7 +1,8 @@
 import { Activity as ActivityIcon, ChevronsUpDown, Plus, Server } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Logo, StatusSquare } from "@portal/ui";
-import { type ConflictRef, type Model, type Project, useDaemon } from "./api";
+import { type ConflictRef, type Machine, type Model, type Project, useDaemon } from "./api";
+import { RemoveMachine } from "./screens/RemoveMachine";
 import { AddMachine } from "./screens/AddMachine";
 import { ActivityView } from "./screens/Activity";
 import { ConflictDialog } from "./screens/Conflict";
@@ -12,7 +13,12 @@ import { ProjectView } from "./screens/Project";
 
 export type Route = { view: "fleet" } | { view: "activity" } | { view: "project"; id: string };
 
-export type Overlay = { kind: "add-machine" } | { kind: "conflict"; ref: ConflictRef } | { kind: "import" } | null;
+export type Overlay =
+  | { kind: "add-machine" }
+  | { kind: "conflict"; ref: ConflictRef }
+  | { kind: "import" }
+  | { kind: "remove"; machine: Machine }
+  | null;
 
 const SKIPPED_IMPORT = "portal.onboarding.skipped";
 
@@ -90,6 +96,15 @@ export function App() {
         <AddMachine
           model={m}
           relay={status.relay}
+          close={() => {
+            setOverlay(null);
+            refresh();
+          }}
+        />
+      )}
+      {overlay?.kind === "remove" && (
+        <RemoveMachine
+          machine={overlay.machine}
           close={() => {
             setOverlay(null);
             refresh();

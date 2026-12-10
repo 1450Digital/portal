@@ -156,8 +156,8 @@ func checkShape(e *Entry, head Head) error {
 		if e.Epoch != head.Epoch+1 {
 			return fmt.Errorf("%w: rotate must move to epoch %d", ErrEpoch, head.Epoch+1)
 		}
-		if e.BaseVersion != 0 || len(e.Ciphertext) != 0 {
-			return fmt.Errorf("%w: rotate carries no data", ErrShape)
+		if e.BaseVersion != 0 || len(e.Ciphertext) == 0 {
+			return fmt.Errorf("%w: rotate carries the new epoch's grants and no base", ErrShape)
 		}
 	case OpPut, OpDelete:
 		want := head.Epoch

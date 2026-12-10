@@ -1,0 +1,141 @@
+name: release
+
+# Push a tag like v0.7.0 to build, sign and notarise a release. It lands as a
+# draft: check it, then publish it on GitHub. Only a published release is
+# what `portal update`, the daemon and the app see.
+#
+# One-time setup (see docs/RELEASING.md):
+#   secrets  PORTAL_RELEASE_KEY            go run ./cmd/portal-release keygen | gh secret set PORTAL_RELEASE_KEY
+#            TAURI_SIGNING_PRIVATE_KEY      npx tauri signer generate
+#            TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+#            APPLE_CERTIFICATE              base64 of the Developer ID Application .p12
+#            APPLE_CERTIFICATE_PASSWORD
+#            APPLE_ID, APPLE_PASSWORD (app-specific), APPLE_TEAM_ID
+#   vars     TAURI_UPDATER_PUBKEY           the public half of the Tauri key
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  cli:
+    name: cli · build, sign, notarise
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make lint test
+      - run: make cross VERSION="$VERSION"
+
+      - name: Import the Developer ID certificate
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/release.keychain-db"
+          kcpass="$(openssl rand -hex 16)"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kcpass" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kcpass" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpass" "$kc" > /dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          echo "IDENTITY=$(security find-identity -v -p codesigning "$kc" | awk -F'"' '/Developer ID Application/ { print $2; exit }')" >> "$GITHUB_ENV"
+
+      - name: Sign and notarise the macOS binaries
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          test -n "$IDENTITY" || { echo "no Developer ID Application identity in APPLE_CERTIFICATE"; exit 1; }
+          for b in dist/portal_darwin_*; do
+            codesign --force --options runtime --timestamp --sign "$IDENTITY" --identifier dev.portal.cli "$b"
+            codesign --verify --strict "$b"
+          done
+          # Bare binaries can't be stapled; notarising registers them with
+          # Gatekeeper, which checks online the first time one runs.
+          ditto -c -k dist/portal_darwin_arm64 "$RUNNER_TEMP/n-arm64.zip"
+          ditto -c -k dist/portal_darwin_amd64 "$RUNNER_TEMP/n-amd64.zip"
+          for z in "$RUNNER_TEMP"/n-*.zip; do
+            xcrun notarytool submit "$z" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          done
+
+      - name: Checksums and the signed manifest
+        env:
+          PORTAL_RELEASE_KEY: ${{ secrets.PORTAL_RELEASE_KEY }}
+        run: |
+          (cd dist && shasum -a 256 portal_* > SHA256SUMS)
+          go run ./cmd/portal-release sign --version "$VERSION" dist
+
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$VERSION" > /dev/null 2>&1 ||
+            gh release create "$VERSION" --draft --verify-tag --title "Portal $VERSION" --generate-notes
+          gh release upload "$VERSION" --clobber dist/portal_* dist/SHA256SUMS dist/install.sh dist/release.json dist/release.json.sig
+
+  app:
+    name: app · build, sign, notarise
+    needs: cli
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Release config (version, updater)
+        env:
+          VERSION: ${{ github.ref_name }}
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }} # to see the draft release
+        run: |
+          test -n "$PUBKEY" || { echo "set the TAURI_UPDATER_PUBKEY repository variable"; exit 1; }
+          jq -n --arg v "${VERSION#v}" --arg k "$PUBKEY" --arg r "$REPO" '{
+            version: $v,
+            bundle: { createUpdaterArtifacts: true },
+            plugins: { updater: {
+              pubkey: $k,
+              endpoints: ["https://github.com/\($r)/releases/latest/download/latest.json"]
+            } }
+          }' > app/src-tauri/tauri.release.json
+          echo "RELEASE_ID=$(gh api "repos/$REPO/releases" --jq ".[] | select(.tag_name == \"$VERSION\") | .id")" >> "$GITHUB_ENV"
+        shell: bash
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: app
+          releaseId: ${{ env.RELEASE_ID }}
+          args: --target universal-apple-darwin --config src-tauri/tauri.release.json
+          includeUpdaterJson: true

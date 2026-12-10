@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -73,6 +74,23 @@ type DeviceKeys struct {
 // GenerateDevice creates fresh device keys from the OS CSPRNG.
 func GenerateDevice(name string) (*DeviceKeys, error) {
 	return newDevice(rand.Reader, name)
+}
+
+// DeriveDevice makes device keys deterministically from a 32-byte secret, for
+// identities that live on paper (the recovery kit). label separates uses.
+func DeriveDevice(secret []byte, label, name string) (*DeviceKeys, error) {
+	if len(secret) != KeySize {
+		return nil, fmt.Errorf("%w: secret must be %d bytes", ErrInvalidDevice, KeySize)
+	}
+	seed, err := hkdf.Expand(sha256.New, secret, label+"/sign", ed25519.SeedSize)
+	if err != nil {
+		return nil, err
+	}
+	box, err := hkdf.Expand(sha256.New, secret, label+"/box", x25519KeySize)
+	if err != nil {
+		return nil, err
+	}
+	return deviceFromParts(seed, box, name)
 }
 
 func newDevice(r io.Reader, name string) (*DeviceKeys, error) {

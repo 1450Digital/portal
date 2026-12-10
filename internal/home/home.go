@@ -82,6 +82,8 @@ type Config struct {
 	Roots []string `json:"roots,omitempty"`
 	// Vaults maps vault IDs to the project each belongs to.
 	Vaults map[string]string `json:"vaults,omitempty"`
+	// NoAutoUpdate stops the daemon installing signed releases by itself.
+	NoAutoUpdate bool `json:"no_auto_update,omitempty"`
 }
 
 // InjectOnly reports whether this machine keeps secrets off disk.

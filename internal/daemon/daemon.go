@@ -53,6 +53,10 @@ type Daemon struct {
 	kick     chan struct{}
 	ops      chan func(context.Context)
 
+	// rotatedThrough is the newest revoke this daemon has rotated every
+	// vault it holds for.
+	rotatedThrough uint64
+
 	pairMu   sync.Mutex
 	pairings map[string]*pendingPairing
 
@@ -264,6 +268,7 @@ func (d *Daemon) syncAll(ctx context.Context) {
 			return
 		}
 	}
+	d.rotateAfterRevoke(ctx)
 	cos, err := d.Home.Checkouts()
 	if err != nil {
 		d.Log.Error("listing checkouts", "err", err)

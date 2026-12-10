@@ -59,8 +59,11 @@ type Vault struct {
 	receipts map[string]vaultlog.Receipt
 	entries  []vaultlog.Entry
 	head     vaultlog.Head
-	versions []*Version // versions[i].Seq == i+1
-	latest   map[string]*Version
+	// epochStart is the chain seq at which the current epoch began: the first
+	// entry's, or the newest rotate's.
+	epochStart uint64
+	versions   []*Version // versions[i].Seq == i+1
+	latest     map[string]*Version
 }
 
 // Head returns the newest log seq.
@@ -124,6 +127,37 @@ func (v *Vault) currentKey() (*vault.Key, error) {
 		return nil, fmt.Errorf("%w (epoch %d)", ErrNoAccess, epoch)
 	}
 	return k, nil
+}
+
+// startEpoch runs when an entry begins an epoch (the first entry, or a
+// rotate). A rotate carries the new key, sealed to every device still on the
+// account; it is preferred over a separately served grant. A key from a
+// device that was revoked before the epoch began is a forgery and dropped.
+func (v *Vault) startEpoch(en *vaultlog.Entry) error {
+	if en.Op == vaultlog.OpRotate {
+		var p rotatePayload
+		if err := json.Unmarshal(en.Ciphertext, &p); err != nil {
+			return fmt.Errorf("%w: entry %d: unreadable rotate", ErrLogInvalid, en.Seq)
+		}
+		for _, g := range p.Grants {
+			if g.RecipientID != v.e.Device.ID() {
+				continue
+			}
+			if g.VaultID != v.ID || g.Epoch != en.Epoch || g.GranterID != en.AuthorID {
+				return fmt.Errorf("%w: entry %d: rotate grant doesn't match the entry", ErrLogInvalid, en.Seq)
+			}
+			k, err := vault.Accept(g, v.e.Device, v.e.Chain, 0)
+			if err != nil {
+				return fmt.Errorf("%w: entry %d: %v", ErrLogInvalid, en.Seq, err)
+			}
+			v.keys[en.Epoch] = k
+		}
+	}
+	if k := v.keys[en.Epoch]; k != nil && !k.GranterValidFor(v.e.Chain, en.ChainSeq) {
+		delete(v.keys, en.Epoch)
+	}
+	v.epochStart = en.ChainSeq
+	return nil
 }
 
 // OpenVault loads a vault: grants are checked against the verified chain,
@@ -213,6 +247,11 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 		return fmt.Errorf("%w: entry %d: %v", ErrLogInvalid, en.Seq, err)
 	}
 	ver := &Version{Seq: en.Seq, Op: en.Op, Author: en.AuthorID, At: time.Unix(en.IssuedAt, 0), Base: en.BaseVersion}
+	if en.Seq == 1 || en.Op == vaultlog.OpRotate {
+		if err := v.startEpoch(en); err != nil {
+			return err
+		}
+	}
 	if en.Op != vaultlog.OpRotate {
 		k := v.keys[en.Epoch]
 		if k == nil {

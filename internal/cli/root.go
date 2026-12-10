@@ -23,6 +23,9 @@ func NewRootCommand() *cobra.Command {
 	root.SetVersionTemplate(version.String() + "\n")
 
 	root.AddCommand(
+		newRecoverCommand(),
+		newUpdateCommand(),
+		newRecoveryKitCommand(),
 		newVersionCommand(),
 		newLoginCommand(),
 		newJoinCommand(),

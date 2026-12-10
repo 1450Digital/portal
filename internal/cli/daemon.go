@@ -51,7 +51,11 @@ func newDaemonRunCommand() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			d := &daemon.Daemon{Home: h, Log: slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))}
+			log := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
+			d := &daemon.Daemon{Home: h, Log: log}
+			ctx, restart := context.WithCancel(ctx)
+			defer restart()
+			go autoUpdate(ctx, h, log, restart)
 			err = d.Start(ctx)
 			if errors.Is(err, engine.ErrPending) {
 				return errors.New("this machine is waiting for approval: run `portal login` first")

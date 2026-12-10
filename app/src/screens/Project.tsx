@@ -2,7 +2,7 @@ import { FolderGit2, GitBranch, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { Button, Chip, Mosaic, SectionHeader, StatusSquare, type Tone } from "@portal/ui";
 import type { Overlay } from "../App";
-import { type FileState, type Model, type Project, type Status, ago, plural, shortPath } from "../api";
+import { type FileState, machinesOf, type Model, type Project, type Status, ago, plural, shortPath } from "../api";
 import { ActivityList } from "./Fleet";
 import { CommandBox, Topbar } from "./common";
 
@@ -36,7 +36,7 @@ export function ProjectView({
   const envFiles = files.filter((f) => f.keys && f.keys.length > 0);
   const [file, setFile] = useState<string | null>(null);
   const current = envFiles.find((f) => f.path === file) ?? envFiles[0];
-  const machines = model.machines ?? [];
+  const machines = machinesOf(model);
   const synced = machines.filter((m) => p.sync[m.id]?.state === "synced").length;
   const there = machines.filter((m) => (p.sync[m.id]?.state ?? "none") !== "none").length;
   const checkouts = p.checkouts ?? [];

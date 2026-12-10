@@ -46,6 +46,9 @@ type Key struct {
 	VaultID string
 	Epoch   uint64
 	key     []byte
+	// GrantedBy is the device whose grant this key came from ("" if it was
+	// made on this machine).
+	GrantedBy string
 }
 
 // NewKey creates a fresh key for the given vault and epoch.
@@ -119,9 +122,14 @@ func (g *Grant) Verify(chain *devicechain.State) error {
 	return nil
 }
 
-// Accept opens a grant addressed to self, after checking the granter against
-// the verified device chain and refusing epochs below minEpoch (the highest
-// epoch already accepted for this vault, or 0 for none).
+// Accept opens a grant addressed to self, after checking its signature
+// against the verified device chain and refusing epochs below minEpoch (the
+// highest epoch already accepted for this vault, or 0 for none).
+//
+// The granter may since have been revoked: the keys it handed out before that
+// stay valid, or revoking one machine would lock out every machine it ever
+// approved. Whether the granter could legitimately know this epoch's key is
+// the caller's check, against when the epoch began (GranterValidFor).
 func Accept(g Grant, self *pcrypto.DeviceKeys, chain *devicechain.State, minEpoch uint64) (*Key, error) {
 	if g.RecipientID != self.ID() {
 		return nil, ErrWrongRecipient
@@ -132,8 +140,12 @@ func Accept(g Grant, self *pcrypto.DeviceKeys, chain *devicechain.State, minEpoc
 	if g.Epoch < minEpoch {
 		return nil, ErrStaleEpoch
 	}
-	if err := g.Verify(chain); err != nil {
-		return nil, err
+	granter, _, ok := chain.Ever(g.GranterID)
+	if !ok {
+		return nil, ErrUnknownGranter
+	}
+	if !pcrypto.Verify(granter.SignPub, grantSigCtx, g.message(), g.Sig) {
+		return nil, ErrBadGrantSig
 	}
 	raw, err := self.Open(g.Sealed, grantAAD(g.VaultID, g.Epoch, g.RecipientID))
 	if err != nil {
@@ -142,7 +154,19 @@ func Accept(g Grant, self *pcrypto.DeviceKeys, chain *devicechain.State, minEpoc
 	if len(raw) != pcrypto.KeySize {
 		return nil, pcrypto.ErrDecrypt
 	}
-	return &Key{VaultID: g.VaultID, Epoch: g.Epoch, key: raw}, nil
+	return &Key{VaultID: g.VaultID, Epoch: g.Epoch, key: raw, GrantedBy: g.GranterID}, nil
+}
+
+// GranterValidFor reports whether the device that granted k was still on the
+// account when k's epoch began (at chain seq start). A device revoked before
+// then never held this key, so a grant from it is a forgery, whatever relay
+// served it (PROTOCOL.md §5.3).
+func (k *Key) GranterValidFor(chain *devicechain.State, start uint64) bool {
+	if k.GrantedBy == "" {
+		return true // made on this machine
+	}
+	_, revokedAt, ok := chain.Ever(k.GrantedBy)
+	return ok && (revokedAt == 0 || revokedAt > start)
 }
 
 func fileAAD(vaultID string, epoch uint64, version uint64) []byte {

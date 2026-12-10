@@ -913,3 +913,58 @@ button {
   white-space: normal;
   word-break: break-all;
 }
+
+.consequences {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.consequences li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  color: var(--text-2);
+}
+
+.consequences li > span:first-child {
+  transform: translateY(-1px);
+}
+
+.keychips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.syncmap-machine:hover .machine-menu {
+  opacity: 1;
+}
+
+.machine-menu {
+  opacity: 0;
+  margin-left: auto;
+}
+
+.machine-menu:focus-visible {
+  opacity: 1;
+}
+
+.banner-warn {
+  background: rgba(254, 255, 97, 0.04);
+  border: 1px solid rgba(254, 255, 97, 0.25);
+  cursor: default;
+  padding: 6px 6px 6px 14px;
+}
+
+.banner-warn .command {
+  height: 32px;
+}
+
+.modal-foot > .p-label {
+  white-space: normal;
+  min-width: 0;
+}

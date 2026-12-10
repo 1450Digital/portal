@@ -176,9 +176,13 @@ func TestRelayCannotPlantAVaultKey(t *testing.T) {
 	wantErr(t, err, ErrBadGrantSig)
 }
 
-func TestRevokedGranterIsRefused(t *testing.T) {
+// Keys a device granted before it was revoked stay valid (or revoking it
+// would lock out every machine it approved); keys for epochs that began after
+// it was revoked can't have come from it.
+func TestRevokedGranter(t *testing.T) {
 	s := newSetup(t)
 	g, _ := s.key.GrantTo(s.mac, s.vps.Public())
+	before := s.chain.Seq
 
 	rev, err := s.chain.NewRevoke(s.vps, s.mac.ID(), time.Now())
 	if err != nil {
@@ -188,8 +192,16 @@ func TestRevokedGranterIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = Accept(g, s.vps, after, 0)
-	wantErr(t, err, ErrUnknownGranter)
+	k, err := Accept(g, s.vps, after, 0)
+	if err != nil {
+		t.Fatalf("grant from a since-revoked device refused: %v", err)
+	}
+	if !k.GranterValidFor(after, before) {
+		t.Fatal("epoch that began while the granter was active refused")
+	}
+	if k.GranterValidFor(after, after.Seq) {
+		t.Fatal("epoch that began after the granter was revoked accepted")
+	}
 }
 
 func TestEpochs(t *testing.T) {

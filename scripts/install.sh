@@ -12,8 +12,10 @@
 #                        or /usr/local/bin when run as root)
 #
 # The checksum guards against corrupt or truncated downloads. It comes from
-# the same place as the binary, so it does not protect against a compromised
-# release host; signed releases are planned.
+# the same place as the binary, so on its own it does not protect against a
+# compromised release host: check the binary against the signed release.json
+# if that matters to you. Once installed, `portal update` and the daemon only
+# install releases signed with Portal's release key.
 set -eu
 
 BASE="${PORTAL_DOWNLOAD_URL:-https://github.com/mohamed-aalabou/portal/releases/latest/download}"

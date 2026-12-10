@@ -25,6 +25,7 @@ type Machine struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
 	Self     bool      `json:"self"`
+	Kit      bool      `json:"kit,omitempty"`       // the paper recovery kit, not a machine
 	LastSeen time.Time `json:"last_seen,omitempty"` // newest signed receipt
 }
 
@@ -82,7 +83,7 @@ func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error)
 	m := &Model{Built: time.Now(), Me: me}
 	seen := map[string]time.Time{}
 	for _, dev := range d.e.Chain.Devices() {
-		m.Machines = append(m.Machines, Machine{ID: dev.ID, Name: dev.Name, Self: dev.ID == me})
+		m.Machines = append(m.Machines, Machine{ID: dev.ID, Name: dev.Name, Self: dev.ID == me, Kit: engine.IsRecoveryKit(dev)})
 	}
 	byProject := map[string][]Checkout{}
 	for _, co := range cos {

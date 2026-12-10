@@ -86,7 +86,7 @@ func (w *world) write(author *pcrypto.DeviceKeys, d Draft) Entry {
 func (w *world) rotate(author *pcrypto.DeviceKeys) {
 	w.t.Helper()
 	next, _ := w.key.Rotate()
-	w.write(author, Draft{Op: OpRotate, Epoch: next.Epoch})
+	w.write(author, Draft{Op: OpRotate, Epoch: next.Epoch, Ciphertext: []byte(`{"grants":[]}`)})
 	w.key = next
 }
 
@@ -226,7 +226,7 @@ func TestShapeAndEpochRules(t *testing.T) {
 		return err
 	}
 
-	wantErr(t, sign(Draft{Op: OpRotate, Epoch: 2}, w.chain.Seq), ErrEpoch)                                     // can't start with rotate
+	wantErr(t, sign(Draft{Op: OpRotate, Epoch: 2, Ciphertext: []byte{1}}, w.chain.Seq), ErrEpoch)              // can't start with rotate
 	wantErr(t, sign(Draft{Op: OpPut, Epoch: 2, Ciphertext: []byte{1}}, w.chain.Seq), ErrEpoch)                 // first entry is epoch 1
 	wantErr(t, sign(Draft{Op: OpPut, Epoch: 1}, w.chain.Seq), ErrShape)                                        // put needs data
 	wantErr(t, sign(Draft{Op: "chmod", Epoch: 1, Ciphertext: []byte{1}}, w.chain.Seq), ErrShape)               // unknown op
@@ -235,9 +235,10 @@ func TestShapeAndEpochRules(t *testing.T) {
 	wantErr(t, sign(Draft{Op: OpPut, Epoch: 1, Ciphertext: make([]byte, MaxCiphertext+1)}, w.chain.Seq), ErrShape)
 
 	w.write(w.mac, w.draftPut(".env", "A=1", 0))
-	wantErr(t, sign(Draft{Op: OpRotate, Epoch: 3}, w.chain.Seq), ErrEpoch)                        // skips an epoch
-	wantErr(t, sign(Draft{Op: OpRotate, Epoch: 2, Ciphertext: []byte{1}}, w.chain.Seq), ErrShape) // rotate carries nothing
-	wantErr(t, sign(Draft{Op: OpPut, Epoch: 2, Ciphertext: []byte{1}}, w.chain.Seq), ErrEpoch)    // put can't change epoch
+	wantErr(t, sign(Draft{Op: OpRotate, Epoch: 3, Ciphertext: []byte{1}}, w.chain.Seq), ErrEpoch)                 // skips an epoch
+	wantErr(t, sign(Draft{Op: OpRotate, Epoch: 2}, w.chain.Seq), ErrShape)                                        // rotate carries its grants
+	wantErr(t, sign(Draft{Op: OpRotate, Epoch: 2, BaseVersion: 1, Ciphertext: []byte{1}}, w.chain.Seq), ErrShape) // and no base
+	wantErr(t, sign(Draft{Op: OpPut, Epoch: 2, Ciphertext: []byte{1}}, w.chain.Seq), ErrEpoch)                    // put can't change epoch
 
 	// Delete keeps the path secret too.
 	ct, _ := w.key.SealFile(w.head.Seq+1, ".env", nil)

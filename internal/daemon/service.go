@@ -87,13 +87,15 @@ var plist = template.Must(template.New("plist").Funcs(template.FuncMap{"xml": xm
 		<string>daemon</string>
 		<string>run</string>
 	</array>
-{{- if .Home}}
 	<key>EnvironmentVariables</key>
 	<dict>
+		<key>PORTAL_SERVICE</key>
+		<string>1</string>
+{{- if .Home}}
 		<key>PORTAL_HOME</key>
 		<string>{{xml .Home}}</string>
-	</dict>
 {{- end}}
+	</dict>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
@@ -117,6 +119,7 @@ Wants=network-online.target
 ExecStart={{q .Exe}} daemon run
 Restart=always
 RestartSec=5
+Environment=PORTAL_SERVICE=1
 {{- if .Home}}
 Environment={{q (printf "PORTAL_HOME=%s" .Home)}}
 {{- end}}

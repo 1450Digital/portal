@@ -63,6 +63,31 @@ portal daemon status
 eval "$(portal hook zsh)"    # in ~/.zshrc: flags conflicts when you cd into a project
 ```
 
+## When a machine is lost
+
+```bash
+portal device revoke old-vps   # locks it out, moves every project to a new key,
+                               # and lists the secrets it could read: change those at their source
+```
+
+The app does the same from Fleet (hover a machine, then the remove icon).
+
+Signing up prints a **recovery kit**: an account id and a key to keep offline (print it, or put it in a password manager). If every machine is gone:
+
+```bash
+portal recover --relay https://relay.example.com   # asks for the account and key on the kit
+portal device revoke <each lost machine>
+portal recovery-kit new                            # the used kit is retired
+```
+
+## Updates
+
+```bash
+portal update            # installs the newest release, only if it's signed with Portal's release key
+portal update --check
+portal update --auto off # the daemon (as a service) otherwise updates itself every 6 hours
+```
+
 ## Desktop app
 
 The app is a window and a tray over the daemon: Fleet (projects × machines sync map), each project's files and key names (values masked), approving a `portal join`, resolving conflicts, and importing the env files already on your machine.
@@ -80,4 +105,8 @@ Run a local relay (stores only ciphertext; open registration, loopback only):
 ./bin/portal relay --dev
 ```
 
-Self-host: set `PORTAL_RELAY_REGISTRATION_TOKEN`, run `portal relay --addr :8740`, and put it behind TLS. The wire format and relay API are specified in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+Self-host: set `PORTAL_RELAY_REGISTRATION_TOKEN`, run `portal relay --addr :8740`, and put it behind TLS. [deploy/relay](deploy/relay/README.md) does both with Docker and Caddy. The wire format and relay API are specified in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+## Releasing
+
+Push a `v*` tag; [.github/workflows/release.yml](.github/workflows/release.yml) builds, signs, notarises and drafts the release. One-time setup is in [docs/RELEASING.md](docs/RELEASING.md).

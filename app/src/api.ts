@@ -49,6 +49,7 @@ export interface Machine {
   id: string;
   name: string;
   self: boolean;
+  kit?: boolean;
   last_seen?: string;
 }
 
@@ -141,6 +142,12 @@ export interface PairingResult {
   error?: string;
 }
 
+export interface RevokeResult {
+  name: string;
+  rotated: string[] | null;
+  exposed: Record<string, string[]> | null;
+}
+
 export interface ImportCandidate {
   root: string;
   path: string;
@@ -200,6 +207,7 @@ export const api = {
   beginPairing: (code: string) => transport("POST", "/v1/pairings", { code }) as Promise<PairingRequest>,
   decidePairing: (id: string, d: { approve: boolean; vaults?: string[] | null; mode?: string }) =>
     transport("POST", `/v1/pairings/${id}`, d) as Promise<PairingResult>,
+  revoke: (id: string) => transport("POST", `/v1/devices/${encodeURIComponent(id)}/revoke`) as Promise<RevokeResult>,
   scanImports: () => transport("GET", "/v1/import") as Promise<{ files: ImportCandidate[] | null; roots: string[] | null; home: string }>,
   import: (files: { root: string; path: string }[]) => transport("POST", "/v1/import", { files }),
 };
@@ -288,6 +296,15 @@ export function shortProject(id: string): string {
 /** The keys a change touched, for one-line summaries. */
 export function changeKeys(c: FileChange): string[] {
   return [...(c.added ?? []), ...(c.changed ?? []), ...(c.removed ?? [])];
+}
+
+/** The machines on the account; the paper recovery kit is not one. */
+export function machinesOf(m: Model): Machine[] {
+  return (m.machines ?? []).filter((x) => !x.kit);
+}
+
+export function hasKit(m: Model): boolean {
+  return (m.machines ?? []).some((x) => x.kit);
 }
 
 /** A machine is offline if nothing has been heard from it in 10 minutes. */

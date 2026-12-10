@@ -1,0 +1,38 @@
+# A Portal relay behind Caddy, which gets and renews its TLS certificate.
+#
+#   cp .env.example .env    # set RELAY_DOMAIN and the registration token
+#   docker compose up -d
+#
+# Point RELAY_DOMAIN's DNS at this host and open ports 80 and 443 first.
+services:
+  relay:
+    build:
+      context: ../..
+      dockerfile: deploy/relay/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORTAL_RELAY_REGISTRATION_TOKEN: ${PORTAL_RELAY_REGISTRATION_TOKEN:?set it in .env}
+    volumes:
+      - relay-data:/data
+    expose:
+      - "8740"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [relay]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      RELAY_DOMAIN: ${RELAY_DOMAIN:?set it in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  relay-data:
+  caddy-data:
+  caddy-config:

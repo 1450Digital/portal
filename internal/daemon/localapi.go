@@ -96,6 +96,10 @@ func (d *Daemon) handler() http.Handler {
 		}
 		reply(w, res, err)
 	})
+	m.HandleFunc("POST /v1/devices/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
+		res, err := d.Revoke(r.Context(), r.PathValue("id"))
+		reply(w, res, err)
+	})
 	m.HandleFunc("GET /v1/import", func(w http.ResponseWriter, r *http.Request) {
 		cands, roots, err := d.ScanImports(r.Context())
 		home := d.ScanHome

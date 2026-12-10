@@ -1,0 +1,10 @@
+{$RELAY_DOMAIN} {
+	encode zstd gzip
+	# Clients hold a WebSocket open for push; don't buffer or time it out.
+	reverse_proxy relay:8740 {
+		flush_interval -1
+		transport http {
+			read_timeout 0
+		}
+	}
+}

@@ -102,6 +102,9 @@ func loadOrCreateDevice(h *home.Home, name string) (*pcrypto.DeviceKeys, error) 
 	if name == "" {
 		name = DefaultDeviceName()
 	}
+	if name == RecoveryKitName {
+		return nil, fmt.Errorf("%q is reserved for recovery kits: pick another name with --name", name)
+	}
 	dev, err := pcrypto.GenerateDevice(name)
 	if err != nil {
 		return nil, err
@@ -330,15 +333,19 @@ func (e *Engine) grant(ctx context.Context, d pcrypto.DevicePublic, only map[str
 		if err != nil {
 			return n, err
 		}
-		k, err := v.currentKey()
-		if err != nil {
-			return n, err
+		// Every epoch's key, so the new device can read the history too.
+		var gs []vault.Grant
+		for _, k := range v.EpochKeys() {
+			g, err := k.GrantTo(e.Device, d)
+			if err != nil {
+				return n, err
+			}
+			gs = append(gs, g)
 		}
-		g, err := k.GrantTo(e.Device, d)
-		if err != nil {
-			return n, err
+		if len(gs) == 0 {
+			continue
 		}
-		if err := e.Client.PutGrants(ctx, v.ID, []vault.Grant{g}); err != nil {
+		if err := e.Client.PutGrants(ctx, v.ID, gs); err != nil {
 			return n, err
 		}
 		n++

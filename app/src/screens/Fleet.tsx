@@ -1,8 +1,8 @@
-import { Laptop, Plus, RefreshCw, Server } from "lucide-react";
+import { Laptop, Plus, RefreshCw, Server, UserMinus } from "lucide-react";
 import { Button, SectionHeader, StatusSquare, type Tone } from "@portal/ui";
 import type { Overlay, Route } from "../App";
-import { type Cell, type FileChange, type Model, type Status, ago, changeKeys, machineOnline, plural, shortProject } from "../api";
-import { Stat, Topbar } from "./common";
+import { type Cell, type FileChange, type Model, type Status, ago, changeKeys, hasKit, machineOnline, machinesOf, plural, shortProject } from "../api";
+import { CommandBox, Stat, Topbar } from "./common";
 
 const cellTone: Record<Cell["state"], Tone> = { synced: "ok", behind: "warn", conflict: "danger", none: "empty" };
 
@@ -19,7 +19,7 @@ export function Fleet({
   open: (o: Overlay) => void;
   refresh: () => void;
 }) {
-  const machines = model.machines ?? [];
+  const machines = machinesOf(model);
   const projects = model.projects ?? [];
   const conflicts = model.conflicts ?? [];
   const seen = (m: { last_seen?: string }) => !!m.last_seen && !m.last_seen.startsWith("0001");
@@ -57,6 +57,18 @@ export function Fleet({
           <h1 className="p-title">Fleet</h1>
           <p className="p-desc">Every machine your agents run on, and whether it matches the others.</p>
         </div>
+
+        {model.built && !hasKit(model) && (
+          <div className="banner banner-warn">
+            <StatusSquare tone="warn" />
+            <span style={{ fontWeight: 500 }}>No recovery kit</span>
+            <span className="p-secondary">If every machine is lost, so are your secrets. Make a paper key and keep it offline.</span>
+            <span style={{ flex: 1 }} />
+            <span style={{ width: 260 }}>
+              <CommandBox command="portal recovery-kit new" />
+            </span>
+          </div>
+        )}
 
         <div className="stats">
           <Stat
@@ -110,9 +122,19 @@ export function Fleet({
               <div className="syncmap-head" />
               {machines.map((m) => (
                 <div key={m.id} className="syncmap-head syncmap-machine">
-                  <span className="syncmap-machine-name">
+                  <span className="syncmap-machine-name" style={{ width: "100%", paddingRight: 8 }}>
                     {m.self ? <Laptop size={13} /> : <Server size={13} />}
                     <span style={{ color: machineOnline(m) ? "var(--text)" : "var(--text-4)" }}>{m.name}</span>
+                    {!m.self && (
+                      <button
+                        className="icon-button machine-menu"
+                        aria-label={`Remove ${m.name}`}
+                        title={`Remove ${m.name}…`}
+                        onClick={() => open({ kind: "remove", machine: m })}
+                      >
+                        <UserMinus size={13} />
+                      </button>
+                    )}
                   </span>
                   <span className="p-label">
                     {m.self ? "this machine" : machineOnline(m) ? `seen ${ago(m.last_seen)} ago` : m.last_seen && !m.last_seen.startsWith("0001") ? `offline ${ago(m.last_seen)}` : "not synced yet"}

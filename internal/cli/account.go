@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"sort"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -76,6 +79,12 @@ Accounts on a private relay need $` + EnvRegistration + `.`,
 			}
 			fmt.Fprintf(out, "Created your Portal account. This machine is %s.\n\n", e.Device.Public().Name)
 			printIdentity(out, e)
+			kit, err := e.NewRecoveryKit(cmd.Context())
+			if err != nil {
+				fmt.Fprintf(out, "\nWARNING: couldn't make your recovery kit (%v). Run `portal recovery-kit new` before you rely on this account.\n", err)
+				return nil
+			}
+			printKit(out, kit)
 			return nil
 		},
 	}
@@ -92,7 +101,13 @@ func printIdentity(out io.Writer, e *engine.Engine) {
 	fmt.Fprintf(tw, "machine\t%s\n", e.Device.Public().Name)
 	fmt.Fprintf(tw, "account\t%s\n", e.Config.AccountID)
 	fmt.Fprintf(tw, "relay\t%s\n", e.Config.Relay)
-	fmt.Fprintf(tw, "machines\t%d\n", e.Chain.Active())
+	n := 0
+	for _, d := range e.Chain.Devices() {
+		if !engine.IsRecoveryKit(d) {
+			n++
+		}
+	}
+	fmt.Fprintf(tw, "machines\t%d\n", n)
 	if e.Config.InjectOnly() {
 		fmt.Fprintf(tw, "mode\tinject-only\n")
 	}
@@ -170,15 +185,71 @@ machine can read every project's secrets.`,
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			for _, d := range e.Chain.Devices() {
-				me := ""
-				if d.ID == e.Device.ID() {
-					me = "this machine"
+				note := ""
+				switch {
+				case d.ID == e.Device.ID():
+					note = "this machine"
+				case engine.IsRecoveryKit(d):
+					note = "paper key, kept offline"
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\n", d.Name, d.ID[:8], me)
+				fmt.Fprintf(tw, "%s\t%s\t%s\n", d.Name, d.ID[:8], note)
+			}
+			for _, d := range e.Chain.Revoked() {
+				fmt.Fprintf(tw, "%s\t%s\t%s\n", d.Name, d.ID[:8], "removed")
 			}
 			return tw.Flush()
 		},
-	})
+	}, newRevokeCommand())
+	return cmd
+}
+
+func newRevokeCommand() *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "revoke <name|id>",
+		Short: "Remove a machine from your account (lost, sold, or compromised)",
+		Long: `Remove a machine. The relay stops serving it, and every project moves to a
+new key it doesn't have, so nothing written from now on reaches it.
+
+It has already seen the secrets it could read. Portal lists them afterwards:
+change those at their source (the Stripe dashboard, your database, …).`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			e, err := loadEngine(cmd.Context())
+			if err != nil {
+				return err
+			}
+			d, err := e.FindDevice(args[0])
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if !yes && !confirm(out, bufio.NewReader(cmd.InOrStdin()), fmt.Sprintf("Remove %s (%s) from your account?", d.Name, d.ID[:8])) {
+				return errors.New("nothing removed")
+			}
+			res, err := e.RevokeDevice(cmd.Context(), d.ID)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "Removed %s. %d %s moved to a new key.\n", d.Name, len(res.Rotated), plural(len(res.Rotated), "project", "projects"))
+			if engine.IsRecoveryKit(d) {
+				fmt.Fprintln(out, "This account has no recovery kit now: make one with `portal recovery-kit new`.")
+			}
+			if len(res.Exposed) > 0 {
+				fmt.Fprintf(out, "\n%s could read these. Change them where they come from:\n", d.Name)
+				var names []string
+				for p := range res.Exposed {
+					names = append(names, p)
+				}
+				sort.Strings(names)
+				for _, p := range names {
+					fmt.Fprintf(out, "  %s  %s\n", p, strings.Join(res.Exposed[p], " "))
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&yes, "yes", false, "don't ask for confirmation")
 	return cmd
 }
 

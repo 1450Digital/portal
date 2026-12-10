@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -213,4 +214,47 @@ func writeFromOther(t *testing.T, ctx context.Context, e *engine.Engine, project
 	if cs, err := s.Push(ctx); err != nil || len(cs) != 1 || cs[0].Action != "pushed" {
 		t.Fatalf("push from other machine: %+v %v", cs, err)
 	}
+}
+
+// Removing a machine from the app: it's locked out, the vault moves to a new
+// key, and the app learns what the machine could read.
+func TestRevokeFromApp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	r := newRig(t, ctx)
+	d := start(t, r.laptop)
+	a := newAPI(t, d)
+
+	vpsHome := home.At(filepath.Join(t.TempDir(), "portal"))
+	codes := make(chan string, 1)
+	joined := make(chan error, 1)
+	go func() {
+		_, _, err := engine.PairJoin(ctx, vpsHome, engine.JoinOptions{Relay: r.relayURL, Name: "old-vps", ShowCode: func(c string) { codes <- c }})
+		joined <- err
+	}()
+	var req PairingRequest
+	a.call("POST", "/v1/pairings", map[string]string{"code": <-codes}, &req)
+	a.call("POST", "/v1/pairings/"+req.ID, PairingDecision{Approve: true}, nil)
+	if err := <-joined; err != nil {
+		t.Fatal(err)
+	}
+	ve, err := engine.Load(ctx, vpsHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var res engine.RevokeResult
+	if code := a.call("POST", "/v1/devices/"+d.e.Device.ID()+"/revoke", nil, nil); code != 400 {
+		t.Fatalf("revoking the daemon's own machine: %d", code)
+	}
+	if code := a.call("POST", "/v1/devices/"+ve.Device.ID()+"/revoke", nil, &res); code != 200 {
+		t.Fatalf("revoke: %d", code)
+	}
+	if res.Name != "old-vps" || len(res.Rotated) != 1 || len(res.Exposed["github.com/acme/storefront-api"]) != 2 {
+		t.Fatalf("result: %+v", res)
+	}
+	if _, err := engine.Load(ctx, vpsHome); !errors.Is(err, engine.ErrRemoved) {
+		t.Fatalf("removed machine still loads: %v", err)
+	}
+	waitModel(t, d, func(m *Model) bool { return len(m.Machines) == 1 })
 }

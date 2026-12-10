@@ -59,7 +59,7 @@ export function Chip({ tone, children }: { tone: Tone; children: ReactNode }) {
 }
 
 type ButtonProps = {
-  variant?: "primary" | "ghost";
+  variant?: "primary" | "ghost" | "danger";
   icon?: ReactNode;
   children: ReactNode;
   onClick?: () => void;
@@ -67,9 +67,12 @@ type ButtonProps = {
   type?: "button" | "submit";
 };
 
-/** Primary = White Base fill + black text. Purple is never a button colour. */
+/**
+ * Primary = White Base fill + black text. Purple is never a button colour.
+ * Danger (Flame fill, black text) only for the one destructive action in a dialog.
+ */
 export function Button({ variant = "primary", icon, children, onClick, disabled, type = "button" }: ButtonProps) {
-  const primary = variant === "primary";
+  const fill = variant === "primary" ? "var(--text)" : variant === "danger" ? "var(--danger)" : null;
   return (
     <button
       type={type}
@@ -83,9 +86,9 @@ export function Button({ variant = "primary", icon, children, onClick, disabled,
         gap: 8,
         padding: "7px 12px",
         borderRadius: "var(--radius-control)",
-        border: primary ? "1px solid var(--text)" : "1px solid var(--control-border)",
-        background: primary ? "var(--text)" : "transparent",
-        color: primary ? "#000000" : "var(--text)",
+        border: fill ? `1px solid ${fill}` : "1px solid var(--control-border)",
+        background: fill ?? "transparent",
+        color: fill ? "#000000" : "var(--text)",
         font: "500 13px/18px var(--font-ui)",
         whiteSpace: "nowrap",
         cursor: disabled ? "default" : "pointer",

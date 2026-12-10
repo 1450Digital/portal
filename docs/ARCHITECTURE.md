@@ -40,7 +40,7 @@ Status: agreed direction, 2026-12-10. Design: [DESIGN.md](DESIGN.md).
 | Realtime | WebSocket (`coder/websocket`) for push; clients pull by sequence number |
 | Desktop app | Tauri v2 (thin Rust shell, tray/menu bar) + React + TypeScript + Vite |
 | Shared UI | `ui/` package: tokens from DESIGN.md as CSS variables, components, bundled fonts (Inter, Archivo Narrow, Geist Mono, all OFL) |
-| Distribution | `curl \| sh` installer, Homebrew tap, `.deb`/`.rpm`, GoReleaser, notarized macOS app, auto-update |
+| Distribution | `curl \| sh` installer (checksummed); Developer ID signed, notarised macOS binaries and app; an ed25519-signed release manifest that `portal update` and the daemon verify before installing (`internal/update`); the Tauri updater for the app; the relay as a Docker image behind Caddy (`deploy/relay`). Later: Homebrew tap, `.deb`/`.rpm` |
 
 ---
 
@@ -61,6 +61,9 @@ portal/
     pairing/             pairing codes, CPace handshake, encrypted request/reply
     relay/               server: auth, device registry, vault log, push
     inject/              `portal run`: env injection into a child process
+    update/              signed release manifests; verify and install new binaries
+  cmd/portal-release/    maintainer tool: make the release key, sign a release
+  deploy/relay/          Dockerfile, compose file and Caddyfile for hosting a relay
   app/                   Tauri desktop app (src-tauri + React)
   ui/                    shared React components + tokens
   docs/                  ARCHITECTURE.md, DESIGN.md, PROTOCOL.md (M1)
@@ -75,8 +78,8 @@ portal/
 - **Device:** on first run, each device generates an **Ed25519** key pair (signing) and an **X25519** key pair (encryption). Private keys live in the OS keystore.
 - **Device chain:** the account's device list is an append-only chain of signed statements ("device B added by device A"). Clients verify the whole chain, so the relay cannot inject a device.
 - **Vault (= one project):** a random 256-bit vault key, wrapped (sealed) to every authorised device's X25519 key. File versions are encrypted with XChaCha20-Poly1305 under that key, with project id + file path + version as associated data.
-- **Revocation:** removing a device rotates the vault key and re-encrypts the current versions. The UI then prompts you to rotate the real secrets, because the revoked device already saw them.
-- **Recovery kit:** a printable recovery key, generated at signup, that can act as a device to re-admit a new one.
+- **Revocation:** removing a device rotates every vault key; the rotate entry carries the new key's grants, so the rotation is one atomic log append, and any machine holding a vault heals it if the revoker couldn't. Current versions are not re-encrypted (the revoked device already read them). The CLI and app then list, per project, the keys it could read, so you rotate the real secrets at their source.
+- **Recovery kit:** a printable key, made at signup, from which a paper device's keys are derived. It sits on the chain and holds every vault, so it can approve a new machine when all others are lost (`portal recover`). A new kit revokes the old one. See PROTOCOL §3.1.
 
 ## 5. Pairing (`portal join`)
 
@@ -129,7 +132,7 @@ portal/
 
 ## 9. Threat model (summary)
 
-- **Defended:** a compromised relay or database, network attackers, a stolen laptop without OS login (keystore), MITM during pairing.
+- **Defended:** a compromised relay or database, network attackers, a stolen laptop without OS login (keystore), MITM during pairing, a compromised release host or mirror (updates must match a manifest signed with the release key, and only move forward).
 - **Not defended:** malware running as the user on an authorised device, or a malicious authorised teammate. We mitigate with scoping, audit and rotation prompts, not crypto.
 - Crypto gets an external review before public beta.
 
@@ -146,7 +149,7 @@ portal/
 | **M4** ✓ | Pairing: `join` / `approve` with a word code + CPace PAKE, inject-only mode, checksum-verifying installer | A fresh VPS goes from zero to running `portal run -- claude` in under 60 seconds (`cmd/portal` test: install script → join → approve → run, about 0.5 s locally) |
 | **M5** ✓ | Daemon: background service (launchd/systemd), watcher, worktree and clone auto-fill, shell hook, LocalAPI; offline cache, machine lock, head receipts | A new worktree gets its `.env` with no command run (`cmd/portal` test with the real daemon process) |
 | **M6** ✓ | Desktop app: tray, Fleet, Project, Pairing, Conflict, Onboarding import (per DESIGN.md) | Every v2 screen works against the real LocalAPI (`internal/daemon` app-flow test; screens checked against a live demo fleet) |
-| **M7** | Private alpha: installer, signed/notarised builds, auto-update, recovery kit | 10 builders running it on their own fleets |
+| **M7** ◐ | Private alpha: revocation with key rotation, recovery kit, signed releases with `portal update` and daemon auto-update, release pipeline (signing, notarisation, app updater), relay deployment | 10 builders running it on their own fleets. Built and tested (`cmd/portal` recover/revoke and self-update end-to-end tests; relay image run locally); the alpha itself is next |
 | Later | Brokered mode + MCP server, teams and sharing, web dashboard, Windows, history UI, dev DB snapshots, more config types (tfvars, kubeconfig) | |
 
 ## 11. Open decisions

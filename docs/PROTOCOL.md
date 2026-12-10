@@ -62,6 +62,24 @@ enc_device(d) = enc(d.id, d.name, d.pk_sign, d.pk_box)
 
 Implementations must reject a `DevicePublic` whose `id` doesn't match its keys. `name` (e.g. `hetzner-agents-1`) is signed metadata and has no security meaning.
 
+### 3.1 Recovery kit
+
+A recovery kit is a device that lives on paper. Its keys come from a random 32-byte secret:
+
+```
+seed_sign = HKDF-Expand(secret, "portal/v1/recovery/sign", 32)    → Ed25519 seed
+sk_box    = HKDF-Expand(secret, "portal/v1/recovery/box", 32)     → X25519 private key
+name      = "recovery-kit"
+check     = H("portal/v1/recovery/check" || secret)[0:2]
+key       = base32(secret || check), uppercase, in groups of 5      (11 groups)
+```
+
+The kit is added to the chain (§4) and granted every vault (§5.1) like any machine, so it can do what a machine can: approve a new device. That is all recovery is. `portal recover` derives the kit's keys, verifies the chain against the account ID printed on the kit, adds the new machine and grants it every vault. Nothing about recovery is special to the relay.
+
+- The name `recovery-kit` is reserved: clients refuse it for real machines, and show such devices as a kit rather than a machine. The name is signed into the chain, so the relay can't relabel a device.
+- Readers accept `0`/`1`/`8` for `O`/`I`/`B`, any case and any separators. The checksum catches most typos before any network call.
+- Making a new kit revokes the old one (§5.3), since the old paper may be anywhere.
+
 ## 4. Device chain
 
 An account's devices form an append-only, hash-linked, signed chain. The relay stores and serves it but cannot forge it.
@@ -133,11 +151,13 @@ Grant = { vault_id, epoch, recipient_id, sealed, granter_id, sig }
 
 A device opens a grant only if all of these hold:
 1. `recipient_id` is its own DeviceID.
-2. `granter_id ∈ active` in its verified ChainState, and `sig` verifies.
+2. `granter_id` was added to its verified chain, and `sig` verifies under that device's key. If the granter has since been revoked, at chain seq `r`, the grant counts only for an epoch that began at a chain seq before `r` (the seq of the vault's first entry, or of the epoch's `rotate`). A key handed out before a revocation stays valid; one handed out after it does not.
 3. `epoch ≥` the highest epoch it has already accepted for this vault. This blocks key rollback.
 4. The sealed box opens with `grant_aad`.
 
-Without rule 2, a malicious relay could seal a key it knows to a device, and the device would then encrypt new secrets to the relay.
+Without rule 2, a malicious relay could seal a key it knows to a device, and the device would then encrypt new secrets to the relay. Rule 2 has to allow revoked granters for older epochs: otherwise revoking a machine would lock out every machine it ever approved.
+
+A new device is granted every epoch's key, not just the current one, so it can read history.
 
 ### 5.2 File envelope
 
@@ -156,7 +176,12 @@ Paths are relative and slash-separated. They are non-empty, at most 512 bytes, a
 
 ### 5.3 Rotation and revocation
 
-When a device is revoked (chain §4), every vault it could read moves to `epoch + 1` with a fresh VaultKey. New grants go only to devices still active, and the current file versions are re-encrypted. Old epochs stay readable to remaining devices for history. The UI must prompt the user to rotate the **actual secrets**, because the revoked device has already seen them.
+When a device is revoked (chain §4), every vault moves to `epoch + 1` with a fresh VaultKey. The `rotate` entry (§5.4) carries the new epoch's grants, one per device still active, so claiming the epoch and handing out its key are one atomic append: two devices racing to rotate can't leave two keys for one epoch. The loser sees the winner's rotate and uses its key.
+
+- Any device holding the vault rotates it when it sees a revocation newer than the vault's current epoch, so a vault the revoking device couldn't read is still rotated by the next device that can.
+- Current file versions are **not** re-encrypted. The revoked device has already read them, and their old ciphertexts stay on the relay for history; re-encrypting would hide nothing. New writes use the new key.
+- Old epochs stay readable to remaining devices for history.
+- The UI must prompt the user to rotate the **actual secrets** (the Stripe key, the database password), because the revoked device has already seen them. Clients list, per project, the keys it could read.
 
 ### 5.4 Vault log
 
@@ -177,14 +202,14 @@ entry_hash = H("portal/v1/entry-hash" || body || u32(len(sig)) || sig)
 - `chain_seq` is the device-chain head the author had verified when writing. Honest clients always write their current head.
 - `base_version` is the `seq` of the entry for the same file that this write was based on, or 0 for a new file. It drives merges and has no security role.
 - `put` and `delete` carry a §5.2 ciphertext. A delete's content is empty, so its path stays hidden too.
-- `rotate` announces epoch `n+1`. Its ciphertext is empty.
+- `rotate` announces epoch `n+1`. Its ciphertext is not encrypted: it is `{"grants": [Grant…]}`, the new epoch's grants (§5.1, §5.3). Grants are sealed and signed on their own, and each must name the entry's vault and epoch and the entry's author as granter.
 
 A verifier holding a verified ChainState checks each entry against the previous one (or against nothing, for `seq = 1`):
 
 1. `seq = previous.seq + 1`, starting at 1. `prev = entry_hash(previous)`, or `0^32` for the first entry.
 2. `previous.chain_seq ≤ chain_seq ≤` the verifier's chain head.
 3. `author_id` was active at `chain_seq`: added at or before it, and not revoked at or before it. `sig` verifies under that device's key.
-4. **Epochs.** The first entry has epoch 1 and is not a `rotate`. A `rotate` has `epoch = previous.epoch + 1`, `base_version = 0` and an empty ciphertext. `put` and `delete` keep `previous.epoch` and carry a non-empty ciphertext.
+4. **Epochs.** The first entry has epoch 1 and is not a `rotate`. A `rotate` has `epoch = previous.epoch + 1`, `base_version = 0` and a non-empty ciphertext (its grants). `put` and `delete` keep `previous.epoch` and carry a non-empty ciphertext.
 
 **Revocation.** After revoking device D at chain seq `r`, an honest device appends a `rotate` with `chain_seq ≥ r` (§5.3). Rule 2 then forces every later entry to `chain_seq ≥ r`, and rule 3 rejects D's signatures from that point on. Until that rotate lands, D can still write. That is the same window in which it still holds the key.
 
@@ -336,5 +361,4 @@ A hostile relay or third party can only **deny** a pairing. Examples: claiming t
 
 - **Post-quantum hybrid** (X25519 + ML-KEM-768) for sealed boxes. The version byte leaves room for it, and it's the top candidate for v2 given how long-lived secrets are.
 - **Cross-account vault sharing** (teams). Grants will gain a signed team-membership proof.
-- **Recovery kit** (M7).
 - **Complete freshness.** Head receipts (§5.6) catch forks and withholding between devices that share receipts. A relay that withholds from every device at once, or partitions them, is not detected in-band.

@@ -139,6 +139,47 @@ func (d *Daemon) Resolve(ctx context.Context, r ResolveRequest) error {
 	})
 }
 
+// rotateAfterRevoke moves every vault this machine holds to a new key when a
+// machine was removed since its epoch began, whoever removed it: the machine
+// that revoked may not hold every vault (PROTOCOL.md §5.3).
+func (d *Daemon) rotateAfterRevoke(ctx context.Context) {
+	last := d.e.Chain.LastRevoke()
+	if last <= d.rotatedThrough {
+		return
+	}
+	vs, err := d.e.ReadableVaults(ctx)
+	if err != nil {
+		d.Log.Warn("rotating after a revoke", "err", err)
+		return
+	}
+	for _, v := range vs {
+		rotated, err := v.RotateIfNeeded(ctx)
+		if err != nil {
+			d.Log.Warn("rotating after a revoke", "vault", v.ID, "err", err)
+			return // try again next sync
+		}
+		if rotated {
+			d.record("", []engine.Change{{Action: "rotated", Detail: "new key for " + v.ProjectID + " after a machine was removed"}})
+		}
+	}
+	d.rotatedThrough = last
+}
+
+// Revoke removes a machine from the account (the app's Remove machine).
+func (d *Daemon) Revoke(ctx context.Context, id string) (*engine.RevokeResult, error) {
+	var res *engine.RevokeResult
+	err := d.do(ctx, func(ctx context.Context) error {
+		var err error
+		res, err = d.e.RevokeDevice(ctx, id)
+		if err == nil {
+			d.rotatedThrough = d.e.Chain.LastRevoke()
+			d.Kick()
+		}
+		return err
+	})
+	return res, err
+}
+
 // --- pairing: the app approves a machine running `portal join` ---------------
 
 const pairingDecisionWait = 2 * time.Minute

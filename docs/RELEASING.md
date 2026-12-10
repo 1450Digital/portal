@@ -1,0 +1,62 @@
+# Releasing Portal
+
+A release is a `v*` tag. [release.yml](../.github/workflows/release.yml) then:
+
+1. tests, and cross-builds `portal` for darwin/linux × arm64/amd64;
+2. signs the macOS binaries with the Developer ID certificate and notarises them;
+3. writes `SHA256SUMS` and the signed manifest (`release.json` + `.sig`);
+4. builds the desktop app (universal macOS), signed, notarised, with updater artifacts and `latest.json`;
+5. uploads everything to a **draft** release.
+
+Check the draft, then publish it. Until it's published, nothing updates to it: `portal update`, the daemon and the app all read `releases/latest`.
+
+```bash
+git tag v0.7.0 && git push origin v0.7.0
+```
+
+## One-time setup
+
+Two signing keys and the Apple credentials. Make the keys on your own machine: the private halves should only ever exist in GitHub's secrets (and an offline backup).
+
+### 1. The CLI release key
+
+Every installed `portal` trusts the public key compiled into it (`internal/update/key.go`). Make it once:
+
+```bash
+go run ./cmd/portal-release keygen | gh secret set PORTAL_RELEASE_KEY
+git add internal/update/key.go && git commit -m "Release key"
+```
+
+`keygen` writes the public key into the source and prints the private key only into the pipe; it refuses to print to a terminal. To keep an offline backup, pipe it into your password manager's CLI as well (`| tee >(op item create …)`), never into a file in the repo.
+
+Replacing this key (`keygen --force`) means builds already installed reject every later release, so their users have to reinstall. Do it only if the key leaks.
+
+### 2. The app updater key
+
+```bash
+npx tauri signer generate -w ~/.tauri/portal.key    # asks for a password
+gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/portal.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+gh variable set TAURI_UPDATER_PUBKEY < ~/.tauri/portal.key.pub
+```
+
+The public key goes in a repository *variable*; the release job merges it into the app's config. Dev builds have no updater config and never look for updates.
+
+### 3. Apple
+
+From an Apple Developer account (Team Agent or Admin):
+
+| Secret | What |
+|---|---|
+| `APPLE_CERTIFICATE` | a **Developer ID Application** certificate exported as `.p12`, base64: `base64 -i cert.p12 \| gh secret set APPLE_CERTIFICATE` |
+| `APPLE_CERTIFICATE_PASSWORD` | the `.p12`'s export password |
+| `APPLE_ID` | the Apple ID email used to notarise |
+| `APPLE_PASSWORD` | an [app-specific password](https://account.apple.com) for that Apple ID |
+| `APPLE_TEAM_ID` | the 10-character team ID |
+
+## What users verify
+
+- **`portal update` and the daemon** fetch `release.json` and its signature, check it against the compiled-in key, refuse anything not newer than what's running, download their platform's binary, check its SHA-256 against the signed manifest, and swap it in atomically. A tampered binary, a forged or edited manifest, or a replayed old release is refused (`internal/update` tests).
+- **The daemon** only updates itself when it runs as a service (`portal daemon install`), is a release build, and can write its own binary. After installing, it exits and launchd/systemd start the new one. `portal update --auto off` turns it off.
+- **The app** uses Tauri's updater, which checks the bundle against the updater key; the tray offers "Update to vX…".
+- **`install.sh`** checks `SHA256SUMS` from the same release. That catches broken downloads, not a compromised host: from then on, updates are signature-checked.
