@@ -1,0 +1,19 @@
+{
+  "name": "@portal/ui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Portal v2 'Vision' design tokens and components. Spec: docs/DESIGN.md",
+  "exports": {
+    ".": "./src/index.ts",
+    "./styles.css": "./src/styles.css"
+  },
+  "dependencies": {
+    "@fontsource/archivo-narrow": "^5.0.0",
+    "@fontsource/geist-mono": "^5.0.0",
+    "@fontsource/inter": "^5.0.0"
+  },
+  "peerDependencies": {
+    "react": ">=19"
+  }
+}

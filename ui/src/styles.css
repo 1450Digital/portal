@@ -1,0 +1,126 @@
+/*
+ * Portal v2 "Vision" — design tokens and base styles.
+ * Spec: docs/DESIGN.md. Visual source: Kite file "Portal — Desktop App UX", page "v2 — Vision".
+ * Rule of thumb: every signal colour has exactly one meaning, always solid, black text on fills.
+ */
+
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/600.css";
+@import "@fontsource/archivo-narrow/600.css";
+@import "@fontsource/geist-mono/400.css";
+@import "@fontsource/geist-mono/500.css";
+
+:root {
+  /* Base */
+  --bg: #000000;
+  --surface: #0a0a0a;
+  --surface-hover: #141414;
+  --line: #1c1c1c;
+  --line-strong: #242424;
+  --control-border: #262626;
+  --text: #f8f8f8;
+  --text-2: #a1a1a1;
+  --text-3: #8f8f8f;
+  --text-4: #6b6b6b;
+  --text-5: #5a5a5a;
+
+  /* Signals — one job each */
+  --brand: #a000ff; /* Vision Purple: Portal itself */
+  --brand-text: #c266ff; /* purple as text/icon on black */
+  --ok: #96ff70; /* Prospera Grow: synced, allowed, added */
+  --agent: #7ee8fc; /* Limitless Sky: agents, inject-only */
+  --warn: #feff61; /* Opportunity Glow: behind, changed, revoked */
+  --danger: #fe8744; /* Flame of Success: conflict, denied, destructive */
+  --on-signal: #000000;
+
+  /* Type */
+  --font-display: "Archivo Narrow", "Arial Narrow", sans-serif;
+  --font-ui: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Shape */
+  --radius-chip: 3px;
+  --radius-segment: 4px;
+  --radius-control: 6px;
+  --radius-window: 10px;
+  --shadow-float: 0 24px 48px rgba(0, 0, 0, 0.6);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 18px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+/* ---- Typography primitives ---- */
+
+.p-title {
+  font-family: var(--font-display);
+  font-size: 48px;
+  line-height: 48px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin: 0;
+}
+
+.p-num {
+  font-family: var(--font-display);
+  font-size: 40px;
+  line-height: 40px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.p-desc {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-3);
+  margin: 0;
+}
+
+.p-secondary {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.p-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-4);
+  white-space: nowrap;
+}
+
+.p-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.p-hairline {
+  height: 1px;
+  background: var(--line);
+  flex-shrink: 0;
+}

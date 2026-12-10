@@ -1,0 +1,108 @@
+# Portal — Design System (v2 "Vision")
+
+Locked direction, approved 2026-12-10.
+Source of truth for visuals: Kite file **Portal — Desktop App UX**, page **"v2 — Vision"**
+https://kite.new/p/y27mjg9hwe4w3mnp
+
+Reference bar: Linear (density, precision) and Caveman (pure black, hairlines, pixel motif, square signal chips).
+
+---
+
+## Principles
+
+1. **Black canvas, hairlines, no card soup.** Content sits on `#000`. Sections are separated by 1px rules, not boxed. Cards only for floating surfaces (tray, modals).
+2. **Every color has exactly one job.** Palette colors are *signals*, never decoration. Always solid, never translucent tints.
+3. **Squares, not dots or pills.** Status is a 7px square. Chips are 3px-radius rectangles with black text. The pixel is the brand.
+4. **Three type voices.** Condensed display for titles and big numbers, Inter for UI, mono for labels, keys, paths and commands.
+5. **White is the primary action.** Primary button = White Base fill, black text. Purple is reserved for Portal itself.
+6. **Mosaics mark the important moments.** Pixel-mosaic panels sit only behind: pairing words (purple), `portal run` (sky), onboarding brand pane (purple). Nowhere else.
+
+---
+
+## Color tokens
+
+### Base
+
+| Token | Value | Use |
+|---|---|---|
+| `--bg` | `#000000` | App canvas (Astral Achievement) |
+| `--surface` | `#0A0A0A` | Floating surfaces: tray, modals |
+| `--surface-hover` | `#141414` | Active nav item, hovered row |
+| `--line` | `#1C1C1C` | Hairline rules, table rows |
+| `--line-strong` | `#242424` | Window and modal borders |
+| `--control-border` | `#262626` | Ghost buttons, inputs, segmented controls |
+| `--text` | `#F8F8F8` | Primary text (White Base) |
+| `--text-2` | `#A1A1A1` | Secondary emphasis |
+| `--text-3` | `#8F8F8F` | Body secondary, descriptions |
+| `--text-4` | `#6B6B6B` | Mono labels |
+| `--text-5` | `#5A5A5A` | Icons at rest, kbd hints, masked values |
+
+### Signals (from the Vision palette)
+
+| Token | Value | Name | Meaning (only this) |
+|---|---|---|---|
+| `--brand` | `#A000FF` | Vision Purple | Portal itself: logo, pairing, worktrees, suggested choice, selection |
+| `--brand-text` | `#C266FF` | — | Purple used as text/icon on black (contrast-safe) |
+| `--ok` | `#96FF70` | Prospera Grow | Synced, allowed, added |
+| `--agent` | `#7EE8FC` | Limitless Sky | Agents, agent sessions, inject-only mode |
+| `--warn` | `#FEFF61` | Opportunity Glow | Behind, changed, revoked |
+| `--danger` | `#FE8744` | Flame of Success | Conflict, denied, destructive actions |
+
+Rules:
+- Signal fills always carry **black text** (`#000`), except `--brand` fills which carry `--text`.
+- Signal colors appear as text only for short status words (`3 behind`, `conflict`, `denied`).
+- No gradients, no glows, no translucent signal tints (exception: the suggested-option box uses `--brand` border on `#0E0016`).
+
+---
+
+## Typography
+
+| Role | Family | Size / line | Weight | Notes |
+|---|---|---|---|---|
+| Page title | Archivo Narrow | 48 / 48 | 600 | letter-spacing −0.015em |
+| Modal / section title | Archivo Narrow | 30–36 / 1.05 | 600 | |
+| Big number | Archivo Narrow | 40 / 40 | 600 | stats strip |
+| UI body | Inter | 13 / 18 | 500 (labels), 400 (body) | |
+| Description | Inter | 14 / 20 | 400 | `--text-3` |
+| Secondary | Inter | 12 / 16 | 400 | `--text-3` |
+| Label | Geist Mono | 11 / 14 | 400 | lowercase, `--text-4` |
+| Key / path / command | Geist Mono | 12 / 16 | 400–500 | |
+| Terminal | Geist Mono | 13 / 22 | 400 | |
+
+Labels are lowercase mono (`machines`, `where it lives`, `applies to`). Section headers pair a numbered chip with an Inter 13/600 title: `[01] Sync map`.
+
+---
+
+## Shape and spacing
+
+- Radii: `3px` chips · `4px` segments, kbd · `6px` buttons, inputs, option boxes · `10px` windows, tray, modals. Status squares: `0`.
+- Spacing scale (px): 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 36.
+- Window content padding: 28. Modal padding: 24. Sidebar: 220 wide, padding 14/10.
+- Rows: table 50–54, list 40–46, nav 30 (6px/10px padding).
+- Shadows: floating surfaces only, `0 24px 48px rgba(0,0,0,.6)`.
+
+---
+
+## Components
+
+- **Status square:** 7px (lists), 14px (sync map cells). Empty = 1px `#333`/`#444` outline.
+- **Chip:** Geist Mono 11/500, padding 2×6, radius 3, signal fill + black text. Numbered section chips: `01`, `02`.
+- **Button primary:** `--text` fill, black text, Inter 13/500, padding 7×12, radius 6, optional 14px icon.
+- **Button ghost:** transparent, 1px `--control-border`, `--text`.
+- **Destructive inline action:** text only in `--danger` (e.g. `Revoke`).
+- **Segmented control:** 1px `--control-border` wrapper, radius 6, padding 2; active segment = signal fill + black text.
+- **Checkbox:** 16px, radius 3; checked = `--text` fill with black check; unchecked = 1px `#3A3A3A`.
+- **Radio:** 14px circle, 1px `#444`; selected = `--brand` ring with `--brand-text` dot.
+- **Tabs:** Inter 13/500, inactive `--text-4`, active `--text` + 1px `--text` underline, mono count.
+- **Stats strip:** top and bottom hairline, cells split by vertical hairlines; mono label → big number → secondary line.
+- **Sync map:** projects × machines grid of 14px squares with mono annotations (`3 behind`).
+- **Logo:** 5×5 pixel ring in `--brand` with a `--text` center pixel.
+- **Icons:** Lucide, 13–15px, stroke `--text-5` at rest, `--text` when active.
+- **Window chrome:** 38px bar, traffic lights in `#2C2C2C` (quiet).
+
+---
+
+## Screens (v2)
+
+Tray menu · Fleet · Project detail · Add machine (pairing) · VPS terminal · Onboarding import · Conflict resolve · Agent access.
+Not yet designed: Team / sharing, Settings, History, web dashboard.

@@ -1,0 +1,26 @@
+# Go
+/bin/
+/dist/
+*.test
+coverage.out
+
+# Node / UI
+node_modules/
+app/dist/
+ui/dist/
+
+# Tauri / Rust
+app/src-tauri/target/
+app/src-tauri/gen/schemas/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# Secrets never belong in this repo
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+*.tsbuildinfo

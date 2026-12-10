@@ -1,0 +1,137 @@
+# Portal — Architecture
+
+Status: agreed direction, 2026-12-10. Design: [DESIGN.md](DESIGN.md).
+
+**Portal keeps a builder's dev environment (secrets, env files, agent config) identical across every machine their agents run on, and across teammates, with Tailscale-level ease and end-to-end encryption.**
+
+---
+
+## 1. Principles
+
+1. **The server never sees plaintext.** It stores and relays ciphertext. A compromised relay can withhold data but cannot read it or add a device.
+2. **Machines are first-class.** The core model is *machines × projects*, not *environments*.
+3. **One binary.** `portal` is the CLI, the daemon (`portal daemon`) and the relay (`portal relay`, for self-hosting).
+4. **CLI and GUI are equal clients of the daemon** through a LocalAPI. Neither holds state of its own.
+5. **Outbound only.** Every machine makes outbound HTTPS/WebSocket connections to the relay. No peer-to-peer, no open ports, works behind any NAT.
+
+---
+
+## 2. Components
+
+```
+ ┌──────────── machine (laptop / VPS) ─────────────┐
+ │  portal CLI ─┐                                  │
+ │  Desktop app ┼─ LocalAPI (unix socket / pipe) ─ portal daemon ── fs watcher, git detector,
+ │  shell hook ─┘                                  │   keystore, local SQLite, crypto
+ └──────────────────────────────────────┬──────────┘
+                                         │ HTTPS + WebSocket (ciphertext only)
+                                ┌────────▼────────┐
+                                │  portal relay    │  auth (OIDC), device registry,
+                                │  Postgres + R2   │  per-vault append-only log, push
+                                └──────────────────┘
+```
+
+| Component | Tech |
+|---|---|
+| CLI + daemon + relay | Go (single module), `cobra` CLI, `fsnotify`, `zalando/go-keyring` (file fallback on headless Linux) |
+| Crypto | `crypto/ed25519`, `golang.org/x/crypto` (X25519, XChaCha20-Poly1305, HKDF); SPAKE2 for pairing (vetted lib chosen in M4) |
+| Local state | SQLite (`modernc.org/sqlite`, no cgo, so cross-compiling stays trivial) |
+| Relay storage | Postgres (`pgx` + `sqlc`); blobs in S3-compatible storage (R2). Self-host mode: SQLite + local disk |
+| Realtime | WebSocket (`coder/websocket`) for push; clients pull by sequence number |
+| Desktop app | Tauri v2 (thin Rust shell, tray/menu bar) + React + TypeScript + Vite |
+| Shared UI | `ui/` package: tokens from DESIGN.md as CSS variables, components, bundled fonts (Inter, Archivo Narrow, Geist Mono, all OFL) |
+| Distribution | `curl \| sh` installer, Homebrew tap, `.deb`/`.rpm`, GoReleaser, notarized macOS app, auto-update |
+
+---
+
+## 3. Repository layout
+
+```
+portal/
+  cmd/portal/            main.go: CLI, daemon, relay subcommands
+  internal/
+    crypto/              keys, sealing, signed device chain, test vectors
+    keystore/            OS keychain + file fallback
+    vault/               vault keys, membership, rotation
+    envfile/             .env parser/writer that round-trips (order, comments, quotes) + key-level 3-way merge
+    sync/                log client, conflict detection, apply
+    project/             git remote normalisation, project identity, worktree detection
+    daemon/              service lifecycle, watcher, LocalAPI server
+    localapi/            API types shared by CLI and app
+    pairing/             PAKE words, join/approve flow
+    relay/               server: auth, device registry, vault log, push
+    inject/              `portal run`: env injection into a child process
+  app/                   Tauri desktop app (src-tauri + React)
+  ui/                    shared React components + tokens
+  docs/                  ARCHITECTURE.md, DESIGN.md, PROTOCOL.md (M1)
+  scripts/install.sh
+```
+
+---
+
+## 4. Identity and crypto
+
+- **Account:** OIDC login (GitHub first). It proves *who* you are but grants no decryption.
+- **Device:** on first run, each device generates an **Ed25519** key pair (signing) and an **X25519** key pair (encryption). Private keys live in the OS keystore.
+- **Device chain:** the account's device list is an append-only chain of signed statements ("device B added by device A"). Clients verify the whole chain, so the relay cannot inject a device.
+- **Vault (= one project):** a random 256-bit vault key, wrapped (sealed) to every authorised device's X25519 key. File versions are encrypted with XChaCha20-Poly1305 under that key, with project id + file path + version as associated data.
+- **Revocation:** removing a device rotates the vault key and re-encrypts the current versions. The UI then prompts you to rotate the real secrets, because the revoked device already saw them.
+- **Recovery kit:** a printable recovery key, generated at signup, that can act as a device to re-admit a new one.
+
+## 5. Pairing (`portal join`)
+
+1. New machine: `portal join` → generates device keys → opens a pairing session on the relay → prints three words (`7-guitar-ocean`).
+2. Trusted device (app or `portal approve`) shows the request with its hostname, OS and IP, and the same words.
+3. Both sides run SPAKE2 over the words via the relay. The resulting key authenticates the exchange of device public keys (no MITM, even by the relay).
+4. Trusted device signs "add device" onto the chain and wraps the selected vault keys to the new device.
+5. New machine installs the daemon (launchd/systemd) and pulls. Mode per device: **files on disk** or **inject only**.
+
+## 6. Sync model
+
+- Each vault has an **append-only log** on the relay. Entries are `{seq, file_path, base_version, ciphertext, author_device, signature}`.
+- A write includes its `base_version`. If the head moved, the client fetches and merges:
+  - `.env` files: **key-level three-way merge**. Non-overlapping changes auto-merge; same-key edits become a conflict.
+  - Other files: last-writer-wins plus a conflict copy, both kept in history.
+- **Per-machine values** (overrides) are first-class: a key can hold a base value plus values for named devices. This is also the suggested resolution when two machines disagree only on host-like values.
+- History is kept for 30 days (configurable).
+
+## 7. Project identity and worktrees
+
+- Project id = normalised git remote (`github.com/acme/storefront-api`) + optional subpath.
+- The daemon watches known roots (`~/code`, `/srv`, …) and `.git/worktrees`. Any checkout matching a project gets its files written (files mode), with `.gitignore` checked first.
+- The shell hook (`eval "$(portal hook zsh)"`) covers anything the watcher misses when you `cd` into a repo.
+
+## 8. Agent modes
+
+| Mode | How | What Portal can log |
+|---|---|---|
+| **Injected** (v1) | `portal run -- claude` decrypts in memory and execs the child process with the env set. Nothing is written to disk. | Session start/stop and which secrets were in scope |
+| **Brokered** (v2) | Agents fetch secrets on demand via an MCP server or `portal get`, under a scoped, revocable session token | Every read, allow/deny per policy, instant revoke |
+
+## 9. Threat model (summary)
+
+- **Defended:** a compromised relay or database, network attackers, a stolen laptop without OS login (keystore), MITM during pairing.
+- **Not defended:** malware running as the user on an authorised device, or a malicious authorised teammate. We mitigate with scoping, audit and rotation prompts, not crypto.
+- Crypto gets an external review before public beta.
+
+---
+
+## 10. Milestones
+
+| # | Milestone | Done when |
+|---|---|---|
+| **M0** | Foundation: toolchains, Go module, monorepo, CI (lint, test, cross-compile darwin/linux × arm64/amd64), Tauri hello-world tray, `ui/` tokens | `make build` produces `portal` for 4 targets; the tray app opens with the v2 tokens |
+| **M1** | Crypto core + PROTOCOL.md: device keys, keystore, sealing, signed chain, vault keys | Unit tests with fixed test vectors; tampered chain, wrong device and replay are all rejected |
+| **M2** | Relay: OIDC login, device registry, vault log, WebSocket push, SQLite dev mode | Two CLI instances on one Mac sync an encrypted blob through a local relay |
+| **M3** | CLI MVP: `login`, `init`, `push`, `pull`, `status`, `run`, plus the round-tripping `.env` parser and three-way merge | Laptop ↔ one VPS stay in sync; a conflict is detected and resolved from the CLI |
+| **M4** | Pairing: `join` / `approve` with words + SPAKE2, inject-only mode | A fresh VPS goes from zero to running `portal run -- claude` in under 60 seconds |
+| **M5** | Daemon: background service, watcher, worktree auto-fill, shell hook, LocalAPI | A new worktree gets its `.env` with no command run |
+| **M6** | Desktop app: tray, Fleet, Project, Pairing, Conflict, Onboarding import (per DESIGN.md) | Every v2 screen works against the real LocalAPI |
+| **M7** | Private alpha: installer, signed/notarised builds, auto-update, recovery kit | 10 builders running it on their own fleets |
+| Later | Brokered mode + MCP server, teams and sharing, web dashboard, Windows, history UI, dev DB snapshots, more config types (tfvars, kubeconfig) | |
+
+## 11. Open decisions
+
+- **Name and domain:** "Portal" is a crowded name. Check trademark and domain before public launch. `portal.sh` in the designs is a placeholder.
+- **Licensing:** open-source client + relay (trust signal, self-host) vs. source-available. Recommended: open-source client and relay, hosted relay as the paid product.
+- **Hosted relay region(s)** and data residency for teams.

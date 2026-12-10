@@ -1,0 +1,12 @@
+{
+  "name": "portal-monorepo",
+  "private": true,
+  "workspaces": [
+    "ui",
+    "app"
+  ],
+  "scripts": {
+    "app:dev": "npm run tauri dev -w app",
+    "app:build": "npm run build -w app"
+  }
+}
