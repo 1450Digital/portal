@@ -1,0 +1,48 @@
+name: app
+
+# Runs only when the desktop app or the shared UI changes (macOS minutes are
+# expensive on a private repo).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "ui/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/app.yml"
+  pull_request:
+    paths:
+      - "app/**"
+      - "ui/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/app.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: app · typecheck, build, cargo check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build -w app
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - run: cargo clippy --manifest-path app/src-tauri/Cargo.toml -- -D warnings

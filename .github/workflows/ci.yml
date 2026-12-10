@@ -1,9 +1,14 @@
 name: ci
 
+# The desktop app is checked in app.yml, only when it changes: macOS
+# runners cost ten times the minutes of Linux ones on a private repo.
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**", "app/**", "ui/**", ".github/workflows/app.yml"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "app/**", "ui/**", ".github/workflows/app.yml"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -30,21 +35,3 @@ jobs:
           path: dist/
           retention-days: 7
 
-  app:
-    name: app · typecheck, build, cargo check
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run build -w app
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: app/src-tauri
-      - run: cargo clippy --manifest-path app/src-tauri/Cargo.toml -- -D warnings
