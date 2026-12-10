@@ -1,7 +1,7 @@
 // Command portal-release makes and signs Portal releases. It is for the
 // maintainer and the release pipeline, not for users.
 //
-//	go run ./cmd/portal-release keygen | gh secret set PORTAL_RELEASE_KEY
+//	go run ./cmd/portal-release keygen        # stores the private key in GitHub secrets
 //	PORTAL_RELEASE_KEY=… go run ./cmd/portal-release sign --version v0.7.0 dist
 package main
 
@@ -17,6 +17,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -28,6 +29,9 @@ import (
 )
 
 const envKey = "PORTAL_RELEASE_KEY"
+
+// defaultRepo is where releases are published (see update.DefaultBaseURL).
+const defaultRepo = "mohamed-aalabou/portal"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -50,34 +54,50 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  portal-release keygen [--force] | gh secret set PORTAL_RELEASE_KEY
+  portal-release keygen [--repo owner/name] [--stdout] [--force]
   PORTAL_RELEASE_KEY=… portal-release sign --version vX.Y.Z <dist dir>`)
 	os.Exit(2)
 }
 
-// keygen makes the release key: the public half goes into
-// internal/update/key.go (commit it), the private half to stdout only, and
-// only when stdout is not a terminal, so it is never on screen.
+// keygen makes the release key. The private half goes straight into the
+// repository's GitHub secrets (via gh, which must be logged in), or with
+// --stdout into a pipe; it is never shown. The public half is written into
+// internal/update/key.go only once the private half is stored, so a failed
+// run never leaves the tree trusting a key nobody holds.
 func keygen(args []string) error {
 	fs := flag.NewFlagSet("keygen", flag.ExitOnError)
 	force := fs.Bool("force", false, "replace an existing key (installed builds will reject releases signed with the new one)")
 	file := fs.String("file", "internal/update/key.go", "where the public key goes")
+	repo := fs.String("repo", defaultRepo, "GitHub repository whose secrets get the private key")
+	stdout := fs.Bool("stdout", false, "write the private key to stdout (a pipe) instead of GitHub")
 	fs.Parse(args)
-	if isTerminal(os.Stdout) {
-		return errors.New("refusing to print the private key to a terminal: pipe it, e.g. into `gh secret set " + envKey + "`")
-	}
 	if _, err := update.ReleaseKey(); err == nil && !*force {
 		return errors.New("this tree already has a release key; every installed build trusts it. Use --force only if it was lost or leaked")
+	}
+	if *stdout && isTerminal(os.Stdout) {
+		return errors.New("refusing to print the private key to a terminal: pipe it somewhere")
 	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(*file, []byte(update.KeySource(pub)), 0o644); err != nil {
-		return err
+	secret := base64.StdEncoding.EncodeToString(priv.Seed())
+	if *stdout {
+		if _, err := fmt.Print(secret); err != nil {
+			return fmt.Errorf("writing the key: %w (key.go unchanged)", err)
+		}
+	} else {
+		cmd := exec.Command("gh", "secret", "set", envKey, "--repo", *repo)
+		cmd.Stdin = strings.NewReader(secret)
+		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("gh secret set %s --repo %s failed (%v); nothing was changed. Does the repository exist, and is gh logged in?", envKey, *repo, err)
+		}
 	}
-	fmt.Print(base64.StdEncoding.EncodeToString(priv.Seed()))
-	fmt.Fprintf(os.Stderr, "Wrote the public key to %s: commit it. The private key went to stdout.\n", *file)
+	if err := os.WriteFile(*file, []byte(update.KeySource(pub)), 0o644); err != nil {
+		return fmt.Errorf("the private key is stored, but writing %s failed (%w): rerun with --force", *file, err)
+	}
+	fmt.Fprintf(os.Stderr, "Wrote the public key to %s: commit it.\n", *file)
 	return nil
 }
 

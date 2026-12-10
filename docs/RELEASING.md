@@ -20,16 +20,16 @@ Two signing keys and the Apple credentials. Make the keys on your own machine: t
 
 ### 1. The CLI release key
 
-Every installed `portal` trusts the public key compiled into it (`internal/update/key.go`). Make it once:
+Every installed `portal` trusts the public key compiled into it (`internal/update/key.go`). The release key goes into the GitHub repository's secrets, so the repository has to exist first (`gh repo create`). Then:
 
 ```bash
-go run ./cmd/portal-release keygen | gh secret set PORTAL_RELEASE_KEY
+go run ./cmd/portal-release keygen        # private key → the repo's PORTAL_RELEASE_KEY secret, via gh
 git add internal/update/key.go && git commit -m "Release key"
 ```
 
-`keygen` writes the public key into the source and prints the private key only into the pipe; it refuses to print to a terminal. To keep an offline backup, pipe it into your password manager's CLI as well (`| tee >(op item create …)`), never into a file in the repo.
+`keygen` hands the private key straight to `gh secret set` and never shows it. It writes the public key into the source only after `gh` has stored the private one, so a failed run changes nothing. For a different repository pass `--repo owner/name`; to also keep an offline backup, use `--stdout` and pipe it into your password manager's CLI (`--stdout | op …`), then set the GitHub secret from there.
 
-Replacing this key (`keygen --force`) means builds already installed reject every later release, so their users have to reinstall. Do it only if the key leaks.
+Replacing this key (`keygen --force`) means builds already installed reject every later release, so their users have to reinstall. Do it only if the key leaks, or before the first release.
 
 ### 2. The app updater key
 

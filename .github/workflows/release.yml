@@ -5,7 +5,7 @@ name: release
 # what `portal update`, the daemon and the app see.
 #
 # One-time setup (see docs/RELEASING.md):
-#   secrets  PORTAL_RELEASE_KEY            go run ./cmd/portal-release keygen | gh secret set PORTAL_RELEASE_KEY
+#   secrets  PORTAL_RELEASE_KEY            go run ./cmd/portal-release keygen
 #            TAURI_SIGNING_PRIVATE_KEY      npx tauri signer generate
 #            TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 #            APPLE_CERTIFICATE              base64 of the Developer ID Application .p12
