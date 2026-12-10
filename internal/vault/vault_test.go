@@ -3,6 +3,7 @@ package vault
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,36 +78,53 @@ func TestGrantAndFileRoundTrip(t *testing.T) {
 	}
 
 	env := []byte("STRIPE_KEY=sk_test_123\nDATABASE_URL=postgres://localhost/dev\n")
-	ct, err := s.key.SealFile(".env", 7, env)
+	ct, err := s.key.SealFile(7, ".env", env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pt, err := got.OpenFile(".env", 7, ct)
-	if err != nil || !bytes.Equal(pt, env) {
-		t.Fatalf("open file: %q, %v", pt, err)
+	if bytes.Contains(ct, []byte(".env")) {
+		t.Fatal("path visible in ciphertext")
+	}
+	path, pt, err := got.OpenFile(7, ct)
+	if err != nil || path != ".env" || !bytes.Equal(pt, env) {
+		t.Fatalf("open file: %q %q, %v", path, pt, err)
 	}
 }
 
 func TestFileBindings(t *testing.T) {
 	s := newSetup(t)
-	ct, _ := s.key.SealFile(".env", 7, []byte("A=1"))
+	ct, _ := s.key.SealFile(7, ".env", []byte("A=1"))
 
-	// The relay can't swap a file for another, replay an old version, or move
-	// a file between vaults or epochs.
-	if _, err := s.key.OpenFile(".env.production", 7, ct); err == nil {
-		t.Error("opened under a different path")
-	}
-	if _, err := s.key.OpenFile(".env", 8, ct); err == nil {
+	// The relay can't move a file to another log position, epoch or vault.
+	if _, _, err := s.key.OpenFile(8, ct); err == nil {
 		t.Error("opened as a different version")
 	}
 	next, _ := s.key.Rotate()
 	next.key = s.key.key // same bytes, different epoch in the AAD
-	if _, err := next.OpenFile(".env", 7, ct); err == nil {
+	if _, _, err := next.OpenFile(7, ct); err == nil {
 		t.Error("opened under a different epoch")
 	}
 	other := &Key{VaultID: "othervault", Epoch: 1, key: s.key.key}
-	if _, err := other.OpenFile(".env", 7, ct); err == nil {
+	if _, _, err := other.OpenFile(7, ct); err == nil {
 		t.Error("opened under a different vault")
+	}
+}
+
+func TestValidatePath(t *testing.T) {
+	for _, ok := range []string{".env", ".env.local", "apps/api/.env", "terraform/prod.tfvars", ".dev.vars"} {
+		if err := ValidatePath(ok); err != nil {
+			t.Errorf("%q rejected: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "/etc/passwd", "../.ssh/id_ed25519", "a/../../b", "a//b", "./.env",
+		"a/.", "dir/", "a\\b", "nul\x00byte", strings.Repeat("a", MaxPathLen+1)} {
+		if err := ValidatePath(bad); !errors.Is(err, ErrInvalidPath) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	s := newSetup(t)
+	if _, err := s.key.SealFile(1, "../escape", []byte("x")); !errors.Is(err, ErrInvalidPath) {
+		t.Errorf("SealFile accepted a traversal path: %v", err)
 	}
 }
 

@@ -1,6 +1,6 @@
 # Portal Protocol v1: keys, device chain, vaults
 
-Status: M1 draft, 2026-12-10. Implemented in `internal/crypto`, `internal/devicechain`, `internal/vault`, `internal/keystore`.
+Status: M2 draft, 2026-12-10. Implemented in `internal/crypto`, `internal/devicechain`, `internal/vault`, `internal/vaultlog`, `internal/keystore`, `internal/relay`.
 Golden vectors: `internal/crypto/testdata/vectors.json`. Any other implementation (Rust, TypeScript) must reproduce them byte for byte.
 
 **Security goal:** a relay that is fully compromised (database, code, TLS) can delay or withhold data, but it can **not** read secrets, add a device, swap a vault key, or roll a client back to an older device list or key without being detected.
@@ -142,15 +142,51 @@ Without rule 2, a malicious relay could seal a key it knows to a device, and the
 ### 5.2 File envelope
 
 ```
-file_aad   = enc("portal/v1/file", vault_id, epoch, path, version)
-ciphertext = AEAD-box(VaultKey[epoch], plaintext, file_aad)
+payload    = enc("portal/v1/payload", path, content)
+file_aad   = enc("portal/v1/file", vault_id, epoch, version)
+ciphertext = AEAD-box(VaultKey[epoch], payload, file_aad)
 ```
 
-Binding `path` and `version` into the AAD means the relay can't swap one file's ciphertext for another's or replay an old version as a new one. The sync log (M2/M3) also signs each entry with the author device's key.
+`version` is the sequence number of the log entry that carries the file (§5.4).
+
+- The **path is encrypted**. The relay never learns file names such as `.env.production` or `terraform/prod.tfvars`. It does see sizes, timing and edit lineage (`base_version`).
+- Binding `vault_id`, `epoch` and `version` into the AAD means the relay can't move a ciphertext to another vault, epoch or log position.
+
+Paths are relative and slash-separated. They are non-empty, at most 512 bytes, and contain no NUL, no `\`, no leading `/`, and no `.`, `..` or empty segment.
 
 ### 5.3 Rotation and revocation
 
 When a device is revoked (chain §4), every vault it could read moves to `epoch + 1` with a fresh VaultKey. New grants go only to devices still active, and the current file versions are re-encrypted. Old epochs stay readable to remaining devices for history. The UI must prompt the user to rotate the **actual secrets**, because the revoked device has already seen them.
+
+### 5.4 Vault log
+
+Each vault is an append-only, hash-linked log of signed entries. The relay orders and stores them. It cannot forge, alter, reorder or drop an entry from the middle without detection. It *can* withhold the newest entries (freshness is out of scope for v1).
+
+```
+Entry = { vault_id, seq, prev[32], chain_seq, epoch, op, base_version,
+          ciphertext, author_id, issued_at, sig }
+
+op ∈ { "put", "delete", "rotate" }
+
+body       = enc("portal/v1/entry", 1, vault_id, seq, prev, chain_seq, epoch, op,
+                 base_version, H(ciphertext), author_id, issued_at)
+sig        = Sign(sk_sign(author), "entry", body)
+entry_hash = H("portal/v1/entry-hash" || body || u32(len(sig)) || sig)
+```
+
+- `chain_seq` is the device-chain head the author had verified when writing. Honest clients always write their current head.
+- `base_version` is the `seq` of the entry for the same file that this write was based on, or 0 for a new file. It drives merges and has no security role.
+- `put` and `delete` carry a §5.2 ciphertext. A delete's content is empty, so its path stays hidden too.
+- `rotate` announces epoch `n+1`. Its ciphertext is empty.
+
+A verifier holding a verified ChainState checks each entry against the previous one (or against nothing, for `seq = 1`):
+
+1. `seq = previous.seq + 1`, starting at 1. `prev = entry_hash(previous)`, or `0^32` for the first entry.
+2. `previous.chain_seq ≤ chain_seq ≤` the verifier's chain head.
+3. `author_id` was active at `chain_seq`: added at or before it, and not revoked at or before it. `sig` verifies under that device's key.
+4. **Epochs.** The first entry has epoch 1 and is not a `rotate`. A `rotate` has `epoch = previous.epoch + 1`, `base_version = 0` and an empty ciphertext. `put` and `delete` keep `previous.epoch` and carry a non-empty ciphertext.
+
+**Revocation.** After revoking device D at chain seq `r`, an honest device appends a `rotate` with `chain_seq ≥ r` (§5.3). Rule 2 then forces every later entry to `chain_seq ≥ r`, and rule 3 rejects D's signatures from that point on. Until that rotate lands, D can still write. That is the same window in which it still holds the key.
 
 ## 6. Local key storage
 
@@ -166,9 +202,62 @@ device_secret = enc("portal/v1/device-secret", seed_sign[32], sk_box[32], name)
 | Linux desktop | Secret Service (GNOME Keyring / KWallet) |
 | Headless Linux (VPS) | File `~/.config/portal/device.key`, mode `0600`, in a `0700` directory, written atomically. Reads are **refused** if the file or directory is readable by group or others. |
 
-## 7. Deliberately not in v1
+## 7. Relay API (v1)
+
+The relay is a dumb, verifying store. Clients never trust what it says: they re-verify the chain (§4), grants (§5.1) and log (§5.4) themselves. The relay also verifies everything it accepts, so garbage and forgeries are rejected at the door rather than discovered later.
+
+### 7.1 Request authentication
+
+Every request except account creation is signed by an active device:
+
+```
+Portal-Account:   <account_id>
+Portal-Device:    <device_id>
+Portal-Timestamp: <unix seconds>
+Portal-Nonce:     <base32, 16 random bytes>
+Portal-Signature: <base64 std>
+
+msg = enc("portal/v1/request", method, request_uri, timestamp, nonce, H(body),
+          account_id, device_id)
+sig = Sign(sk_sign(device), "request", msg)
+```
+
+The relay rejects a request in any of these cases:
+- the device isn't active in the account's chain
+- the timestamp is more than 5 minutes from the relay's clock
+- the nonce has been seen within the window
+- the signature doesn't verify
+
+`request_uri` is the path plus query string exactly as sent. Clients refuse plain `http://` unless the host is loopback.
+
+### 7.2 Endpoints
+
+All bodies are JSON. Byte fields are base64 (std). `{a}` is the account ID and `{v}` the vault ID.
+
+| Method & path | Auth | Purpose |
+|---|---|---|
+| `POST /v1/accounts` | registration policy | Create an account from `{genesis}`. The relay verifies the self-signed genesis. |
+| `GET /v1/accounts/{a}/chain` | device | All links. |
+| `POST /v1/accounts/{a}/chain` | device | Append `{link}`. Must be `head + 1` and verify. `409` with `{head}` otherwise. |
+| `GET /v1/accounts/{a}/vaults` | device | `[{vault_id, head}]`. |
+| `POST /v1/accounts/{a}/vaults` | device | Create `{vault_id}`. |
+| `PUT /v1/accounts/{a}/vaults/{v}/grants` | device | Store `{grants:[…]}`. Each grant is signature-checked against the chain. |
+| `GET /v1/accounts/{a}/vaults/{v}/grants` | device | Grants addressed to the calling device. |
+| `POST /v1/accounts/{a}/vaults/{v}/log` | device | Append `{entry}`. Must be `head + 1`, verify (§5.4), and be authored by the caller. `409` with `{head}` otherwise. |
+| `GET /v1/accounts/{a}/vaults/{v}/log?after=N&limit=M` | device | Entries with `seq > N`, oldest first. |
+| `GET /v1/accounts/{a}/events` | device | WebSocket. The server sends `{"type":"chain","seq":n}` and `{"type":"log","vault_id":v,"seq":n}`. Clients then pull. Pushes are hints, never data. |
+| `GET /healthz` | none | Liveness. |
+
+**Registration policy.** A self-hosted relay needs `Authorization: Bearer <registration token>`, unless it was started with `--open-registration`. The hosted relay will gate this step behind OIDC (GitHub) login. OIDC proves who is paying. It never grants access to data.
+
+**Limits.**
+- Request bodies: 8 MiB. A log ciphertext: 4 MiB.
+- Clock skew: 5 minutes.
+- Errors are `{"error": "<code>", "message": "…"}` with codes `unauthorized`, `forbidden`, `not_found`, `conflict`, `invalid`, `too_large`.
+
+## 8. Deliberately not in v1
 
 - **Post-quantum hybrid** (X25519 + ML-KEM-768) for sealed boxes. The version byte leaves room for it, and it's the top candidate for v2 given how long-lived secrets are.
 - **Cross-account vault sharing** (teams). Grants will gain a signed team-membership proof.
 - **Recovery kit** (M7).
-- **Signed sync-log entries** (M2/M3).
+- **Log freshness and fork detection across devices.** The relay could withhold new entries or show two devices different tails. Devices will cross-check signed log heads (M5).

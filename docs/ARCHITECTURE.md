@@ -121,8 +121,8 @@ portal/
 | # | Milestone | Done when |
 |---|---|---|
 | **M0** | Foundation: toolchains, Go module, monorepo, CI (lint, test, cross-compile darwin/linux × arm64/amd64), Tauri hello-world tray, `ui/` tokens | `make build` produces `portal` for 4 targets; the tray app opens with the v2 tokens |
-| **M1** | Crypto core + PROTOCOL.md: device keys, keystore, sealing, signed chain, vault keys | Unit tests with fixed test vectors; tampered chain, wrong device and replay are all rejected |
-| **M2** | Relay: OIDC login, device registry, vault log, WebSocket push, SQLite dev mode | Two CLI instances on one Mac sync an encrypted blob through a local relay |
+| **M1** ✓ | Crypto core + PROTOCOL.md: device keys, keystore, sealing, signed chain, vault keys | Unit tests with fixed test vectors; tampered chain, wrong device and replay are all rejected |
+| **M2** ✓ | Relay: device-signed requests, device registry, grants, signed vault log, WebSocket push, SQLite store, `portal relay`. OIDC sign-up gate deferred to the hosted relay | Two devices sync an encrypted file through a local relay (`internal/relay` tests, also against a live `portal relay --dev`) |
 | **M3** | CLI MVP: `login`, `init`, `push`, `pull`, `status`, `run`, plus the round-tripping `.env` parser and three-way merge | Laptop ↔ one VPS stay in sync; a conflict is detected and resolved from the CLI |
 | **M4** | Pairing: `join` / `approve` with words + SPAKE2, inject-only mode | A fresh VPS goes from zero to running `portal run -- claude` in under 60 seconds |
 | **M5** | Daemon: background service, watcher, worktree auto-fill, shell hook, LocalAPI | A new worktree gets its `.env` with no command run |

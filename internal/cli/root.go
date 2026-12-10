@@ -25,7 +25,7 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(
 		newVersionCommand(),
 		notYet("daemon", "Run the background sync service", "M5"),
-		notYet("relay", "Run a self-hosted relay server", "M2"),
+		newRelayCommand(),
 	)
 	return root
 }

@@ -109,7 +109,15 @@ type State struct {
 	Seq       uint64
 	Head      [32]byte
 	active    map[string]pcrypto.DevicePublic
-	ever      map[string]bool
+	history   map[string]*span // every device ever added
+}
+
+// span records when a device was added and, if so, revoked.
+type span struct {
+	dev     pcrypto.DevicePublic
+	added   uint64
+	revoked uint64
+	gone    bool
 }
 
 // Checkpoint returns the state to persist for future verification.
@@ -125,6 +133,17 @@ func (s *State) Device(id string) (pcrypto.DevicePublic, bool) {
 
 // Active returns the number of active devices.
 func (s *State) Active() int { return len(s.active) }
+
+// ActiveAt returns the device if it was active at chain sequence seq: added at
+// or before seq and not revoked at or before seq. Used to check log entries
+// written against an older chain head (PROTOCOL.md §5.4).
+func (s *State) ActiveAt(id string, seq uint64) (pcrypto.DevicePublic, bool) {
+	sp, ok := s.history[id]
+	if !ok || seq > s.Seq || sp.added > seq || (sp.gone && sp.revoked <= seq) {
+		return pcrypto.DevicePublic{}, false
+	}
+	return sp.dev, true
+}
 
 // Verify checks a full chain against a pinned account ID (PROTOCOL.md §4.3).
 func Verify(links []Link, accountID string) (*State, error) {
@@ -151,7 +170,7 @@ func Verify(links []Link, accountID string) (*State, error) {
 		Seq:       0,
 		Head:      g.Hash(),
 		active:    map[string]pcrypto.DevicePublic{g.Subject.ID: g.Subject},
-		ever:      map[string]bool{g.Subject.ID: true},
+		history:   map[string]*span{g.Subject.ID: {dev: g.Subject}},
 	}
 	for i := 1; i < len(links); i++ {
 		if err := s.apply(&links[i]); err != nil {
@@ -194,11 +213,11 @@ func (s *State) apply(l *Link) error {
 		if err := l.Subject.Validate(); err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidSubject, err)
 		}
-		if s.ever[l.Subject.ID] {
+		if _, seen := s.history[l.Subject.ID]; seen {
 			return ErrReAdd
 		}
 		s.active[l.Subject.ID] = l.Subject
-		s.ever[l.Subject.ID] = true
+		s.history[l.Subject.ID] = &span{dev: l.Subject, added: l.Seq}
 	case OpRevoke:
 		if !l.Subject.Equal(pcrypto.DevicePublic{ID: l.Subject.ID}) {
 			return fmt.Errorf("%w: revoke carries only the device id", ErrInvalidSubject)
@@ -210,6 +229,7 @@ func (s *State) apply(l *Link) error {
 			return ErrLastDevice
 		}
 		delete(s.active, l.Subject.ID)
+		s.history[l.Subject.ID].revoked, s.history[l.Subject.ID].gone = l.Seq, true
 	case OpGenesis:
 		return fmt.Errorf("%w: genesis after link 0", ErrBadLinkage)
 	default:

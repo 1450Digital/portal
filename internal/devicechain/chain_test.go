@@ -283,3 +283,34 @@ func TestJSONRoundTrip(t *testing.T) {
 		t.Fatalf("chain no longer verifies after JSON round trip: %v", err)
 	}
 }
+
+func TestActiveAt(t *testing.T) {
+	f := newFleet(t)                // 0 genesis(mac), 1 add vps1, 2 add vps2
+	f.revoke(t, f.mac, f.vps1.ID()) // 3 revoke vps1
+	s := f.state(t)
+
+	cases := []struct {
+		name string
+		id   string
+		seq  uint64
+		want bool
+	}{
+		{"mac at genesis", f.mac.ID(), 0, true},
+		{"vps1 before it was added", f.vps1.ID(), 0, false},
+		{"vps1 once added", f.vps1.ID(), 1, true},
+		{"vps1 just before revoke", f.vps1.ID(), 2, true},
+		{"vps1 at revoke", f.vps1.ID(), 3, false},
+		{"vps2 now", f.vps2.ID(), 3, true},
+		{"beyond the head", f.mac.ID(), 4, false},
+		{"unknown device", dev(t, "x").ID(), 3, false},
+	}
+	for _, c := range cases {
+		d, ok := s.ActiveAt(c.id, c.seq)
+		if ok != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, ok, c.want)
+		}
+		if ok && d.ID != c.id {
+			t.Errorf("%s: returned the wrong device", c.name)
+		}
+	}
+}

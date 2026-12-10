@@ -29,3 +29,11 @@ make cross      # static binaries for darwin/linux × arm64/amd64 → dist/
 npm install     # JS workspaces (ui, app)
 make app-dev    # desktop app with hot reload
 ```
+
+Run a local relay (stores only ciphertext; open registration, loopback only):
+
+```bash
+./bin/portal relay --dev
+```
+
+Self-host: set `PORTAL_RELAY_REGISTRATION_TOKEN`, run `portal relay --addr :8740`, and put it behind TLS. The wire format and relay API are specified in [docs/PROTOCOL.md](docs/PROTOCOL.md).
