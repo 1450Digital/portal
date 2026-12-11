@@ -7,13 +7,25 @@ Portal keeps env files, secrets and agent config in sync across every machine yo
 - Product and architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Design system (v2 "Vision"): [docs/DESIGN.md](docs/DESIGN.md)
 
-Status: **M0, foundation.** Nothing syncs yet.
+Status: **private alpha.** Syncing env files across machines (CLI, background daemon, macOS app), pairing, conflicts, revoking a lost machine, a recovery kit and signed updates all work. Brokered access for agents (MCP) is next.
+
+## Install
+
+**Mac:** download `Portal_*.dmg` from [Releases](https://github.com/mohamed-aalabou/portal/releases), drag Portal to Applications and open it. The app carries the `portal` CLI and links it at `~/.local/bin/portal`. It walks you through signing in, then starts Portal in the background.
+
+**Linux, servers, or the CLI alone:**
+
+```bash
+curl -fsSL https://github.com/mohamed-aalabou/portal/releases/latest/download/install.sh | sh
+```
+
+Alpha builds may not be signed by Apple yet. If macOS says it can't check Portal for malicious software, run `xattr -dr com.apple.quarantine /Applications/Portal.app` once (or System Settings → Privacy & Security → Open Anyway).
 
 ## Layout
 
 ```
 cmd/portal/     CLI + daemon + relay entrypoint (one Go binary)
-internal/       Go packages (cli, version; crypto, sync, … land per milestone)
+internal/       Go packages: crypto, engine, daemon, relay, cli, update, …
 ui/             @portal/ui: v2 design tokens + React components
 app/            Tauri v2 desktop app (tray + window)
 docs/           architecture and design
@@ -27,7 +39,7 @@ Requirements: Go 1.27+, Rust stable (via rustup), Node 24+.
 make            # lint + test + build → bin/portal
 make cross      # static binaries for darwin/linux × arm64/amd64 → dist/
 npm install     # JS workspaces (ui, app)
-make app-dev    # desktop app with hot reload
+make app-dev    # desktop app with hot reload (its build compiles the CLI it carries, so it needs Go too)
 ```
 
 ## Try it
@@ -90,7 +102,9 @@ portal update --auto off # the daemon (as a service) otherwise updates itself ev
 
 ## Desktop app
 
-The app is a window and a tray over the daemon: Fleet (projects × machines sync map), each project's files and key names (values masked), approving a `portal join`, resolving conflicts, and importing the env files already on your machine.
+The app is a window and a tray over the daemon: Fleet (projects × machines sync map), each project's files and key names (values masked), approving a `portal join`, removing a machine, resolving conflicts, and importing the env files already on your machine.
+
+The packaged app carries the `portal` CLI (`Portal.app/Contents/MacOS/portal`) and links it at `~/.local/bin/portal` unless a `portal` is already there. Signing in stays in the terminal, because it prints your recovery kit. Once this machine is on an account, the app offers **Start Portal**, which runs `portal daemon install` with its own CLI. That CLI updates with the app, not by itself. After an app update, the app restarts the daemon on the new binary.
 
 ```bash
 portal daemon install          # the app shows what the daemon sees
@@ -109,4 +123,4 @@ Self-host: set `PORTAL_RELAY_REGISTRATION_TOKEN`, run `portal relay --addr :8740
 
 ## Releasing
 
-Push a `v*` tag; [.github/workflows/release.yml](.github/workflows/release.yml) builds, signs, notarises and drafts the release. One-time setup is in [docs/RELEASING.md](docs/RELEASING.md).
+Push a `v*` tag; [.github/workflows/release.yml](.github/workflows/release.yml) builds, signs (once Apple credentials are set), notarises and drafts the release. One-time setup is in [docs/RELEASING.md](docs/RELEASING.md).

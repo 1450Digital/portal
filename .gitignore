@@ -12,6 +12,7 @@ ui/dist/
 # Tauri / Rust
 app/src-tauri/target/
 app/src-tauri/gen/schemas/
+app/src-tauri/binaries/
 
 # OS / editors
 .DS_Store

@@ -18,11 +18,22 @@ Caddy gets and renews the TLS certificate. Clients refuse plain `http://` to any
 
 ## Inviting alpha testers
 
-Each tester creates their own account, which needs the registration token. Send it to them privately, with:
+Each tester creates their own account, which needs the registration token. Send it to them privately, with the steps for their machine.
+
+**On a Mac:** download `Portal_*.dmg` from the [latest release](https://github.com/mohamed-aalabou/portal/releases/latest), drag Portal to Applications and open it. The app puts `portal` in `~/.local/bin` and shows the sign-in command. If macOS won't open an unsigned alpha build, run `xattr -dr com.apple.quarantine /Applications/Portal.app` once. Then, in a terminal:
+
+```bash
+PORTAL_REGISTRATION_TOKEN=<token> portal login --relay https://relay.example.com
+```
+
+and click **Start Portal** in the app.
+
+**On Linux or a server** (or a Mac without the app):
 
 ```bash
 curl -fsSL https://github.com/mohamed-aalabou/portal/releases/latest/download/install.sh | sh
 PORTAL_REGISTRATION_TOKEN=<token> portal login --relay https://relay.example.com
+portal daemon install
 ```
 
 `portal login` prints their recovery kit; ask them to keep it. Their other machines join with `portal join --relay https://relay.example.com` and need no token.

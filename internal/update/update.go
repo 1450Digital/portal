@@ -175,6 +175,18 @@ func Executable() (string, error) {
 	return filepath.EvalSymlinks(exe)
 }
 
+// InApp returns the app bundle exe came in (like /Applications/Portal.app),
+// or "" if it didn't. A portal inside the macOS app is part of the app's
+// signed bundle: replacing it would break the signature, so it updates
+// with the app instead of by itself.
+func InApp(exe string) string {
+	i := strings.Index(exe, ".app/Contents/MacOS/")
+	if i < 0 {
+		return ""
+	}
+	return exe[:i+len(".app")]
+}
+
 // Writable reports whether this process could replace exe.
 func Writable(exe string) bool {
 	f, err := os.CreateTemp(filepath.Dir(exe), ".portal-update-*")

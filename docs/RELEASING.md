@@ -3,9 +3,9 @@
 A release is a `v*` tag. [release.yml](../.github/workflows/release.yml) then:
 
 1. tests, and cross-builds `portal` for darwin/linux × arm64/amd64;
-2. signs the macOS binaries with the Developer ID certificate and notarises them;
+2. signs the macOS binaries with the Developer ID certificate and notarises them (if Apple credentials are set);
 3. writes `SHA256SUMS` and the signed manifest (`release.json` + `.sig`);
-4. builds the desktop app (universal macOS), signed, notarised, with updater artifacts and `latest.json`;
+4. builds the desktop app (universal macOS) with those same `portal` binaries inside it. It is signed and notarised if Apple credentials are set, and gets updater artifacts and `latest.json` if the updater key is set;
 5. uploads everything to a **draft** release.
 
 Check the draft, then publish it. Until it's published, nothing updates to it: `portal update`, the daemon and the app all read `releases/latest`.
@@ -16,7 +16,9 @@ git tag v0.7.0 && git push origin v0.7.0
 
 ## One-time setup
 
-Two signing keys and the Apple credentials. Make the keys on your own machine: the private halves should only ever exist in GitHub's secrets (and an offline backup).
+Only the CLI release key (1) is required. Without the updater key (2), app builds don't update themselves: testers download new versions by hand. Without Apple credentials (3), the app is only ad-hoc signed (see [Unsigned builds](#unsigned-builds)). The release job warns about each missing part and builds the rest.
+
+Make the keys on your own machine: the private halves should only ever exist in GitHub's secrets (and an offline backup).
 
 ### 1. The CLI release key
 
@@ -54,9 +56,19 @@ From an Apple Developer account (Team Agent or Admin):
 | `APPLE_PASSWORD` | an [app-specific password](https://account.apple.com) for that Apple ID |
 | `APPLE_TEAM_ID` | the 10-character team ID |
 
+### Unsigned builds
+
+Until Apple credentials are set, `Portal.app` is ad-hoc signed and not notarised. A copy downloaded in a browser is quarantined, so macOS refuses to open it the first time. Testers clear that once:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Portal.app
+```
+
+or open it, then go to System Settings → Privacy & Security → **Open Anyway**. `install.sh` downloads with curl, which doesn't quarantine, so the CLI is unaffected. App updates install without the prompt, because the updater's download isn't quarantined either.
+
 ## What users verify
 
 - **`portal update` and the daemon** fetch `release.json` and its signature, check it against the compiled-in key, refuse anything not newer than what's running, download their platform's binary, check its SHA-256 against the signed manifest, and swap it in atomically. A tampered binary, a forged or edited manifest, or a replayed old release is refused (`internal/update` tests).
 - **The daemon** only updates itself when it runs as a service (`portal daemon install`), is a release build, and can write its own binary. After installing, it exits and launchd/systemd start the new one. `portal update --auto off` turns it off.
-- **The app** uses Tauri's updater, which checks the bundle against the updater key; the tray offers "Update to vX…".
+- **The app** uses Tauri's updater, which checks the bundle against the updater key; the tray offers "Update to vX…". The `portal` inside the app is part of that bundle: it never replaces itself (`portal update` says so), and after an update the app restarts the daemon it started on the new binary.
 - **`install.sh`** checks `SHA256SUMS` from the same release. That catches broken downloads, not a compromised host: from then on, updates are signature-checked.

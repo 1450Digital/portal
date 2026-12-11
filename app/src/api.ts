@@ -212,6 +212,28 @@ export const api = {
   import: (files: { root: string; path: string }[]) => transport("POST", "/v1/import", { files }),
 };
 
+/** What the app knows about setting this machine up (the app only). */
+export interface Setup {
+  bundled: boolean; // the app carries the portal CLI
+  command: string; // how to type it in a terminal
+  logged_in: boolean;
+}
+
+const inApp = typeof window !== "undefined" && !!window.__TAURI_INTERNALS__;
+
+/** Null outside the app (vite dev in a browser). */
+export async function setup(): Promise<Setup | null> {
+  if (!inApp) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return (await invoke("setup")) as Setup | null;
+}
+
+/** Installs and starts the daemon service with the CLI inside the app. */
+export async function startDaemon(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("start_daemon");
+}
+
 export type Daemon =
   | { state: "loading" }
   | { state: "down" }

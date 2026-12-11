@@ -2,6 +2,7 @@
 //! the window is secondary and hides instead of quitting when closed. All
 //! state comes from the portal daemon's LocalAPI, over its unix socket.
 
+mod cli;
 mod daemon;
 mod updates;
 
@@ -37,6 +38,23 @@ async fn daemon(method: String, path: String, body: Option<String>) -> Result<Va
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
+}
+
+/// What the app knows about setting this machine up: whether it carries the
+/// CLI, how to type it, and whether the machine is on an account yet.
+#[tauri::command]
+async fn setup() -> Value {
+    tauri::async_runtime::spawn_blocking(cli::setup)
+        .await
+        .unwrap_or(Value::Null)
+}
+
+/// Starts the daemon as a login service, with the CLI inside the app.
+#[tauri::command]
+async fn start_daemon() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(cli::start_daemon)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn ago(rfc3339: &str) -> String {
@@ -343,7 +361,7 @@ fn watch_tray(app: AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![daemon])
+        .invoke_handler(tauri::generate_handler![daemon, setup, start_daemon])
         .setup(|app| {
             let menu = tray_menu(
                 app.handle(),
@@ -377,6 +395,11 @@ pub fn run() {
             }
             tray.build(app)?;
             updates::watch(app.handle())?;
+            std::thread::spawn(|| {
+                cli::link();
+                cli::restart_stale_daemon();
+                cli::setup(); // reads the terminal's PATH now, not on first use
+            });
             watch_tray(app.handle().clone());
             Ok(())
         })

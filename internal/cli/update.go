@@ -31,6 +31,12 @@ a service; turn that off with ` + "`portal update --auto off`" + `.`,
 			if auto != "" {
 				return setAutoUpdate(out, auto)
 			}
+			if exe, err := update.Executable(); err == nil {
+				if app := update.InApp(exe); app != "" {
+					fmt.Fprintf(out, "This portal came with the Portal app (%s), so it updates with the app: use Update in the app's menu.\n", app)
+					return nil
+				}
+			}
 			u := update.New()
 			m, err := u.Latest(cmd.Context())
 			if err != nil {
@@ -96,8 +102,9 @@ var AutoUpdateEvery = 6 * time.Hour
 
 // autoUpdate installs newer signed releases while the daemon runs as a
 // service, then calls restart: the service manager starts the new binary.
-// It never runs for dev builds, foreground daemons, or binaries this user
-// can't replace (a package manager's), and it is off with --auto off.
+// It never runs for dev builds, foreground daemons, binaries this user
+// can't replace (a package manager's) or that came with the app, and it is
+// off with --auto off.
 func autoUpdate(ctx context.Context, h *home.Home, log *slog.Logger, restart func()) {
 	if os.Getenv("PORTAL_SERVICE") != "1" {
 		return
@@ -106,7 +113,7 @@ func autoUpdate(ctx context.Context, h *home.Home, log *slog.Logger, restart fun
 		return
 	}
 	exe, err := update.Executable()
-	if err != nil || !update.Writable(exe) {
+	if err != nil || update.InApp(exe) != "" || !update.Writable(exe) {
 		return
 	}
 	u := update.New()

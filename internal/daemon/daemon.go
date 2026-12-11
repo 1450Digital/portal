@@ -24,6 +24,7 @@ import (
 	"github.com/mohamed-aalabou/portal/internal/engine"
 	"github.com/mohamed-aalabou/portal/internal/home"
 	"github.com/mohamed-aalabou/portal/internal/project"
+	"github.com/mohamed-aalabou/portal/internal/version"
 )
 
 // Intervals. Exported for tests.
@@ -68,6 +69,8 @@ type Daemon struct {
 // Status is the daemon's state, served on the LocalAPI.
 type Status struct {
 	PID       int        `json:"pid"`
+	Version   string     `json:"version"`
+	Exe       string     `json:"exe"` // the binary running, symlinks resolved
 	Started   time.Time  `json:"started"`
 	Machine   string     `json:"machine"`
 	Account   string     `json:"account"`
@@ -174,7 +177,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	d.e = e
 	d.mu.Lock()
-	d.status = Status{PID: os.Getpid(), Started: time.Now(), Machine: e.Device.Public().Name, Account: e.Config.AccountID, Relay: e.Config.Relay, Mode: e.Config.Mode}
+	exe, _ := os.Executable()
+	if r, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = r
+	}
+	d.status = Status{PID: os.Getpid(), Version: version.Version, Exe: exe, Started: time.Now(), Machine: e.Device.Public().Name, Account: e.Config.AccountID, Relay: e.Config.Relay, Mode: e.Config.Mode}
 	if d.status.Mode == "" {
 		d.status.Mode = engine.ModeFiles
 	}

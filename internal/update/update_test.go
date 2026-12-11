@@ -132,3 +132,16 @@ func TestKeySourceRoundTrips(t *testing.T) {
 		t.Fatalf("round trip: %v", err)
 	}
 }
+
+func TestInApp(t *testing.T) {
+	for exe, want := range map[string]string{
+		"/Applications/Portal.app/Contents/MacOS/portal":          "/Applications/Portal.app",
+		"/Users/me/Applications/Portal.app/Contents/MacOS/portal": "/Users/me/Applications/Portal.app",
+		"/Users/me/.local/bin/portal":                             "",
+		"/usr/local/bin/portal":                                   "",
+	} {
+		if got := InApp(exe); got != want {
+			t.Errorf("InApp(%q) = %q, want %q", exe, got, want)
+		}
+	}
+}

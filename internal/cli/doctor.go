@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -104,6 +105,13 @@ func (d *doctor) run(ctx context.Context) {
 
 func (d *doctor) install(ctx context.Context) {
 	c := check{name: "install", detail: fmt.Sprintf("portal %s, %s/%s", version.Version, runtime.GOOS, runtime.GOARCH)}
+	if exe, err := update.Executable(); err == nil {
+		if app := update.InApp(exe); app != "" {
+			c.detail += ", from " + filepath.Base(app) + " (updates with the app)"
+			d.add(c)
+			return
+		}
+	}
 	if _, err := update.ReleaseKey(); err != nil {
 		c.state, c.detail = checkWarn, c.detail+", a build with no release key: it can't update itself"
 		c.fix = "install a release: see the README"
