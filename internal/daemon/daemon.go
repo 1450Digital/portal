@@ -306,6 +306,11 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) Checkout {
 		st.Error = err.Error()
 		return st
 	}
+	defer func() {
+		if s.Vault.ProjectID != "" {
+			st.Project = s.Vault.ProjectID // renamed by a move, maybe on another machine
+		}
+	}()
 	if d.e.Config.InjectOnly() {
 		err = s.Refresh(ctx) // keep the offline cache warm
 	} else {

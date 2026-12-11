@@ -32,6 +32,7 @@ func NewRootCommand() *cobra.Command {
 		newJoinCommand(),
 		newApproveCommand(),
 		newInitCommand(),
+		newMoveCommand(),
 		newAddCommand(),
 		newStatusCommand(),
 		newPullCommand(),

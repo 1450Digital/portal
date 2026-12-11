@@ -30,6 +30,9 @@ func openSession(ctx context.Context, name string) (*engine.Session, error) {
 		return nil, err
 	}
 	s, err := e.OpenProject(ctx, p)
+	if err == nil && s.Remote != "" {
+		fmt.Fprintf(os.Stderr, "portal: this repo's git remote is now %s, but it's on Portal as %s. If the repo moved, run `portal move` to follow it.\n", s.Remote, s.Project.ID)
+	}
 	if err == nil && e.Offline != nil {
 		fmt.Fprintf(os.Stderr, "portal: offline (%v); using this machine's verified cached copy\n", e.Offline)
 	}
@@ -64,6 +67,7 @@ func rootRelative(root string, args []string) ([]string, error) {
 
 func newInitCommand() *cobra.Command {
 	var name string
+	var separate bool
 	cmd := &cobra.Command{
 		Use:   "init [files...]",
 		Short: "Put this project's env files on Portal",
@@ -83,7 +87,11 @@ already on Portal from another machine, init pulls its files instead.`,
 			if err != nil {
 				return err
 			}
-			s, created, err := e.InitProject(ctx, p)
+			initProject := e.InitProject
+			if separate {
+				initProject = e.InitSeparate
+			}
+			s, created, err := initProject(ctx, p)
 			if err != nil {
 				return err
 			}
@@ -121,6 +129,53 @@ already on Portal from another machine, init pulls its files instead.`,
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
+	cmd.Flags().BoolVar(&separate, "separate", false, "this checkout was synced as another project: make its new remote a project of its own instead of moving that one")
+	return cmd
+}
+
+func newMoveCommand() *cobra.Command {
+	var name string
+	cmd := &cobra.Command{
+		Use:   "move",
+		Short: "Follow a repo that moved to a new git remote",
+		Long: `Rename this checkout's project on Portal after its repo moved (transferred
+to another owner, renamed, or a new host). The project is named after the
+checkout's current git remote, or --name.
+
+Every machine follows on its next sync. The old name is kept as an alias,
+so clones that still use the old remote keep working.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, out := cmd.Context(), cmd.OutOrStdout()
+			e, err := loadEngine(ctx)
+			if err != nil {
+				return err
+			}
+			p, err := project.Detect(".", name)
+			if err != nil {
+				return err
+			}
+			s, err := e.OpenProject(ctx, p)
+			if err != nil {
+				return err
+			}
+			if s.Remote == "" {
+				if s.Project.ID == p.ID {
+					fmt.Fprintf(out, "%s is already on Portal as %s: nothing to move.\n", s.Project.Name(), p.ID)
+				} else {
+					fmt.Fprintf(out, "%s is a former name of %s, which this checkout already uses: nothing to move.\n", p.ID, s.Project.ID)
+				}
+				return nil
+			}
+			from := s.Project.ID
+			if err := e.MoveProject(ctx, s, p.ID); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "Moved %s → %s.\nYour other machines follow on their next sync; clones that still use the old remote keep working.\n", from, p.ID)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&name, "name", "", "the project's new name, if the repo has no git remote")
 	return cmd
 }
 

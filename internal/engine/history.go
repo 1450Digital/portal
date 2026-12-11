@@ -165,11 +165,8 @@ func (e *Engine) ReadableVaults(ctx context.Context) ([]*Vault, error) {
 		if err != nil {
 			return out, err
 		}
-		if v.ProjectID != "" && e.Config.Vaults[id] != v.ProjectID {
-			e.Config.Vaults[id] = v.ProjectID
-			if err := e.Home.SaveConfig(e.Config); err != nil {
-				return out, err
-			}
+		if err := e.remember(v); err != nil {
+			return out, err
 		}
 		out = append(out, v)
 	}

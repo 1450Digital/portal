@@ -27,7 +27,21 @@ type Session struct {
 	e       *Engine
 	Project *project.Project
 	Vault   *Vault
-	co      *home.Checkout
+	// Remote, if set, is the project the checkout's git remote now names:
+	// the repo moved and `portal move` hasn't followed it yet. The session
+	// keeps using the project this checkout was synced with.
+	Remote string
+	co     *home.Checkout
+}
+
+// MovedError: init in a checkout synced as one project whose remote now
+// names another that isn't on Portal.
+type MovedError struct{ From, To string }
+
+func (m *MovedError) Error() string {
+	return fmt.Sprintf("this checkout is on Portal as %s, and its git remote is now %s. "+
+		"If the repo moved, run `portal move` to rename the project for all your machines; "+
+		"to put %s on Portal as a separate project, run `portal init --separate`", m.From, m.To, m.To)
 }
 
 // OpenCheckout reopens a checkout this machine has synced before, from its
@@ -48,7 +62,8 @@ func (e *Engine) KnowsProject(projectID string) bool {
 			return true
 		}
 	}
-	return false
+	_, ok := e.Config.Aliases[projectID]
+	return ok
 }
 
 // OpenProject binds a checkout to its existing vault.
@@ -57,18 +72,68 @@ func (e *Engine) OpenProject(ctx context.Context, p *project.Project) (*Session,
 	if err != nil {
 		return nil, err
 	}
-	if v == nil {
-		return nil, ErrNotInitialized
+	if v != nil {
+		if v.ProjectID != "" && v.ProjectID != p.ID {
+			// Found by a former name: the repo moved, this clone's remote didn't.
+			p = &project.Project{ID: v.ProjectID, Root: p.Root}
+		}
+		return e.session(p, v)
 	}
-	return e.session(p, v)
+	s, err := e.movedCheckout(ctx, p)
+	if s == nil && err == nil {
+		err = ErrNotInitialized
+	}
+	return s, err
+}
+
+// movedCheckout reopens a checkout synced before as another project, when
+// its remote now names one that isn't on Portal: the repo moved. Nil if not.
+func (e *Engine) movedCheckout(ctx context.Context, p *project.Project) (*Session, error) {
+	co, err := e.Home.LoadCheckout(p.Root)
+	if err != nil || co == nil || co.ProjectID == p.ID {
+		return nil, err
+	}
+	v, err := e.OpenVault(ctx, co.VaultID)
+	if errors.Is(err, ErrNoAccess) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	id := v.ProjectID
+	if id == "" {
+		id = co.ProjectID
+	}
+	s, err := e.session(&project.Project{ID: id, Root: p.Root}, v)
+	if s != nil {
+		s.Remote = p.ID
+	}
+	return s, err
 }
 
 // InitProject finds or creates the project's vault. created reports whether
 // this call made it.
 func (e *Engine) InitProject(ctx context.Context, p *project.Project) (s *Session, created bool, err error) {
+	return e.initProject(ctx, p, false)
+}
+
+// InitSeparate is InitProject for a checkout whose repo moved, when the new
+// remote is meant as a project of its own rather than a rename.
+func (e *Engine) InitSeparate(ctx context.Context, p *project.Project) (s *Session, created bool, err error) {
+	return e.initProject(ctx, p, true)
+}
+
+func (e *Engine) initProject(ctx context.Context, p *project.Project, separate bool) (s *Session, created bool, err error) {
 	v, err := e.FindVault(ctx, p.ID)
 	if err != nil {
 		return nil, false, err
+	}
+	if v == nil && !separate {
+		if m, err := e.movedCheckout(ctx, p); err != nil {
+			return nil, false, err
+		} else if m != nil {
+			return nil, false, &MovedError{From: m.Project.ID, To: p.ID}
+		}
 	}
 	if v == nil {
 		if v, err = e.CreateVault(ctx, p.ID); err != nil {
@@ -91,7 +156,12 @@ func (e *Engine) session(p *project.Project, v *Vault) (*Session, error) {
 	return &Session{e: e, Project: p, Vault: v, co: co}, nil
 }
 
-func (s *Session) save() error { return s.e.Home.SaveCheckout(s.co) }
+func (s *Session) save() error {
+	if s.Vault.ProjectID != "" {
+		s.co.ProjectID = s.Vault.ProjectID // follows a move made elsewhere
+	}
+	return s.e.Home.SaveCheckout(s.co)
+}
 
 // State of a file in a checkout.
 type State string
@@ -601,7 +671,12 @@ func (s *Session) Env(files []string) (map[string]string, []string, error) {
 		used = append(used, f)
 	}
 	if len(used) == 0 {
-		return nil, nil, fmt.Errorf("no %s in this project's vault; name files with --file", strings.Join(files, " or "))
+		have := s.Vault.Paths()
+		if len(have) == 0 {
+			return nil, nil, fmt.Errorf("%s has no files on Portal yet: add some with `portal add <file>` on a machine that has them", s.Project.Name())
+		}
+		return nil, nil, fmt.Errorf("no %s in this project's vault. It has %s: pick with --file (paths from the repo root), e.g. `portal run --file %s -- <command>`",
+			strings.Join(files, " or "), strings.Join(have, ", "), have[0])
 	}
 	return env, used, nil
 }

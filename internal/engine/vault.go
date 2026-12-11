@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/project"
 	"github.com/1450digital/portal/internal/relayclient"
 	"github.com/1450digital/portal/internal/relayproto"
 	"github.com/1450digital/portal/internal/vault"
@@ -31,6 +33,9 @@ const projectMetaPath = ".portal/project.json"
 
 type projectMeta struct {
 	ProjectID string `json:"project_id"`
+	// Formerly lists the project's earlier IDs, newest last: its repo moved
+	// to a new remote (`portal move`). Clones with an old remote still match.
+	Formerly []string `json:"formerly,omitempty"`
 }
 
 // Version is one decrypted log entry. Content lives in memory only.
@@ -48,6 +53,7 @@ type Version struct {
 type Vault struct {
 	ID        string
 	ProjectID string
+	Formerly  []string // the project's earlier IDs (see projectMeta)
 	// Withheld lists machines that have seen more of this vault than the
 	// relay gave us. Empty when offline (nothing to compare against).
 	Withheld []Lag
@@ -213,12 +219,6 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 	if err := v.saveCache(); err != nil {
 		return nil, err
 	}
-	if meta := v.Latest(projectMetaPath); meta != nil {
-		var m projectMeta
-		if json.Unmarshal(meta.Content, &m) == nil {
-			v.ProjectID = m.ProjectID
-		}
-	}
 	return v, nil
 }
 
@@ -261,6 +261,14 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 			return fmt.Errorf("%w: entry %d does not decrypt: %v", ErrLogInvalid, en.Seq, err)
 		}
 		v.latest[ver.Path] = ver
+		if ver.Path == projectMetaPath && ver.Op == vaultlog.OpPut {
+			// The project's name, here rather than after opening so a
+			// refresh picks up a move made on another machine.
+			var m projectMeta
+			if json.Unmarshal(ver.Content, &m) == nil && m.ProjectID != "" {
+				v.ProjectID, v.Formerly = m.ProjectID, m.Formerly
+			}
+		}
 	}
 	v.entries = append(v.entries, *en)
 	v.versions = append(v.versions, ver)
@@ -357,7 +365,7 @@ func (e *Engine) FindVault(ctx context.Context, projectID string) (*Vault, error
 		e.Offline = cmpOr(e.Offline, err)
 		vs = nil
 		for id, pid := range e.Config.Vaults {
-			if pid == projectID {
+			if pid == projectID || e.Config.Aliases[projectID] == id {
 				vs = append(vs, relayproto.VaultInfo{VaultID: id})
 			}
 		}
@@ -367,7 +375,7 @@ func (e *Engine) FindVault(ctx context.Context, projectID string) (*Vault, error
 		return nil, err
 	}
 	for _, info := range vs {
-		if known, ok := e.Config.Vaults[info.VaultID]; ok && known != projectID {
+		if known, ok := e.Config.Vaults[info.VaultID]; ok && known != projectID && e.Config.Aliases[projectID] != info.VaultID {
 			continue
 		}
 		v, err := e.OpenVault(ctx, info.VaultID)
@@ -377,15 +385,90 @@ func (e *Engine) FindVault(ctx context.Context, projectID string) (*Vault, error
 		if err != nil {
 			return nil, err
 		}
-		if e.Config.Vaults[info.VaultID] != v.ProjectID {
-			e.Config.Vaults[info.VaultID] = v.ProjectID
-			if err := e.Home.SaveConfig(e.Config); err != nil {
-				return nil, err
-			}
+		if err := e.remember(v); err != nil {
+			return nil, err
 		}
-		if v.ProjectID == projectID {
+		if v.Answers(projectID) {
 			return v, nil
 		}
 	}
 	return nil, nil
+}
+
+// Answers reports whether projectID names this vault's project, now or
+// before its repo moved.
+func (v *Vault) Answers(projectID string) bool {
+	return projectID != "" && (v.ProjectID == projectID || slices.Contains(v.Formerly, projectID))
+}
+
+// remember notes a vault's project and former names in the config, so later
+// lookups (and offline ones) go straight to it.
+func (e *Engine) remember(v *Vault) error {
+	changed := false
+	if v.ProjectID != "" && e.Config.Vaults[v.ID] != v.ProjectID {
+		e.Config.Vaults[v.ID] = v.ProjectID
+		changed = true
+	}
+	for _, old := range v.Formerly {
+		if e.Config.Aliases[old] != v.ID {
+			if e.Config.Aliases == nil {
+				e.Config.Aliases = map[string]string{}
+			}
+			e.Config.Aliases[old] = v.ID
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return e.Home.SaveConfig(e.Config)
+}
+
+// ErrProjectExists: a move's new name already belongs to another project.
+var ErrProjectExists = errors.New("already a separate project on Portal")
+
+// MoveProject renames s's project to to (its repo's new remote) for every
+// machine. The old name is kept as an alias, so clones that still use the
+// old remote keep working.
+func (e *Engine) MoveProject(ctx context.Context, s *Session, to string) error {
+	if other, err := e.FindVault(ctx, to); err != nil {
+		return err
+	} else if other != nil && other.ID != s.Vault.ID {
+		return fmt.Errorf("%s is %w; its files and this checkout's stay apart", to, ErrProjectExists)
+	}
+	v := s.Vault
+	for try := 0; ; try++ {
+		from := v.ProjectID
+		if from == "" {
+			from = s.co.ProjectID
+		}
+		m := projectMeta{ProjectID: to}
+		for _, old := range append(slices.Clone(v.Formerly), from) {
+			if old != to && old != "" && !slices.Contains(m.Formerly, old) {
+				m.Formerly = append(m.Formerly, old)
+			}
+		}
+		b, _ := json.Marshal(m)
+		var base uint64
+		if l := v.Latest(projectMetaPath); l != nil {
+			base = l.Seq
+		}
+		_, err := v.write(ctx, vaultlog.OpPut, projectMetaPath, b, base)
+		if errors.Is(err, ErrMoved) && try < 3 {
+			if err := v.refresh(ctx); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		break
+	}
+	if err := e.remember(v); err != nil {
+		return err
+	}
+	s.Project = &project.Project{ID: to, Root: s.Project.Root}
+	s.Remote = ""
+	return s.save()
 }

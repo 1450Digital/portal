@@ -82,6 +82,9 @@ type Config struct {
 	Roots []string `json:"roots,omitempty"`
 	// Vaults maps vault IDs to the project each belongs to.
 	Vaults map[string]string `json:"vaults,omitempty"`
+	// Aliases maps a project's former IDs (its repo moved: `portal move`)
+	// to its vault, so clones with the old remote still find it.
+	Aliases map[string]string `json:"aliases,omitempty"`
 	// NoAutoUpdate stops the daemon installing signed releases by itself.
 	NoAutoUpdate bool `json:"no_auto_update,omitempty"`
 }

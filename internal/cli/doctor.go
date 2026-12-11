@@ -18,6 +18,7 @@ import (
 	"github.com/1450digital/portal/internal/daemon"
 	"github.com/1450digital/portal/internal/engine"
 	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/project"
 	"github.com/1450digital/portal/internal/relayproto"
 	"github.com/1450digital/portal/internal/update"
 	"github.com/1450digital/portal/internal/version"
@@ -291,6 +292,16 @@ func (d *doctor) projects(ctx context.Context, e *engine.Engine) {
 	for _, co := range cos {
 		if _, err := os.Stat(co.Root); err != nil {
 			missing++
+			continue
+		}
+		// A repo whose remote changed since it was synced (moved on GitHub).
+		if p, err := project.Detect(co.Root, ""); err == nil && p.ID != e.Config.Vaults[co.VaultID] &&
+			p.ID != co.ProjectID && e.Config.Aliases[p.ID] != co.VaultID {
+			if cur := e.Config.Vaults[co.VaultID]; cur != "" {
+				d.add(check{name: "moved", state: checkWarn,
+					detail: fmt.Sprintf("%s: git remote is now %s, but it's on Portal as %s", tildify(co.Root), p.ID, cur),
+					fix:    fmt.Sprintf("if the repo moved: cd %s && portal move", tildify(co.Root))})
+			}
 		}
 	}
 	c.detail = fmt.Sprintf("%s readable, %s on this machine", plural(len(vs), "1 project", fmt.Sprintf("%d projects", len(vs))),
