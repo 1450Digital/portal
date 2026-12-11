@@ -13,10 +13,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mohamed-aalabou/portal/internal/engine"
-	"github.com/mohamed-aalabou/portal/internal/envfile"
-	"github.com/mohamed-aalabou/portal/internal/inject"
-	"github.com/mohamed-aalabou/portal/internal/project"
+	"github.com/1450digital/portal/internal/engine"
+	"github.com/1450digital/portal/internal/envfile"
+	"github.com/1450digital/portal/internal/inject"
+	"github.com/1450digital/portal/internal/project"
 )
 
 // openSession binds the current directory's project to its vault.

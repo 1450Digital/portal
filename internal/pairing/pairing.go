@@ -21,7 +21,7 @@ import (
 
 	"filippo.io/cpace"
 
-	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
+	pcrypto "github.com/1450digital/portal/internal/crypto"
 )
 
 // Errors.

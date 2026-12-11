@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/relayclient"
-	"github.com/mohamed-aalabou/portal/internal/vaultlog"
+	"github.com/1450digital/portal/internal/relayclient"
+	"github.com/1450digital/portal/internal/vaultlog"
 )
 
 // ErrForked means another machine has verified a different history for a

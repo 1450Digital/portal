@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/home"
-	"github.com/mohamed-aalabou/portal/internal/pairing"
+	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/pairing"
 )
 
 type joinResult struct {

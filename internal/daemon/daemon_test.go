@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/engine"
-	"github.com/mohamed-aalabou/portal/internal/home"
-	"github.com/mohamed-aalabou/portal/internal/keystore"
-	"github.com/mohamed-aalabou/portal/internal/project"
-	"github.com/mohamed-aalabou/portal/internal/relay"
+	"github.com/1450digital/portal/internal/engine"
+	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/keystore"
+	"github.com/1450digital/portal/internal/project"
+	"github.com/1450digital/portal/internal/relay"
 )
 
 var fast = Intervals{Files: 50 * time.Millisecond, Worktrees: 100 * time.Millisecond, Roots: 200 * time.Millisecond, Sync: time.Second}

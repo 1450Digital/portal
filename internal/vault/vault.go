@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"strings"
 
-	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
-	"github.com/mohamed-aalabou/portal/internal/devicechain"
+	pcrypto "github.com/1450digital/portal/internal/crypto"
+	"github.com/1450digital/portal/internal/devicechain"
 )
 
 const (

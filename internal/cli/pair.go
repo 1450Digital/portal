@@ -12,8 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mohamed-aalabou/portal/internal/engine"
-	"github.com/mohamed-aalabou/portal/internal/home"
+	"github.com/1450digital/portal/internal/engine"
+	"github.com/1450digital/portal/internal/home"
 )
 
 func newJoinCommand() *cobra.Command {

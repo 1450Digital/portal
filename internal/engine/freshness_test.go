@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/relayproto"
-	"github.com/mohamed-aalabou/portal/internal/vaultlog"
+	"github.com/1450digital/portal/internal/relayproto"
+	"github.com/1450digital/portal/internal/vaultlog"
 )
 
 // evil is a relay that rewrites the JSON it serves to one device.

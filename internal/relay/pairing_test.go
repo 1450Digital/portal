@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/pairing"
-	"github.com/mohamed-aalabou/portal/internal/relay"
-	"github.com/mohamed-aalabou/portal/internal/relayclient"
+	"github.com/1450digital/portal/internal/pairing"
+	"github.com/1450digital/portal/internal/relay"
+	"github.com/1450digital/portal/internal/relayclient"
 )
 
 func anon(t *testing.T, url string) *relayclient.Client {

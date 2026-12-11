@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/vaultlog"
+	"github.com/1450digital/portal/internal/vaultlog"
 )
 
 func TestReceiptRules(t *testing.T) {

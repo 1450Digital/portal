@@ -15,7 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mohamed-aalabou/portal/internal/relay"
+	"github.com/1450digital/portal/internal/relay"
 )
 
 // EnvRegistrationToken carries the relay's registration token. It is read

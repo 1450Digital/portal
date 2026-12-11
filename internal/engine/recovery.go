@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
-	"github.com/mohamed-aalabou/portal/internal/home"
-	"github.com/mohamed-aalabou/portal/internal/relayclient"
+	pcrypto "github.com/1450digital/portal/internal/crypto"
+	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/relayclient"
 )
 
 // RecoveryKitName is the device name a recovery kit has on the chain. Names

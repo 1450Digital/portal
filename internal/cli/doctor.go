@@ -15,12 +15,12 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mohamed-aalabou/portal/internal/daemon"
-	"github.com/mohamed-aalabou/portal/internal/engine"
-	"github.com/mohamed-aalabou/portal/internal/home"
-	"github.com/mohamed-aalabou/portal/internal/relayproto"
-	"github.com/mohamed-aalabou/portal/internal/update"
-	"github.com/mohamed-aalabou/portal/internal/version"
+	"github.com/1450digital/portal/internal/daemon"
+	"github.com/1450digital/portal/internal/engine"
+	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/relayproto"
+	"github.com/1450digital/portal/internal/update"
+	"github.com/1450digital/portal/internal/version"
 )
 
 type checkState int

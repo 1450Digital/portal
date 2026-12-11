@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/home"
-	"github.com/mohamed-aalabou/portal/internal/relayclient"
-	"github.com/mohamed-aalabou/portal/internal/relayproto"
-	"github.com/mohamed-aalabou/portal/internal/vault"
-	"github.com/mohamed-aalabou/portal/internal/vaultlog"
+	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/relayclient"
+	"github.com/1450digital/portal/internal/relayproto"
+	"github.com/1450digital/portal/internal/vault"
+	"github.com/1450digital/portal/internal/vaultlog"
 )
 
 // Vault errors.

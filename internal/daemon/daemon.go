@@ -21,10 +21,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/engine"
-	"github.com/mohamed-aalabou/portal/internal/home"
-	"github.com/mohamed-aalabou/portal/internal/project"
-	"github.com/mohamed-aalabou/portal/internal/version"
+	"github.com/1450digital/portal/internal/engine"
+	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/project"
+	"github.com/1450digital/portal/internal/version"
 )
 
 // Intervals. Exported for tests.

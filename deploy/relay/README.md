@@ -7,7 +7,7 @@ The relay stores ciphertext, public keys and signed logs. It can't read a secret
 On a small VPS (1 vCPU and 1 GB is plenty for an alpha), with Docker installed, ports 80 and 443 open, and a DNS name pointing at it:
 
 ```bash
-git clone https://github.com/mohamed-aalabou/portal && cd portal/deploy/relay
+git clone https://github.com/1450Digital/portal && cd portal/deploy/relay
 cp .env.example .env
 # edit .env: RELAY_DOMAIN, and a token from `openssl rand -base64 32`
 docker compose up -d
@@ -20,7 +20,7 @@ Caddy gets and renews the TLS certificate. Clients refuse plain `http://` to any
 
 Each tester creates their own account, which needs the registration token. Send it to them privately, with the steps for their machine.
 
-**On a Mac:** download `Portal_*.dmg` from the [latest release](https://github.com/mohamed-aalabou/portal/releases/latest), drag Portal to Applications and open it. The app puts `portal` in `~/.local/bin` and shows the sign-in command. If macOS won't open an unsigned alpha build, run `xattr -dr com.apple.quarantine /Applications/Portal.app` once. Then, in a terminal:
+**On a Mac:** download `Portal_*.dmg` from the [latest release](https://github.com/1450Digital/portal/releases/latest), drag Portal to Applications and open it. The app puts `portal` in `~/.local/bin` and shows the sign-in command. If macOS won't open an unsigned alpha build, run `xattr -dr com.apple.quarantine /Applications/Portal.app` once. Then, in a terminal:
 
 ```bash
 PORTAL_REGISTRATION_TOKEN=<token> portal login --relay https://relay.example.com
@@ -31,7 +31,7 @@ and click **Start Portal** in the app.
 **On Linux or a server** (or a Mac without the app):
 
 ```bash
-curl -fsSL https://github.com/mohamed-aalabou/portal/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/1450Digital/portal/releases/latest/download/install.sh | sh
 PORTAL_REGISTRATION_TOKEN=<token> portal login --relay https://relay.example.com
 portal daemon install
 ```

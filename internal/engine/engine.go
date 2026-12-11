@@ -15,12 +15,12 @@ import (
 	"strings"
 	"time"
 
-	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
-	"github.com/mohamed-aalabou/portal/internal/devicechain"
-	"github.com/mohamed-aalabou/portal/internal/home"
-	"github.com/mohamed-aalabou/portal/internal/keystore"
-	"github.com/mohamed-aalabou/portal/internal/relayclient"
-	"github.com/mohamed-aalabou/portal/internal/vault"
+	pcrypto "github.com/1450digital/portal/internal/crypto"
+	"github.com/1450digital/portal/internal/devicechain"
+	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/keystore"
+	"github.com/1450digital/portal/internal/relayclient"
+	"github.com/1450digital/portal/internal/vault"
 )
 
 // Errors the CLI turns into guidance.

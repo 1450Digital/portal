@@ -1,4 +1,4 @@
-module github.com/mohamed-aalabou/portal
+module github.com/1450digital/portal
 
 go 1.27.5
 

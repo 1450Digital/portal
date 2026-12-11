@@ -11,12 +11,12 @@ Status: **private alpha.** Syncing env files across machines (CLI, background da
 
 ## Install
 
-**Mac:** download `Portal_*.dmg` from [Releases](https://github.com/mohamed-aalabou/portal/releases), drag Portal to Applications and open it. The app carries the `portal` CLI and links it at `~/.local/bin/portal`. It walks you through signing in, then starts Portal in the background.
+**Mac:** download `Portal_*.dmg` from [Releases](https://github.com/1450Digital/portal/releases), drag Portal to Applications and open it. The app carries the `portal` CLI and links it at `~/.local/bin/portal`. It walks you through signing in, then starts Portal in the background.
 
 **Linux, servers, or the CLI alone:**
 
 ```bash
-curl -fsSL https://github.com/mohamed-aalabou/portal/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/1450Digital/portal/releases/latest/download/install.sh | sh
 ```
 
 Alpha builds may not be signed by Apple yet. If macOS says it can't check Portal for malicious software, run `xattr -dr com.apple.quarantine /Applications/Portal.app` once (or System Settings → Privacy & Security → Open Anyway).

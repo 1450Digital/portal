@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
-	"github.com/mohamed-aalabou/portal/internal/relayproto"
+	pcrypto "github.com/1450digital/portal/internal/crypto"
+	"github.com/1450digital/portal/internal/relayproto"
 )
 
 // Pairing mailbox (PROTOCOL.md §8.2). Sessions live in memory: they are

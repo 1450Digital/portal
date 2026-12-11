@@ -25,13 +25,13 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/mohamed-aalabou/portal/internal/update"
+	"github.com/1450digital/portal/internal/update"
 )
 
 const envKey = "PORTAL_RELEASE_KEY"
 
 // defaultRepo is where releases are published (see update.DefaultBaseURL).
-const defaultRepo = "mohamed-aalabou/portal"
+const defaultRepo = "1450Digital/portal"
 
 func main() {
 	if len(os.Args) < 2 {

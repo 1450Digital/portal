@@ -6,7 +6,7 @@ package cli
 import (
 	"fmt"
 
-	"github.com/mohamed-aalabou/portal/internal/version"
+	"github.com/1450digital/portal/internal/version"
 	"github.com/spf13/cobra"
 )
 

@@ -33,7 +33,7 @@ import (
 
 // DefaultBaseURL is where releases are fetched from unless
 // $PORTAL_DOWNLOAD_URL says otherwise (it is also the installer's default).
-const DefaultBaseURL = "https://github.com/mohamed-aalabou/portal/releases/latest/download"
+const DefaultBaseURL = "https://github.com/1450Digital/portal/releases/latest/download"
 
 // EnvBaseURL overrides DefaultBaseURL.
 const EnvBaseURL = "PORTAL_DOWNLOAD_URL"

@@ -1,4 +1,4 @@
-MODULE  := github.com/mohamed-aalabou/portal
+MODULE  := github.com/1450digital/portal
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)

@@ -12,7 +12,7 @@ import (
 	"sort"
 	"time"
 
-	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
+	pcrypto "github.com/1450digital/portal/internal/crypto"
 )
 
 // Op is the kind of change a link makes.

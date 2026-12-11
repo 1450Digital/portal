@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/mohamed-aalabou/portal/internal/engine"
+	"github.com/1450digital/portal/internal/engine"
 )
 
 // HookScript is what `portal hook <shell>` prints for the shell's rc file.

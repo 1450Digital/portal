@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mohamed-aalabou/portal/internal/update"
+	"github.com/1450digital/portal/internal/update"
 )
 
 // The release pipeline signs, and a release build updates itself to it.
@@ -31,7 +31,7 @@ func TestCLIUpdate(t *testing.T) {
 	build := func(ver, out string) {
 		t.Helper()
 		cmd := exec.Command("go", "build", "-overlay", overlay(t, tmp, keyFile),
-			"-ldflags", "-X github.com/mohamed-aalabou/portal/internal/version.Version="+ver, "-o", out, ".")
+			"-ldflags", "-X github.com/1450digital/portal/internal/version.Version="+ver, "-o", out, ".")
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v\n%s", ver, err, b)
 		}

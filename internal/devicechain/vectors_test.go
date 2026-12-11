@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
+	pcrypto "github.com/1450digital/portal/internal/crypto"
 )
 
 // The genesis link for the device in internal/crypto/testdata/vectors.json

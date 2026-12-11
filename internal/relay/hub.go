@@ -3,7 +3,7 @@ package relay
 import (
 	"sync"
 
-	"github.com/mohamed-aalabou/portal/internal/relayproto"
+	"github.com/1450digital/portal/internal/relayproto"
 )
 
 const subscriberBuffer = 64

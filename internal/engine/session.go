@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/envfile"
-	"github.com/mohamed-aalabou/portal/internal/home"
-	"github.com/mohamed-aalabou/portal/internal/project"
-	"github.com/mohamed-aalabou/portal/internal/vault"
-	"github.com/mohamed-aalabou/portal/internal/vaultlog"
+	"github.com/1450digital/portal/internal/envfile"
+	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/project"
+	"github.com/1450digital/portal/internal/vault"
+	"github.com/1450digital/portal/internal/vaultlog"
 )
 
 // ErrNotInitialized means no vault exists for the project yet.

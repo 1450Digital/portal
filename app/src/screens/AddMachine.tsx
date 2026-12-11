@@ -4,7 +4,7 @@ import { Button, Chip, Mosaic, StatusSquare } from "@portal/ui";
 import { type Model, type PairingRequest, type PairingResult, api, plural } from "../api";
 import { Checkbox, CommandBox, ErrorLine, Esc, Modal, Segmented } from "./common";
 
-export const INSTALL_URL = "https://github.com/mohamed-aalabou/portal/releases/latest/download/install.sh";
+export const INSTALL_URL = "https://github.com/1450Digital/portal/releases/latest/download/install.sh";
 
 const CODE = /^\d{1,3}-[a-z]+-[a-z]+$/;
 

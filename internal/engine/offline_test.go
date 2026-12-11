@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/relayclient"
+	"github.com/1450digital/portal/internal/relayclient"
 )
 
 // cutOff points a machine at a relay address nothing listens on.

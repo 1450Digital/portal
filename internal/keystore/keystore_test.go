@@ -9,7 +9,7 @@ import (
 
 	"github.com/zalando/go-keyring"
 
-	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
+	pcrypto "github.com/1450digital/portal/internal/crypto"
 )
 
 func secret(t *testing.T) []byte {

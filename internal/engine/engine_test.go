@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/envfile"
-	"github.com/mohamed-aalabou/portal/internal/home"
-	"github.com/mohamed-aalabou/portal/internal/keystore"
-	"github.com/mohamed-aalabou/portal/internal/project"
-	"github.com/mohamed-aalabou/portal/internal/relay"
+	"github.com/1450digital/portal/internal/envfile"
+	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/keystore"
+	"github.com/1450digital/portal/internal/project"
+	"github.com/1450digital/portal/internal/relay"
 )
 
 func startRelay(t *testing.T) string { return startRelayWith(t, nil) }

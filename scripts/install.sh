@@ -18,7 +18,7 @@
 # install releases signed with Portal's release key.
 set -eu
 
-BASE="${PORTAL_DOWNLOAD_URL:-https://github.com/mohamed-aalabou/portal/releases/latest/download}"
+BASE="${PORTAL_DOWNLOAD_URL:-https://github.com/1450Digital/portal/releases/latest/download}"
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "portal install: $*"; exit 1; }

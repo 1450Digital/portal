@@ -11,9 +11,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mohamed-aalabou/portal/internal/home"
-	"github.com/mohamed-aalabou/portal/internal/update"
-	"github.com/mohamed-aalabou/portal/internal/version"
+	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/update"
+	"github.com/1450digital/portal/internal/version"
 )
 
 func newUpdateCommand() *cobra.Command {

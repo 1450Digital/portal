@@ -9,7 +9,7 @@ COPY cmd ./cmd
 COPY internal ./internal
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath \
-      -ldflags "-s -w -X github.com/mohamed-aalabou/portal/internal/version.Version=${VERSION}" \
+      -ldflags "-s -w -X github.com/1450digital/portal/internal/version.Version=${VERSION}" \
       -o /portal ./cmd/portal
 # A new volume takes its owner from the image's directory: make it nonroot's.
 RUN mkdir /data && chown 65532:65532 /data

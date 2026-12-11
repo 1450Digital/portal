@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
-	"github.com/mohamed-aalabou/portal/internal/devicechain"
-	"github.com/mohamed-aalabou/portal/internal/vault"
+	pcrypto "github.com/1450digital/portal/internal/crypto"
+	"github.com/1450digital/portal/internal/devicechain"
+	"github.com/1450digital/portal/internal/vault"
 )
 
 var now = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)

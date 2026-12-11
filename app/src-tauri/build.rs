@@ -50,7 +50,7 @@ fn sidecar() {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| "0.0.0-dev".into());
     let ldflags =
-        format!("-s -w -X github.com/mohamed-aalabou/portal/internal/version.Version={version}");
+        format!("-s -w -X github.com/1450digital/portal/internal/version.Version={version}");
     let status = Command::new("go")
         .args(["build", "-trimpath", "-ldflags", &ldflags, "-o"])
         .arg(Path::new("app/src-tauri").join(&out))

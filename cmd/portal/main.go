@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/mohamed-aalabou/portal/internal/cli"
+	"github.com/1450digital/portal/internal/cli"
 )
 
 func main() {

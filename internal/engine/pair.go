@@ -9,10 +9,10 @@ import (
 	"runtime"
 	"time"
 
-	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
-	"github.com/mohamed-aalabou/portal/internal/home"
-	"github.com/mohamed-aalabou/portal/internal/pairing"
-	"github.com/mohamed-aalabou/portal/internal/relayclient"
+	pcrypto "github.com/1450digital/portal/internal/crypto"
+	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/pairing"
+	"github.com/1450digital/portal/internal/relayclient"
 )
 
 // Pairing errors.

@@ -15,13 +15,13 @@ import (
 	"testing"
 	"time"
 
-	pcrypto "github.com/mohamed-aalabou/portal/internal/crypto"
-	"github.com/mohamed-aalabou/portal/internal/devicechain"
-	"github.com/mohamed-aalabou/portal/internal/relay"
-	"github.com/mohamed-aalabou/portal/internal/relayclient"
-	"github.com/mohamed-aalabou/portal/internal/relayproto"
-	"github.com/mohamed-aalabou/portal/internal/vault"
-	"github.com/mohamed-aalabou/portal/internal/vaultlog"
+	pcrypto "github.com/1450digital/portal/internal/crypto"
+	"github.com/1450digital/portal/internal/devicechain"
+	"github.com/1450digital/portal/internal/relay"
+	"github.com/1450digital/portal/internal/relayclient"
+	"github.com/1450digital/portal/internal/relayproto"
+	"github.com/1450digital/portal/internal/vault"
+	"github.com/1450digital/portal/internal/vaultlog"
 )
 
 const regToken = "test-registration-token"

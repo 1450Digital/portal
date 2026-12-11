@@ -18,10 +18,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/mohamed-aalabou/portal/internal/devicechain"
-	"github.com/mohamed-aalabou/portal/internal/keystore"
-	"github.com/mohamed-aalabou/portal/internal/vault"
-	"github.com/mohamed-aalabou/portal/internal/vaultlog"
+	"github.com/1450digital/portal/internal/devicechain"
+	"github.com/1450digital/portal/internal/keystore"
+	"github.com/1450digital/portal/internal/vault"
+	"github.com/1450digital/portal/internal/vaultlog"
 )
 
 // EnvHome overrides the state directory.

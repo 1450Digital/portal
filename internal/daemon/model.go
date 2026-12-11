@@ -6,7 +6,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/engine"
+	"github.com/1450digital/portal/internal/engine"
 )
 
 // Model is everything the desktop app shows, rebuilt on every sync and

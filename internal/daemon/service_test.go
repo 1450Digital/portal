@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mohamed-aalabou/portal/internal/engine"
+	"github.com/1450digital/portal/internal/engine"
 )
 
 func TestLaunchdPlist(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/home"
+	"github.com/1450digital/portal/internal/home"
 )
 
 // The LocalAPI is HTTP over a unix socket that only this user can open

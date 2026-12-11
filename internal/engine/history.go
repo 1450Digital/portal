@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/envfile"
-	"github.com/mohamed-aalabou/portal/internal/project"
-	"github.com/mohamed-aalabou/portal/internal/vaultlog"
+	"github.com/1450digital/portal/internal/envfile"
+	"github.com/1450digital/portal/internal/project"
+	"github.com/1450digital/portal/internal/vaultlog"
 )
 
 // Mask hides a secret for display, keeping just enough to tell values apart:

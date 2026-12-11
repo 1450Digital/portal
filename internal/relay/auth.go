@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mohamed-aalabou/portal/internal/devicechain"
-	"github.com/mohamed-aalabou/portal/internal/relayproto"
+	"github.com/1450digital/portal/internal/devicechain"
+	"github.com/1450digital/portal/internal/relayproto"
 )
 
 // nonceCache remembers nonces of authenticated requests for the skew window,
