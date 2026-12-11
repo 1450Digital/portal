@@ -65,7 +65,7 @@ cleanup() { rm -f "$tmp/portal" "$tmp/SHA256SUMS"; rmdir "$tmp" 2>/dev/null || t
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT TERM
 
-say "Downloading $name…"
+say "Downloading ${name}…"
 fetch "$BASE/$name" "$tmp/portal" || die "download failed: $BASE/$name"
 fetch "$BASE/SHA256SUMS" "$tmp/SHA256SUMS" || die "download failed: $BASE/SHA256SUMS"
 

@@ -20,6 +20,12 @@ import (
 
 // downloads serves what a release would: the binary for this machine,
 // SHA256SUMS and nothing else. sums lets a test lie about the checksum.
+
+// utf8Locale runs the installer the way a Mac runs it: macOS /bin/sh is
+// bash 3.2, which under a UTF-8 locale reads a non-ASCII byte right after
+// $var as part of the name (so "$name…" broke with set -u).
+const utf8Locale = "LC_ALL=en_US.UTF-8"
+
 func downloads(t *testing.T, bin string, sums func(name, sum string) string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -67,7 +73,7 @@ func TestFreshMachineInUnderAMinute(t *testing.T) {
 	install := exec.Command("sh", "-s", "--", "--relay", url, "--inject-only", "--name", "hetzner-agents-1")
 	install.Dir = vps.repo
 	install.Stdin = bytes.NewReader(script)
-	install.Env = append(vps.env(), "PORTAL_DOWNLOAD_URL="+dl, "PORTAL_INSTALL_DIR="+filepath.Join(tmp, "vps-bin"))
+	install.Env = append(vps.env(), utf8Locale, "PORTAL_DOWNLOAD_URL="+dl, "PORTAL_INSTALL_DIR="+filepath.Join(tmp, "vps-bin"))
 	var stderr bytes.Buffer
 	install.Stderr = &stderr
 	pipe, _ := install.StdoutPipe()
@@ -148,7 +154,7 @@ func TestInstallerRefusesBadChecksum(t *testing.T) {
 	} {
 		dest := filepath.Join(tmp, strings.ReplaceAll(name, " ", "-"))
 		cmd := exec.Command("sh", installer(t))
-		cmd.Env = append(os.Environ(), "PORTAL_DOWNLOAD_URL="+downloads(t, bin, sums), "PORTAL_INSTALL_DIR="+dest)
+		cmd.Env = append(os.Environ(), utf8Locale, "PORTAL_DOWNLOAD_URL="+downloads(t, bin, sums), "PORTAL_INSTALL_DIR="+dest)
 		out, err := cmd.CombinedOutput()
 		if err == nil {
 			t.Errorf("%s: installer succeeded:\n%s", name, out)
