@@ -108,6 +108,27 @@ func (d *Daemon) handler() http.Handler {
 		}
 		reply(w, map[string]any{"files": cands, "roots": roots, "home": home}, err)
 	})
+	// Adds a folder to scan (the app's "Choose a folder…"), then answers
+	// with a fresh scan, like GET /v1/import.
+	m.HandleFunc("POST /v1/roots", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Path string `json:"path"`
+		}
+		err := readJSON(r, &req)
+		if err == nil {
+			err = d.AddRoot(r.Context(), req.Path)
+		}
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		cands, roots, err := d.ScanImports(r.Context())
+		home := d.ScanHome
+		if home == "" {
+			home, _ = os.UserHomeDir()
+		}
+		reply(w, map[string]any{"files": cands, "roots": roots, "home": home}, err)
+	})
 	m.HandleFunc("POST /v1/import", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Files []ImportFile `json:"files"`

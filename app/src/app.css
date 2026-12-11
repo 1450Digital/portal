@@ -883,6 +883,20 @@ button {
   color: var(--text-4);
 }
 
+.onboarding-running {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 40px;
+}
+
+.onboarding-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  max-width: 620px;
+}
+
 .onboarding-foot {
   display: flex;
   gap: 8px;

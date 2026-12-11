@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -257,4 +258,57 @@ func TestRevokeFromApp(t *testing.T) {
 		t.Fatalf("removed machine still loads: %v", err)
 	}
 	waitModel(t, d, func(m *Model) bool { return len(m.Machines) == 1 })
+}
+
+// Projects kept outside the usual code folders (on the Desktop) are found
+// once the app adds their folder, and the folder is remembered.
+func TestAddRootFromApp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r := newRig(t, ctx)
+	desk := t.TempDir()
+	site := repo(t, desk, "landing-site", "git@github.com:acme/landing-site.git")
+	os.WriteFile(filepath.Join(site, ".env"), []byte("RESEND_KEY=re_1\nFROM=hi@acme.dev\n"), 0o600)
+	d := start(t, r.laptop)
+	d.ScanHome = t.TempDir() // no default code folders
+	a := newAPI(t, d)
+
+	type scan struct {
+		Files []ImportCandidate `json:"files"`
+		Roots []string          `json:"roots"`
+		Error string            `json:"error"`
+	}
+	var before scan
+	a.call("GET", "/v1/import", nil, &before)
+	for _, f := range before.Files {
+		if f.Root == site {
+			t.Fatalf("found before its folder was added: %+v", before)
+		}
+	}
+
+	var after scan
+	if code := a.call("POST", "/v1/roots", map[string]string{"path": desk}, &after); code != 200 {
+		t.Fatalf("add root: %d %s", code, after.Error)
+	}
+	var found *ImportCandidate
+	for i, f := range after.Files {
+		if f.Root == site {
+			found = &after.Files[i]
+		}
+	}
+	if found == nil || found.Vars != 2 || found.Project != "github.com/acme/landing-site" || !slices.Contains(after.Roots, desk) {
+		t.Fatalf("scan after adding %s: %+v", desk, after)
+	}
+	// Adding it again changes nothing; the config keeps it once.
+	a.call("POST", "/v1/roots", map[string]string{"path": desk + "/"}, nil)
+	if cfg, _ := r.laptop.LoadConfig(); len(cfg.Roots) != 1 || cfg.Roots[0] != desk {
+		t.Fatalf("saved roots: %v", cfg.Roots)
+	}
+
+	for _, bad := range []string{"relative/dir", "/", filepath.Join(site, ".env"), filepath.Join(desk, "missing")} {
+		var e scan
+		if code := a.call("POST", "/v1/roots", map[string]string{"path": bad}, &e); code != 400 || e.Error == "" {
+			t.Errorf("%q: %d %q, want a 400 with a reason", bad, code, e.Error)
+		}
+	}
 }

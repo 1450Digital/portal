@@ -62,6 +62,7 @@ export function App() {
   if (firstRun || overlay?.kind === "import") {
     return (
       <Onboarding
+        relay={status.relay}
         onDone={() => {
           localStorage.setItem(SKIPPED_IMPORT, "1");
           setSkipped(true);

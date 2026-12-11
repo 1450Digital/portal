@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -302,6 +303,34 @@ type ImportCandidate struct {
 // configured roots.
 var ImportRoots = []string{"code", "dev", "src", "projects", "work", "Developer", "repos", "git", "sites"}
 
+// AddRoot adds dir to the folders the import scan and the new-clone watch
+// look in, for projects kept somewhere the defaults miss (the Desktop).
+func (d *Daemon) AddRoot(ctx context.Context, dir string) error {
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("%q is not an absolute path", dir)
+	}
+	dir = filepath.Clean(dir)
+	if dir == string(filepath.Separator) {
+		return errors.New("pick a folder with your projects in it, not the whole disk")
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a folder", dir)
+	}
+	return d.do(ctx, func(context.Context) error {
+		for _, r := range d.e.Config.Roots {
+			if r == dir {
+				return nil
+			}
+		}
+		d.e.Config.Roots = append(d.e.Config.Roots, dir)
+		return d.e.Home.SaveConfig(d.e.Config)
+	})
+}
+
 // ScanImports finds env files in git checkouts under the import roots.
 func (d *Daemon) ScanImports(ctx context.Context) ([]ImportCandidate, []string, error) {
 	var roots []string
@@ -318,7 +347,11 @@ func (d *Daemon) ScanImports(ctx context.Context) ([]ImportCandidate, []string, 
 	}
 	var out []ImportCandidate
 	err = d.do(ctx, func(ctx context.Context) error {
-		roots = append(roots, d.e.Config.Roots...)
+		for _, r := range d.e.Config.Roots {
+			if !slices.Contains(roots, r) {
+				roots = append(roots, r)
+			}
+		}
 		seen := map[string]bool{}
 		for _, r := range roots {
 			for _, repo := range project.FindRepos(r, 3) {

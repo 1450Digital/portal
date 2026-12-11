@@ -210,6 +210,9 @@ export const api = {
   revoke: (id: string) => transport("POST", `/v1/devices/${encodeURIComponent(id)}/revoke`) as Promise<RevokeResult>,
   scanImports: () => transport("GET", "/v1/import") as Promise<{ files: ImportCandidate[] | null; roots: string[] | null; home: string }>,
   import: (files: { root: string; path: string }[]) => transport("POST", "/v1/import", { files }),
+  /** Adds a folder to scan (and to watch for new clones), then rescans. */
+  addRoot: (path: string) =>
+    transport("POST", "/v1/roots", { path }) as Promise<{ files: ImportCandidate[] | null; roots: string[] | null; home: string }>,
 };
 
 /** What the app knows about setting this machine up (the app only). */
@@ -226,6 +229,13 @@ export async function setup(): Promise<Setup | null> {
   if (!inApp) return null;
   const { invoke } = await import("@tauri-apps/api/core");
   return (await invoke("setup")) as Setup | null;
+}
+
+/** The native folder picker (the app only); null if cancelled or in a browser. */
+export async function pickFolder(): Promise<string | null> {
+  if (!inApp) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return (await invoke("pick_folder")) as string | null;
 }
 
 /** Installs and starts the daemon service with the CLI inside the app. */

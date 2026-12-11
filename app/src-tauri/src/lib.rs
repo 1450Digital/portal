@@ -49,6 +49,30 @@ async fn setup() -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// The native "Choose a folder" panel, for adding a folder of projects to
+/// the import scan. None if cancelled. Called from Rust so the web view
+/// needs no dialog permission of its own.
+#[tauri::command]
+async fn pick_folder(app: AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut d = app
+            .dialog()
+            .file()
+            .set_title("Choose a folder with your projects");
+        if let Some(h) = home {
+            d = d.set_directory(h);
+        }
+        d.blocking_pick_folder()
+            .and_then(|f| f.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Starts the daemon as a login service, with the CLI inside the app.
 #[tauri::command]
 async fn start_daemon() -> Result<String, String> {
@@ -361,7 +385,13 @@ fn watch_tray(app: AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![daemon, setup, start_daemon])
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            daemon,
+            setup,
+            start_daemon,
+            pick_folder
+        ])
         .setup(|app| {
             let menu = tray_menu(
                 app.handle(),
