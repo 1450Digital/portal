@@ -398,27 +398,54 @@ func (s *Session) pull(ctx context.Context, unattended bool) ([]Change, error) {
 	}
 	var out []Change
 	for _, p := range s.paths() {
-		in, err := s.inspect(p)
-		if err != nil {
-			return out, err
-		}
-		if in == nil {
-			continue
-		}
-		if unattended && in.State == New && !project.Ignored(s.Project.Root, in.Path) {
-			out = append(out, Change{Path: in.Path, Action: "skipped", Detail: "not in .gitignore here; `portal pull` writes it anyway"})
-			continue
-		}
-		c, err := s.pullOne(in)
-		if err != nil {
-			return out, err
-		}
-		if c != nil {
-			out = append(out, *c)
+		for attempt := 0; ; attempt++ {
+			in, err := s.inspect(p)
+			if err != nil {
+				return out, err
+			}
+			if in == nil {
+				break
+			}
+			if unattended && in.State == New && !project.Ignored(s.Project.Root, in.Path) {
+				out = append(out, Change{Path: in.Path, Action: "skipped", Detail: "not in .gitignore here; `portal pull` writes it anyway"})
+				break
+			}
+			c, err := s.pullOne(in)
+			if errors.Is(err, errEdited) {
+				if attempt < 3 {
+					// Look again, now with the edit: it gets merged. The pause
+					// lets a save that is still being written finish.
+					select {
+					case <-ctx.Done():
+						return out, ctx.Err()
+					case <-time.After(settle):
+					}
+					continue
+				}
+				c, err = &Change{Path: in.Path, Action: "skipped", Detail: "it keeps changing here; the next pull tries again"}, nil
+			}
+			if err != nil {
+				return out, err
+			}
+			if c != nil {
+				out = append(out, *c)
+			}
+			break
 		}
 	}
 	return out, s.save()
 }
+
+// errEdited means a file changed on disk after it was inspected, so what we
+// were about to write doesn't account for that edit.
+var errEdited = errors.New("the file was just edited")
+
+// testHookReplacing runs when a file's new content is written and about to
+// replace it.
+var testHookReplacing func()
+
+// settle is how long pull waits before looking at a file edited under it.
+const settle = 100 * time.Millisecond
 
 func (s *Session) pullOne(in *inspection) (*Change, error) {
 	l := in.latest
@@ -431,14 +458,14 @@ func (s *Session) pullOne(in *inspection) (*Change, error) {
 	case New, Behind, Missing:
 		if l.Op == vaultlog.OpDelete {
 			if in.onDisk {
-				if err := s.remove(in.Path); err != nil {
+				if err := s.remove(in); err != nil {
 					return nil, err
 				}
 			}
 			delete(s.co.Files, in.Path)
 			return &Change{Path: in.Path, Action: "deleted", Detail: "by " + in.By}, nil
 		}
-		if err := s.write(in.Path, l.Content); err != nil {
+		if err := s.write(in, l.Content); err != nil {
 			return nil, err
 		}
 		s.co.Files[in.Path] = &home.FileState{Seq: l.Seq}
@@ -452,16 +479,17 @@ func (s *Session) pullOne(in *inspection) (*Change, error) {
 		st := s.co.Files[in.Path]
 		if st == nil {
 			st = &home.FileState{}
-			s.co.Files[in.Path] = st
 		}
 		if cs != nil {
 			st.Conflict = l.Seq
+			s.co.Files[in.Path] = st
 			return &Change{Path: in.Path, Action: "conflict", Keys: envfile.ConflictKeys(cs)}, nil
 		}
-		if err := s.write(in.Path, merged); err != nil {
+		if err := s.write(in, merged); err != nil {
 			return nil, err
 		}
 		st.Seq = l.Seq
+		s.co.Files[in.Path] = st
 		return &Change{Path: in.Path, Action: "merged", Detail: fmt.Sprintf("with v%d by %s; push to share", s.Vault.FileVersion(in.Path, l.Seq), in.By)}, nil
 	case Conflict:
 		return &Change{Path: in.Path, Action: "conflict", Keys: in.Keys}, nil
@@ -620,7 +648,10 @@ func (s *Session) Resolve(path string, pick envfile.Resolver) (Change, error) {
 		return Change{Path: path, Action: "conflict", Keys: envfile.ConflictKeys(cs)},
 			fmt.Errorf("%s: still unresolved: %s", path, strings.Join(envfile.ConflictKeys(cs), ", "))
 	}
-	if err := s.write(path, merged); err != nil {
+	if err := s.write(in, merged); err != nil {
+		if errors.Is(err, errEdited) {
+			err = fmt.Errorf("%s was edited while it was being resolved, so nothing was changed: look at it and resolve again", path)
+		}
 		return Change{}, err
 	}
 	in.st.Seq, in.st.Conflict = theirs.Seq, 0
@@ -733,8 +764,25 @@ func (s *Session) read(rel string) ([]byte, error) {
 	return os.ReadFile(full)
 }
 
-func (s *Session) write(rel string, content []byte) error {
-	full, err := s.abs(rel)
+// unchanged returns errEdited if the file is no longer what in saw.
+func (in *inspection) unchanged(full string) error {
+	b, err := os.ReadFile(full)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if !in.onDisk {
+			return nil
+		}
+	case err != nil:
+		return err
+	case in.onDisk && bytes.Equal(b, in.disk):
+		return nil
+	}
+	return errEdited
+}
+
+// write replaces an inspected file, unless it was edited since: errEdited.
+func (s *Session) write(in *inspection, content []byte) error {
+	full, err := s.abs(in.Path)
 	if err != nil {
 		return err
 	}
@@ -742,12 +790,21 @@ func (s *Session) write(rel string, content []byte) error {
 	if fi, err := os.Stat(full); err == nil {
 		mode = fi.Mode().Perm()
 	}
-	return home.WriteFileAtomic(full, content, mode, 0o755)
+	return home.ReplaceFile(full, content, mode, 0o755, func() error {
+		if testHookReplacing != nil {
+			testHookReplacing()
+		}
+		return in.unchanged(full)
+	})
 }
 
-func (s *Session) remove(rel string) error {
-	full, err := s.abs(rel)
+// remove deletes an inspected file, unless it was edited since: errEdited.
+func (s *Session) remove(in *inspection) error {
+	full, err := s.abs(in.Path)
 	if err != nil {
+		return err
+	}
+	if err := in.unchanged(full); err != nil {
 		return err
 	}
 	return os.Remove(full)

@@ -254,6 +254,14 @@ func writeJSON(path string, v any) error {
 // WriteFileAtomic writes via a temp file and rename, so readers never see a
 // half-written file. New directories get dirMode.
 func WriteFileAtomic(path string, data []byte, mode, dirMode fs.FileMode) error {
+	return ReplaceFile(path, data, mode, dirMode, nil)
+}
+
+// ReplaceFile is WriteFileAtomic with a last look: check (if not nil) runs
+// once the new content is safely on disk, right before it takes path's place,
+// and an error from it leaves path as it was. Getting the content to disk
+// takes milliseconds, long enough for someone to save the file.
+func ReplaceFile(path string, data []byte, mode, dirMode fs.FileMode, check func() error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return err
@@ -277,6 +285,11 @@ func WriteFileAtomic(path string, data []byte, mode, dirMode fs.FileMode) error 
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
 	}
 	return os.Rename(tmp.Name(), path)
 }
