@@ -205,11 +205,18 @@ func newDaemonInstallCommand(install bool) *cobra.Command {
 					return err
 				}
 			}
-			for i, c := range cmds {
-				o, err := exec.Command(c[0], c[1:]...).CombinedOutput()
-				// The first launchctl bootout fails when nothing is loaded yet.
-				if err != nil && !(install && svc.OS == "darwin" && i == 0) && !(!install && svc.OS == "darwin") {
-					return fmt.Errorf("%s: %v\n%s", strings.Join(c, " "), err, o)
+			switch {
+			case svc.OS == "darwin" && install:
+				if err := launchdReload(cmds[0], cmds[1], runCommand, 250*time.Millisecond); err != nil {
+					return err
+				}
+			case svc.OS == "darwin":
+				runCommand(cmds[0]) // fails when nothing is loaded: already stopped
+			default:
+				for _, c := range cmds {
+					if o, err := runCommand(c); err != nil {
+						return fmt.Errorf("%s: %v\n%s", strings.Join(c, " "), err, o)
+					}
 				}
 			}
 			if !install {
@@ -229,6 +236,27 @@ func newDaemonInstallCommand(install bool) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&printOnly, "print", false, "print the service file and commands instead of running them")
 	return cmd
+}
+
+func runCommand(c []string) ([]byte, error) { return exec.Command(c[0], c[1:]...).CombinedOutput() }
+
+// launchdReload replaces a loaded service. bootout returns before the old
+// daemon has exited, and until it has, bootstrap fails with an I/O error
+// and leaves nothing running. So after a bootout that stopped something,
+// keep trying for longer than launchd lets a job take to exit (20s, then
+// it is killed).
+func launchdReload(bootout, bootstrap []string, run func([]string) ([]byte, error), every time.Duration) error {
+	_, stopErr := run(bootout) // fails when nothing is loaded yet
+	for try := 0; ; try++ {
+		o, err := run(bootstrap)
+		if err == nil {
+			return nil
+		}
+		if stopErr != nil || try >= 100 {
+			return fmt.Errorf("%s: %v\n%s", strings.Join(bootstrap, " "), err, o)
+		}
+		time.Sleep(every)
+	}
 }
 
 func newHookCommand() *cobra.Command {
