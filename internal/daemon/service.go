@@ -151,7 +151,9 @@ func (s *Service) File() ([]byte, error) {
 	return b.Bytes(), err
 }
 
-// Commands are what loads (or unloads) the service, run in order.
+// Commands are what loads (or unloads) the service, run in order. Installing
+// over a running daemon replaces it: that is how a new binary takes over. On
+// Linux that takes a restart, because `enable --now` leaves a running unit be.
 func (s *Service) Commands(install bool) [][]string {
 	path, _ := s.Path()
 	uid := fmt.Sprint(os.Getuid())
@@ -161,11 +163,11 @@ func (s *Service) Commands(install bool) [][]string {
 	case s.OS == "darwin":
 		return [][]string{{"launchctl", "bootout", "gui/" + uid + "/" + s.Label()}}
 	case s.Root && install:
-		return [][]string{{"systemctl", "daemon-reload"}, {"systemctl", "enable", "--now", s.Label()}}
+		return [][]string{{"systemctl", "daemon-reload"}, {"systemctl", "enable", s.Label()}, {"systemctl", "restart", s.Label()}}
 	case s.Root:
 		return [][]string{{"systemctl", "disable", "--now", s.Label()}}
 	case install:
-		return [][]string{{"systemctl", "--user", "daemon-reload"}, {"systemctl", "--user", "enable", "--now", s.Label()}}
+		return [][]string{{"systemctl", "--user", "daemon-reload"}, {"systemctl", "--user", "enable", s.Label()}, {"systemctl", "--user", "restart", s.Label()}}
 	default:
 		return [][]string{{"systemctl", "--user", "disable", "--now", s.Label()}}
 	}

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/xml"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func TestSystemdUnits(t *testing.T) {
 	if p, _ := user.Path(); p != "/home/mo/.config/systemd/user/portal.service" {
 		t.Fatal(p)
 	}
-	if c := user.Commands(true); c[1][1] != "--user" {
+	if c := fmt.Sprint(user.Commands(true)); c != "[[systemctl --user daemon-reload] [systemctl --user enable portal.service] [systemctl --user restart portal.service]]" {
 		t.Fatal(c)
 	}
 
@@ -53,6 +54,10 @@ func TestSystemdUnits(t *testing.T) {
 	}
 	if p, _ := root.Path(); !strings.HasPrefix(p, "/etc/systemd/system/portal-") {
 		t.Fatal(p)
+	}
+	// Installing over a running daemon must replace it.
+	if c := fmt.Sprint(root.Commands(true)); !strings.HasSuffix(c, "[systemctl restart "+root.Label()+"]]") {
+		t.Fatal(c)
 	}
 	if _, err := (&Service{OS: "windows"}).Path(); err == nil {
 		t.Fatal("windows should be unsupported")
