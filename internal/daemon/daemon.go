@@ -49,6 +49,7 @@ type Daemon struct {
 
 	e        *engine.Engine
 	sessions map[string]*engine.Session // by checkout root
+	synced   map[string]string          // checkout root -> vault ID of the last sync attempt
 	pending  map[string]string          // root/path -> content hash seen last tick
 	last     map[string]string          // root/path -> last recorded action, to skip repeats
 	kick     chan struct{}
@@ -168,6 +169,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if d.Every == (Intervals{}) {
 		d.Every = DefaultIntervals
 	}
+	d.synced = map[string]string{}
 	d.sessions, d.pending, d.last, d.kick = map[string]*engine.Session{}, map[string]string{}, map[string]string{}, make(chan struct{}, 1)
 	d.init()
 
@@ -213,6 +215,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		case <-full.C:
 			d.syncAll(ctx)
 		case <-files.C:
+			d.noticeCheckouts(ctx)
 			d.pushEdits(ctx)
 		case <-wts.C:
 			d.scanWorktrees(ctx)
@@ -254,7 +257,9 @@ func (d *Daemon) setLive(v bool) {
 
 // session returns the open session for a known checkout, opening it if needed.
 func (d *Daemon) session(ctx context.Context, co *home.Checkout) (*engine.Session, error) {
-	if s := d.sessions[co.Root]; s != nil {
+	// A checkout can change projects (`portal init --separate`, a new
+	// remote): a session on the old vault would write its state back.
+	if s := d.sessions[co.Root]; s != nil && s.Vault.ID == co.VaultID {
 		return s, s.Reload()
 	}
 	s, err := d.e.OpenCheckout(ctx, co)
@@ -286,6 +291,7 @@ func (d *Daemon) syncAll(ctx context.Context) {
 		if _, err := os.Stat(co.Root); err != nil {
 			continue // moved or deleted; its state stays for if it comes back
 		}
+		d.synced[co.Root] = co.VaultID
 		out = append(out, d.syncOne(ctx, co))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Root < out[j].Root })
@@ -323,6 +329,9 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) Checkout {
 			d.record(co.Root, cs)
 		}
 	}
+	if errors.Is(err, engine.ErrSwitched) {
+		return st // noticeCheckouts reopens it on the next tick
+	}
 	if err != nil {
 		st.Error = err.Error()
 		d.Log.Warn("sync", "root", co.Root, "err", err)
@@ -347,6 +356,28 @@ func (d *Daemon) setCheckouts(cs []Checkout, err error) {
 	}
 	if err != nil {
 		d.status.Offline = err.Error()
+	}
+}
+
+// noticeCheckouts syncs as soon as a command adds a checkout, or points one
+// at another project, instead of at the next full sync: until then its edits
+// aren't watched.
+func (d *Daemon) noticeCheckouts(ctx context.Context) {
+	cos, _ := d.Home.Checkouts()
+	found := false
+	for _, co := range cos {
+		if d.synced[co.Root] == co.VaultID {
+			continue
+		}
+		if _, err := os.Stat(co.Root); err != nil {
+			continue
+		}
+		// Marked before syncing, so one that can't sync isn't retried every tick.
+		d.synced[co.Root] = co.VaultID
+		found = true
+	}
+	if found {
+		d.syncAll(ctx)
 	}
 }
 

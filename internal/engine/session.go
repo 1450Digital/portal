@@ -32,7 +32,14 @@ type Session struct {
 	// keeps using the project this checkout was synced with.
 	Remote string
 	co     *home.Checkout
+	// replaces is the vault this checkout was on when the session was
+	// opened on another one: the only state it may overwrite.
+	replaces string
 }
+
+// ErrSwitched: another process moved this checkout to a different project
+// while the session was open. Reopen it.
+var ErrSwitched = errors.New("this checkout now belongs to another project")
 
 // MovedError: init in a checkout synced as one project whose remote now
 // names another that isn't on Portal.
@@ -150,10 +157,14 @@ func (e *Engine) session(p *project.Project, v *Vault) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	replaces := ""
 	if co == nil || co.VaultID != v.ID {
+		if co != nil {
+			replaces = co.VaultID
+		}
 		co = &home.Checkout{Root: p.Root, ProjectID: p.ID, VaultID: v.ID, Files: map[string]*home.FileState{}}
 	}
-	return &Session{e: e, Project: p, Vault: v, co: co}, nil
+	return &Session{e: e, Project: p, Vault: v, co: co, replaces: replaces}, nil
 }
 
 func (s *Session) save() error {
@@ -338,8 +349,13 @@ func (s *Session) lock(ctx context.Context) (func(), error) {
 		release()
 		return nil, err
 	}
-	if co != nil && co.VaultID == s.Vault.ID {
-		s.co = co
+	switch {
+	case co == nil:
+	case co.VaultID == s.Vault.ID:
+		s.co, s.replaces = co, ""
+	case co.VaultID != s.replaces:
+		release()
+		return nil, ErrSwitched
 	}
 	return release, nil
 }

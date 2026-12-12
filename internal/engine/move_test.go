@@ -115,3 +115,34 @@ func TestEnvListsFiles(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// A session left open on a checkout's old project (the daemon's) can't write
+// its state back over the new one, or push the new project's edits to it.
+func TestSwitchedCheckoutIsRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	laptop, _ := newLaptop(t, ctx)
+	old := laptop.session(ctx)
+	setRemote(t, laptop.root, "git@github.com:acme/console.git")
+	p, _ := project.Detect(laptop.root, "")
+	s, _, err := laptop.e.InitSeparate(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(ctx, []string{".env"}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, laptop.root, ".env", "CONSOLE=1\n")
+	if _, err := old.Push(ctx); !errors.Is(err, ErrSwitched) {
+		t.Fatalf("push from the old session: %v", err)
+	}
+	if _, err := old.AutoPull(ctx); !errors.Is(err, ErrSwitched) {
+		t.Fatalf("pull from the old session: %v", err)
+	}
+	if co, _ := laptop.h.LoadCheckout(old.Project.Root); co == nil || co.VaultID != s.Vault.ID {
+		t.Fatalf("checkout state: %+v", co)
+	}
+	if ch, err := s.Push(ctx); err != nil || len(ch) != 1 {
+		t.Fatalf("push to the new project: %v %v", actions(ch), err)
+	}
+}

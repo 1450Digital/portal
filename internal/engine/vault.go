@@ -436,6 +436,11 @@ func (e *Engine) MoveProject(ctx context.Context, s *Session, to string) error {
 	} else if other != nil && other.ID != s.Vault.ID {
 		return fmt.Errorf("%s is %w; its files and this checkout's stay apart", to, ErrProjectExists)
 	}
+	release, err := s.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	v := s.Vault
 	for try := 0; ; try++ {
 		from := v.ProjectID

@@ -269,3 +269,63 @@ func TestLocalAPI(t *testing.T) {
 	}
 	ln.Close()
 }
+
+// A project added by a command while the daemon runs is watched right away,
+// not from the next full sync; so is a checkout that changes projects.
+func TestNewProjectIsWatchedAtOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r := newRig(t, ctx)
+	dctx, stop := context.WithCancel(context.Background())
+	every := fast
+	every.Sync = time.Hour // only noticing it can help
+	d := &Daemon{Home: r.laptop, Log: quiet(), Every: every, ScanHome: t.TempDir()}
+	done := make(chan error, 1)
+	go func() { done <- d.Run(dctx) }()
+	t.Cleanup(func() { stop(); <-done })
+	eventually(t, "the daemon to be live", func() bool { s := d.Snapshot(); return s.Live && len(s.Checkouts) == 1 })
+	time.Sleep(4 * fast.Files)
+
+	// The CLI is another process with its own engine.
+	cli, err := engine.Load(ctx, r.laptop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := repo(t, t.TempDir(), "admin", "git@github.com:acme/admin.git")
+	env := filepath.Join(root, ".env")
+	onRelay := func(id, want string) func() bool {
+		return func() bool {
+			v, err := cli.FindVault(ctx, id)
+			return err == nil && v != nil && v.Latest(".env") != nil && string(v.Latest(".env").Content) == want
+		}
+	}
+	os.WriteFile(env, []byte("A=1\n"), 0o600)
+	p, _ := project.Detect(root, "")
+	s, _, err := cli.InitProject(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(ctx, []string{".env"}); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(env, []byte("A=22\n"), 0o600)
+	eventually(t, "the first edit on the relay", onRelay("github.com/acme/admin", "A=22\n"))
+
+	// Same folder, new project: edits go there, and only there.
+	git(t, root, "remote", "set-url", "origin", "git@github.com:acme/console.git")
+	p, _ = project.Detect(root, "")
+	if s, _, err = cli.InitSeparate(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(ctx, []string{".env"}); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(env, []byte("A=333\n"), 0o600)
+	eventually(t, "the edit in the new project", onRelay("github.com/acme/console", "A=333\n"))
+	if !onRelay("github.com/acme/admin", "A=22\n")() {
+		t.Fatal("the edit also went to the old project")
+	}
+	if co, err := r.laptop.LoadCheckout(root); err != nil || co.ProjectID != "github.com/acme/console" {
+		t.Fatalf("checkout state: %+v %v", co, err)
+	}
+}
