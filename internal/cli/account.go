@@ -183,23 +183,31 @@ machine can read every project's secrets.`,
 			if err != nil {
 				return err
 			}
+			news, err := e.GetsNewProjects(cmd.Context())
+			if err != nil {
+				return err
+			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			fmt.Fprintf(tw, "MACHINE\tID\tNEW PROJECTS\t\n")
 			for _, d := range e.Chain.Devices() {
-				note := ""
+				note, gets := "", "only those given"
 				switch {
 				case d.ID == e.Device.ID():
 					note = "this machine"
 				case engine.IsRecoveryKit(d):
 					note = "paper key, kept offline"
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\n", d.Name, d.ID[:8], note)
+				if news[d.ID] {
+					gets = "all"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", d.Name, d.ID[:8], gets, note)
 			}
 			for _, d := range e.Chain.Revoked() {
-				fmt.Fprintf(tw, "%s\t%s\t%s\n", d.Name, d.ID[:8], "removed")
+				fmt.Fprintf(tw, "%s\t%s\t\t%s\n", d.Name, d.ID[:8], "removed")
 			}
 			return tw.Flush()
 		},
-	}, newRevokeCommand())
+	}, newNewProjectsCommand(), newRevokeCommand())
 	return cmd
 }
 

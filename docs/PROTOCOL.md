@@ -176,8 +176,9 @@ Paths are relative and slash-separated. They are non-empty, at most 512 bytes, a
 
 ### 5.3 Rotation and revocation
 
-When a device is revoked (chain §4), every vault moves to `epoch + 1` with a fresh VaultKey. The `rotate` entry (§5.4) carries the new epoch's grants, one per device still active, so claiming the epoch and handing out its key are one atomic append: two devices racing to rotate can't leave two keys for one epoch. The loser sees the winner's rotate and uses its key.
+When a device is revoked (chain §4), every vault moves to `epoch + 1` with a fresh VaultKey. The `rotate` entry (§5.4) carries the new epoch's grants, one per device that still holds the vault (§5.5, access list) and is still active, so claiming the epoch and handing out its key are one atomic append: two devices racing to rotate can't leave two keys for one epoch. The loser sees the winner's rotate and uses its key.
 
+- Removing one device from one vault (`portal access remove`) is the same rotation, without a revocation: the new epoch's grants leave that device out.
 - Any device holding the vault rotates it when it sees a revocation newer than the vault's current epoch, so a vault the revoking device couldn't read is still rotated by the next device that can.
 - Current file versions are **not** re-encrypted. The revoked device has already read them, and their old ciphertexts stay on the relay for history; re-encrypting would hide nothing. New writes use the new key.
 - Old epochs stay readable to remaining devices for history.
@@ -217,7 +218,9 @@ A verifier holding a verified ChainState checks each entry against the previous 
 
 Paths under `.portal/` hold Portal's own metadata. Clients never write them to disk.
 
-- `.portal/project.json` (`{"project_id": "github.com/acme/api"}`) is the vault's first entry. It is how every machine maps a checkout to its vault without the relay learning project names.
+- `.portal/project.json` (`{"project_id": "github.com/acme/api"}`) is the vault's first entry. It is how every machine maps a checkout to its vault without the relay learning project names. `"deleted": true` marks a project removed from Portal: clients stop syncing it. `{"kind": "account"}` marks the account vault (below).
+- `.portal/access.json` (`{"devices": [id…]}`) is the vault's access list: the devices that hold its current key. The relay serves each device only its own grants, so this is how a device knows whom to seal the next epoch to. The newest of the access list and the last `rotate`'s grants is authoritative. A device added to the chain after it was written is counted in (builds before access lists granted every vault to every new device), so approving a device for some vaults only rewrites the access list of every other vault the approver holds.
+- The **account vault** holds no files: its access list names the devices that get every new vault. A vault is created for this device, every recovery kit, and the account vault's holders. A device left out of it (approved for chosen vaults, or turned off) gets only the vaults it is given; it can't read the account vault, so it can't put itself back. Without an account vault, every device gets new vaults.
 
 ### 5.6 Head receipts
 

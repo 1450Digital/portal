@@ -51,6 +51,8 @@ export interface Machine {
   self: boolean;
   kit?: boolean;
   last_seen?: string;
+  /** Gets every new project, rather than only those it's given. */
+  new_projects?: boolean;
 }
 
 export interface Cell {
@@ -94,6 +96,8 @@ export interface Project {
   sync: Record<string, Cell>;
   checkouts: Checkout[] | null;
   history: FileChange[] | null;
+  /** Machines that can read it. */
+  access?: string[] | null;
 }
 
 export interface ConflictRef {

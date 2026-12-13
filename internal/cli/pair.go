@@ -79,13 +79,16 @@ them into the command's environment, and ` + "`pull`" + ` is refused.`,
 
 func newApproveCommand() *cobra.Command {
 	var yes bool
+	var only []string
 	cmd := &cobra.Command{
 		Use:   "approve <code>",
 		Short: "Approve a machine that is running `portal join`",
 		Long: `Approve a machine by the code it shows (like 7-guitar-ocean).
 
 You'll see the machine's name, OS and mode before anything is shared.
-An approved machine can read every project's secrets.`,
+An approved machine can read every project's secrets, and gets every new
+project. With --only, it gets just the projects you name (by repo, like
+acme/api, or its full name), and none of the new ones.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
@@ -93,18 +96,23 @@ An approved machine can read every project's secrets.`,
 			if err != nil {
 				return err
 			}
+			var vaults []string
+			question := "Give it access to every project?"
+			if len(only) > 0 {
+				if vaults, err = projectVaults(cmd.Context(), e, only); err != nil {
+					return err
+				}
+				question = fmt.Sprintf("Give it access to %s only?", strings.Join(only, ", "))
+			}
 			in := bufio.NewReader(cmd.InOrStdin())
-			d, n, err := e.ApprovePairing(cmd.Context(), strings.Join(args, "-"), func(r engine.JoinRequest) bool {
+			d, n, err := e.ApprovePairingWith(cmd.Context(), strings.Join(args, "-"), func(r engine.JoinRequest) engine.Decision {
 				mode := "files"
 				if r.Mode == engine.ModeInject {
 					mode = "inject-only"
 				}
 				fmt.Fprintf(out, "\n  machine   %s\n  system    %s/%s, host %s\n  mode      %s\n  address   %s (as the relay reports it)\n\n",
 					r.Device.Name, r.OS, r.Arch, r.Hostname, mode, r.PeerIP)
-				if yes {
-					return true
-				}
-				return confirm(out, in, "Give it access to every project?")
+				return engine.Decision{Approve: yes || confirm(out, in, question), Vaults: vaults}
 			})
 			if errors.Is(err, engine.ErrDeclined) {
 				fmt.Fprintln(out, "Declined. Nothing was shared.")
@@ -118,7 +126,35 @@ An approved machine can read every project's secrets.`,
 		},
 	}
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "approve without asking (the code still has to match)")
+	cmd.Flags().StringArrayVar(&only, "only", nil, "give it just this project (repeatable)")
 	return cmd
+}
+
+// projectVaults finds the vault of each named project: its full name
+// (github.com/acme/api), or the end of it (acme/api, api) if that is unique.
+func projectVaults(ctx context.Context, e *engine.Engine, names []string) ([]string, error) {
+	vs, err := e.ReadableVaults(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, n := range names {
+		var found []*engine.Vault
+		for _, v := range vs {
+			if v.ProjectID == n || strings.HasSuffix(v.ProjectID, "/"+strings.Trim(n, "/")) {
+				found = append(found, v)
+			}
+		}
+		switch len(found) {
+		case 0:
+			return nil, fmt.Errorf("no project %q on Portal that this machine can read", n)
+		case 1:
+			out = append(out, found[0].ID)
+		default:
+			return nil, fmt.Errorf("%q could be %s or %s: give more of the name", n, found[0].ProjectID, found[1].ProjectID)
+		}
+	}
+	return out, nil
 }
 
 // confirm asks a yes/no question; anything but y/yes (including EOF) is no.

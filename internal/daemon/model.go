@@ -27,6 +27,8 @@ type Machine struct {
 	Self     bool      `json:"self"`
 	Kit      bool      `json:"kit,omitempty"`       // the paper recovery kit, not a machine
 	LastSeen time.Time `json:"last_seen,omitempty"` // newest signed receipt
+	// NewProjects: it gets every new project, rather than only those given.
+	NewProjects bool `json:"new_projects"`
 }
 
 // Cell is one project on one machine in the sync map.
@@ -42,7 +44,8 @@ type Project struct {
 	VaultID   string          `json:"vault_id"`
 	Files     []ProjectFile   `json:"files"`
 	Secrets   int             `json:"secrets"`
-	Sync      map[string]Cell `json:"sync"` // by machine ID
+	Sync      map[string]Cell `json:"sync"`   // by machine ID
+	Access    []string        `json:"access"` // machines that can read it
 	Checkouts []Checkout      `json:"checkouts"`
 	History   []Event         `json:"history"` // newest first
 }
@@ -82,8 +85,12 @@ func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error)
 	me := d.e.Device.ID()
 	m := &Model{Built: time.Now(), Me: me}
 	seen := map[string]time.Time{}
+	news, err := d.e.GetsNewProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for _, dev := range d.e.Chain.Devices() {
-		m.Machines = append(m.Machines, Machine{ID: dev.ID, Name: dev.Name, Self: dev.ID == me, Kit: engine.IsRecoveryKit(dev)})
+		m.Machines = append(m.Machines, Machine{ID: dev.ID, Name: dev.Name, Self: dev.ID == me, Kit: engine.IsRecoveryKit(dev), NewProjects: news[dev.ID]})
 	}
 	byProject := map[string][]Checkout{}
 	for _, co := range cos {
@@ -95,7 +102,7 @@ func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error)
 		}
 	}
 	for _, v := range vs {
-		p := Project{ID: v.ProjectID, Name: path.Base(v.ProjectID), VaultID: v.ID, Sync: map[string]Cell{}, Checkouts: byProject[v.ProjectID]}
+		p := Project{ID: v.ProjectID, Name: path.Base(v.ProjectID), VaultID: v.ID, Sync: map[string]Cell{}, Checkouts: byProject[v.ProjectID], Access: v.Access()}
 		if p.ID == "" {
 			p.Name = v.ID[:8]
 		}

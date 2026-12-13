@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,7 +21,6 @@ import (
 	"github.com/1450digital/portal/internal/home"
 	"github.com/1450digital/portal/internal/keystore"
 	"github.com/1450digital/portal/internal/relayclient"
-	"github.com/1450digital/portal/internal/vault"
 )
 
 // Errors the CLI turns into guidance.
@@ -314,41 +314,37 @@ func (e *Engine) addDeviceTo(ctx context.Context, d pcrypto.DevicePublic, only m
 	return e.grant(ctx, d, only)
 }
 
-// grant gives d the current key of every vault this machine can open (or
-// only those in only).
+// grant gives d every vault this machine can open, or only the projects in
+// only. Given only, d is recorded as left out of every other vault, the
+// account vault included, so it doesn't get new projects and no later key
+// rotation hands it one. It returns how many projects d got.
 func (e *Engine) grant(ctx context.Context, d pcrypto.DevicePublic, only map[string]bool) (int, error) {
-	vs, err := e.Client.Vaults(ctx)
+	vs, err := e.openVaults(ctx)
 	if err != nil {
 		return 0, err
 	}
-	n := 0
-	for _, info := range vs {
-		if only != nil && !only[info.VaultID] {
-			continue
-		}
-		v, err := e.OpenVault(ctx, info.VaultID)
-		if errors.Is(err, ErrNoAccess) {
-			continue
-		}
-		if err != nil {
-			return n, err
-		}
-		// Every epoch's key, so the new device can read the history too.
-		var gs []vault.Grant
-		for _, k := range v.EpochKeys() {
-			g, err := k.GrantTo(e.Device, d)
-			if err != nil {
+	n, account := 0, false
+	for _, v := range vs {
+		account = account || v.Kind == kindAccount
+		if only != nil && !only[v.ID] {
+			if err := v.setAccess(ctx, func(cur []string) []string {
+				return slices.DeleteFunc(cur, func(id string) bool { return id == d.ID })
+			}); err != nil {
 				return n, err
 			}
-			gs = append(gs, g)
-		}
-		if len(gs) == 0 {
 			continue
 		}
-		if err := e.Client.PutGrants(ctx, v.ID, gs); err != nil {
+		if err := e.GiveAccess(ctx, v, d); err != nil {
 			return n, err
 		}
-		n++
+		if v.Kind == "" && !v.Deleted {
+			n++
+		}
+	}
+	if only != nil && !account {
+		if err := e.SetGetsNewProjects(ctx, d, false); err != nil && !errors.Is(err, ErrLimited) {
+			return n, err
+		}
 	}
 	return n, nil
 }

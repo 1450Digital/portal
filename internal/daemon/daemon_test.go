@@ -329,3 +329,46 @@ func TestNewProjectIsWatchedAtOnce(t *testing.T) {
 		t.Fatalf("checkout state: %+v %v", co, err)
 	}
 }
+
+// A project deleted on another machine: the daemon stops syncing it and
+// leaves its files alone.
+func TestProjectDeletedElsewhere(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r := newRig(t, ctx)
+	d := start(t, r.laptop)
+	eventually(t, "the daemon to be live", func() bool { s := d.Snapshot(); return s.Live && len(s.Checkouts) == 1 })
+
+	otherHome := home.At(filepath.Join(t.TempDir(), "portal"))
+	_, card, err := engine.Join(ctx, otherHome, r.relayURL, r.e.Config.AccountID, "desk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.e.AddDevice(ctx, card); err != nil {
+		t.Fatal(err)
+	}
+	other, err := engine.Load(ctx, otherHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := other.FindVault(ctx, "github.com/acme/storefront-api")
+	if err != nil || v == nil {
+		t.Fatalf("find: %v %v", v, err)
+	}
+	if err := other.DeleteProject(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the checkout forgotten", func() bool { cos, _ := r.laptop.Checkouts(); return len(cos) == 0 })
+	head := v.Head()
+	os.WriteFile(filepath.Join(r.root, ".env"), []byte(env1+"AFTER=1\n"), 0o600)
+	time.Sleep(10 * fast.Files)
+	if v2, err := other.OpenVault(ctx, v.ID); err != nil || v2.Head() != head {
+		t.Fatalf("an edit reached the deleted project: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(r.root, ".env")); string(b) != env1+"AFTER=1\n" {
+		t.Fatalf("the file changed: %q", b)
+	}
+	if vs, _ := other.ReadableVaults(ctx); len(vs) != 0 {
+		t.Fatalf("deleted project still listed: %d", len(vs))
+	}
+}

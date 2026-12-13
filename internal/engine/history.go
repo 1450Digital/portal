@@ -139,8 +139,21 @@ func (v *Vault) Versions() []*Version { return v.versions }
 // device ID (empty when offline).
 func (v *Vault) Receipts() map[string]vaultlog.Receipt { return v.receipts }
 
-// ReadableVaults opens every vault this machine holds a key for.
+// ReadableVaults opens every project this machine holds a key for: not the
+// account vault, nor deleted projects.
 func (e *Engine) ReadableVaults(ctx context.Context) ([]*Vault, error) {
+	all, err := e.openVaults(ctx)
+	var out []*Vault
+	for _, v := range all {
+		if v.Kind == "" && !v.Deleted {
+			out = append(out, v)
+		}
+	}
+	return out, err
+}
+
+// openVaults opens every vault this machine holds a key for.
+func (e *Engine) openVaults(ctx context.Context) ([]*Vault, error) {
 	var ids []string
 	infos, err := e.Client.Vaults(ctx)
 	switch {

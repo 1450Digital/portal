@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -44,8 +45,15 @@ func (v *Vault) NeedsRotation() bool {
 // its epoch began. Any machine holding the vault does it; if two race, the
 // relay accepts one rotate and the other sees it's no longer needed.
 func (v *Vault) RotateIfNeeded(ctx context.Context) (bool, error) {
+	return v.rotate(ctx, v.NeedsRotation, v.Access)
+}
+
+// rotate moves the vault to a fresh key, sealed to the devices to returns
+// (and this one), while need says so. need and to are asked again after a
+// race, against the vault as it then stands.
+func (v *Vault) rotate(ctx context.Context, need func() bool, to func() []string) (bool, error) {
 	for attempt := 0; ; attempt++ {
-		if !v.NeedsRotation() {
+		if !need() {
 			return false, nil
 		}
 		k, err := v.currentKey()
@@ -57,7 +65,7 @@ func (v *Vault) RotateIfNeeded(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		var p rotatePayload
-		for _, d := range v.e.Chain.Devices() {
+		for _, d := range v.e.devices(append(to(), v.e.Device.ID())) {
 			g, err := next.GrantTo(v.e.Device, d)
 			if err != nil {
 				return false, err
@@ -143,6 +151,9 @@ func (e *Engine) RevokeDevice(ctx context.Context, id string) (*RevokeResult, er
 		return nil, err
 	}
 	for _, v := range vs {
+		if !slices.Contains(v.Access(), d.ID) {
+			continue // it never had this one
+		}
 		name := v.ProjectID
 		for _, p := range v.Paths() {
 			if strings.HasPrefix(p, ReservedPrefix) {
@@ -176,7 +187,7 @@ func (e *Engine) RevokeDevice(ctx context.Context, id string) (*RevokeResult, er
 	if err := e.SyncChain(ctx); err != nil {
 		return nil, err
 	}
-	if vs, err = e.ReadableVaults(ctx); err != nil {
+	if vs, err = e.openVaults(ctx); err != nil {
 		return res, err
 	}
 	for _, v := range vs {
@@ -184,7 +195,7 @@ func (e *Engine) RevokeDevice(ctx context.Context, id string) (*RevokeResult, er
 		if err != nil {
 			return res, fmt.Errorf("rotating %s: %w", v.ProjectID, err)
 		}
-		if rotated {
+		if rotated && v.Kind == "" && !v.Deleted {
 			res.Rotated = append(res.Rotated, v.ProjectID)
 		}
 	}

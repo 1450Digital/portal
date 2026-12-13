@@ -75,6 +75,21 @@ portal daemon status
 eval "$(portal hook zsh)"    # in ~/.zshrc: flags conflicts when you cd into a project
 ```
 
+## Who can read what
+
+Every machine you approve gets every project, and every new one, unless you choose otherwise. For a server or an agent box, give it only what it needs:
+
+```bash
+portal approve 7-guitar-ocean --only acme/api   # just this project, and none of the new ones
+portal device new-projects old-vps off          # an approved machine stops getting new projects
+portal access                                   # in a project: which machines can read it
+portal access add vps                           # give it this project, history included
+portal access remove vps                        # it sees nothing written from now on
+portal delete                                   # remove the project from Portal, for every machine
+```
+
+`portal device ls` shows which machines get new projects. Files on disk are never touched by `access` or `delete`.
+
 ## When a machine is lost
 
 ```bash

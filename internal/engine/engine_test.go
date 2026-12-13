@@ -342,6 +342,7 @@ func TestTamperedLocalCacheIsRebuilt(t *testing.T) {
 	s := laptop.session(ctx)
 	path := filepath.Join(laptop.h.Dir, "vaults", s.Vault.ID+".json")
 	orig, _ := os.ReadFile(path)
+	head := s.Vault.Head()
 
 	flipSig := func(b []byte) []byte {
 		i := strings.Index(string(b), `"sig": "`) + len(`"sig": "`)
@@ -359,7 +360,7 @@ func TestTamperedLocalCacheIsRebuilt(t *testing.T) {
 	} {
 		os.WriteFile(path, damaged, 0o600)
 		s = laptop.session(ctx)
-		if s.Vault.Head() != 2 || strings.Join(s.Vault.Paths(), ",") != ".env" {
+		if s.Vault.Head() != head || strings.Join(s.Vault.Paths(), ",") != ".env" {
 			t.Fatalf("%s: head=%d paths=%v", name, s.Vault.Head(), s.Vault.Paths())
 		}
 	}

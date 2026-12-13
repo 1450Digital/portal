@@ -228,6 +228,15 @@ func (h *Home) Checkouts() ([]*Checkout, error) {
 	return out, nil
 }
 
+// RemoveCheckout forgets a checkout. Its files stay where they are.
+func (h *Home) RemoveCheckout(root string) error {
+	err := os.Remove(h.checkoutPath(root))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // SaveCheckout writes a checkout's state.
 func (h *Home) SaveCheckout(c *Checkout) error { return writeJSON(h.checkoutPath(c.Root), c) }
 

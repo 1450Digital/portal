@@ -22,6 +22,12 @@ import (
 // ErrNotInitialized means no vault exists for the project yet.
 var ErrNotInitialized = errors.New("this project is not on Portal yet: run `portal init`")
 
+// notShared is ErrNotInitialized with a better explanation.
+type notShared string
+
+func (e notShared) Error() string        { return string(e) }
+func (e notShared) Is(target error) bool { return target == ErrNotInitialized }
+
 // Session is one project checkout bound to its vault.
 type Session struct {
 	e       *Engine
@@ -58,6 +64,9 @@ func (e *Engine) OpenCheckout(ctx context.Context, co *home.Checkout) (*Session,
 	if err != nil {
 		return nil, err
 	}
+	if v.Deleted {
+		return nil, ErrDeleted
+	}
 	return e.session(&project.Project{ID: co.ProjectID, Root: co.Root}, v)
 }
 
@@ -88,9 +97,31 @@ func (e *Engine) OpenProject(ctx context.Context, p *project.Project) (*Session,
 	}
 	s, err := e.movedCheckout(ctx, p)
 	if s == nil && err == nil {
-		err = ErrNotInitialized
+		err = e.notFound(ctx, p.ID)
 	}
 	return s, err
+}
+
+// notFound explains why no vault answers projectID: it isn't on Portal, or
+// it is but this machine wasn't given it, or no longer has it.
+func (e *Engine) notFound(ctx context.Context, projectID string) error {
+	me := e.Device.Public().Name
+	for id, pid := range e.Config.Vaults {
+		if pid != projectID {
+			continue
+		}
+		if _, err := e.OpenVault(ctx, id); errors.Is(err, ErrNoAccess) {
+			return notShared(fmt.Sprintf("this machine can no longer read %s on Portal. To give it back, run `portal access add %s` in the project on a machine that has it", projectID, me))
+		}
+	}
+	if infos, err := e.Client.Vaults(ctx); err == nil {
+		for _, info := range infos {
+			if _, err := e.OpenVault(ctx, info.VaultID); errors.Is(err, ErrNoAccess) {
+				return notShared(fmt.Sprintf("this project isn't on Portal, or this machine wasn't given it. If another machine has it, run `portal access add %s` in the project there; if it's new, run `portal init` here", me))
+			}
+		}
+	}
+	return ErrNotInitialized
 }
 
 // movedCheckout reopens a checkout synced before as another project, when
@@ -377,6 +408,9 @@ func (s *Session) Reload() error {
 	}
 	return err
 }
+
+// Engine is the engine the session belongs to.
+func (s *Session) Engine() *Engine { return s.e }
 
 // Track records this checkout in local state without writing any file.
 func (s *Session) Track() error { return s.save() }

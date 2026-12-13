@@ -32,7 +32,13 @@ const ReservedPrefix = ".portal/"
 const projectMetaPath = ".portal/project.json"
 
 type projectMeta struct {
-	ProjectID string `json:"project_id"`
+	ProjectID string `json:"project_id,omitempty"`
+	// Kind is "" for a project and "account" for the account vault (see
+	// access.go), which holds no files and is never listed as a project.
+	Kind string `json:"kind,omitempty"`
+	// Deleted marks a project removed with `portal delete`: no machine syncs
+	// it any more, and `portal init` there starts a new one.
+	Deleted bool `json:"deleted,omitempty"`
 	// Formerly lists the project's earlier IDs, newest last: its repo moved
 	// to a new remote (`portal move`). Clones with an old remote still match.
 	Formerly []string `json:"formerly,omitempty"`
@@ -54,6 +60,8 @@ type Vault struct {
 	ID        string
 	ProjectID string
 	Formerly  []string // the project's earlier IDs (see projectMeta)
+	Kind      string   // "" (a project) or "account"
+	Deleted   bool     // removed with `portal delete`
 	// Withheld lists machines that have seen more of this vault than the
 	// relay gave us. Empty when offline (nothing to compare against).
 	Withheld []Lag
@@ -265,8 +273,8 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 			// The project's name, here rather than after opening so a
 			// refresh picks up a move made on another machine.
 			var m projectMeta
-			if json.Unmarshal(ver.Content, &m) == nil && m.ProjectID != "" {
-				v.ProjectID, v.Formerly = m.ProjectID, m.Formerly
+			if json.Unmarshal(ver.Content, &m) == nil && (m.ProjectID != "" || m.Kind != "") {
+				v.ProjectID, v.Formerly, v.Kind, v.Deleted = m.ProjectID, m.Formerly, m.Kind, m.Deleted
 			}
 		}
 	}
@@ -322,8 +330,19 @@ func (v *Vault) saveCache() error {
 	return v.e.Home.SaveVault(v.ID, &home.VaultCache{Entries: v.entries, Grants: v.grants, Seen: v.seen})
 }
 
-// CreateVault makes a vault for a project and grants it to every device.
+// CreateVault makes a vault for a project and grants it to the machines that
+// get new projects (see NewProjectMachines).
 func (e *Engine) CreateVault(ctx context.Context, projectID string) (*Vault, error) {
+	to, err := e.NewProjectMachines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return e.createVault(ctx, projectMeta{ProjectID: projectID}, to)
+}
+
+// createVault makes a vault, grants its key to the devices to, and records
+// them as its access list.
+func (e *Engine) createVault(ctx context.Context, meta projectMeta, to []string) (*Vault, error) {
 	id, err := vault.NewVaultID()
 	if err != nil {
 		return nil, err
@@ -336,7 +355,7 @@ func (e *Engine) CreateVault(ctx context.Context, projectID string) (*Vault, err
 		return nil, err
 	}
 	var grants []vault.Grant
-	for _, d := range e.Chain.Devices() {
+	for _, d := range e.devices(to) {
 		g, err := k.GrantTo(e.Device, d)
 		if err != nil {
 			return nil, err
@@ -346,13 +365,15 @@ func (e *Engine) CreateVault(ctx context.Context, projectID string) (*Vault, err
 	if err := e.Client.PutGrants(ctx, id, grants); err != nil {
 		return nil, err
 	}
-	v := &Vault{ID: id, ProjectID: projectID, e: e, keys: map[uint64]*vault.Key{1: k}, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
-	meta, _ := json.Marshal(projectMeta{ProjectID: projectID})
-	if _, err := v.write(ctx, vaultlog.OpPut, projectMetaPath, meta, 0); err != nil {
+	v := &Vault{ID: id, e: e, keys: map[uint64]*vault.Key{1: k}, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+	b, _ := json.Marshal(meta)
+	if _, err := v.write(ctx, vaultlog.OpPut, projectMetaPath, b, 0); err != nil {
 		return nil, err
 	}
-	e.Config.Vaults[id] = projectID
-	return v, e.Home.SaveConfig(e.Config)
+	if err := v.setAccess(ctx, func([]string) []string { return to }); err != nil {
+		return nil, err
+	}
+	return v, e.remember(v)
 }
 
 // FindVault returns the vault for a project, or nil if none exists yet. The
@@ -398,13 +419,20 @@ func (e *Engine) FindVault(ctx context.Context, projectID string) (*Vault, error
 // Answers reports whether projectID names this vault's project, now or
 // before its repo moved.
 func (v *Vault) Answers(projectID string) bool {
-	return projectID != "" && (v.ProjectID == projectID || slices.Contains(v.Formerly, projectID))
+	return projectID != "" && !v.Deleted && v.Kind == "" && (v.ProjectID == projectID || slices.Contains(v.Formerly, projectID))
 }
 
 // remember notes a vault's project and former names in the config, so later
 // lookups (and offline ones) go straight to it.
 func (e *Engine) remember(v *Vault) error {
 	changed := false
+	if v.Deleted || v.Kind != "" {
+		if _, ok := e.Config.Vaults[v.ID]; ok {
+			delete(e.Config.Vaults, v.ID)
+			return e.Home.SaveConfig(e.Config)
+		}
+		return nil
+	}
 	if v.ProjectID != "" && e.Config.Vaults[v.ID] != v.ProjectID {
 		e.Config.Vaults[v.ID] = v.ProjectID
 		changed = true
@@ -422,6 +450,55 @@ func (e *Engine) remember(v *Vault) error {
 		return nil
 	}
 	return e.Home.SaveConfig(e.Config)
+}
+
+// ErrDeleted: the project was removed from Portal (`portal delete`).
+var ErrDeleted = errors.New("this project was deleted from Portal")
+
+// DeleteProject removes a project from Portal for every machine: none syncs
+// it from now on, and `portal init` in its repo starts a new project. Files
+// on disk stay as they are, and so does the encrypted history on the relay.
+func (e *Engine) DeleteProject(ctx context.Context, v *Vault) error {
+	if v.Kind != "" {
+		return errors.New("not a project")
+	}
+	for try := 0; !v.Deleted; try++ {
+		var base uint64
+		if l := v.Latest(projectMetaPath); l != nil {
+			base = l.Seq
+		}
+		b, _ := json.Marshal(projectMeta{ProjectID: v.ProjectID, Formerly: v.Formerly, Deleted: true})
+		_, err := v.write(ctx, vaultlog.OpPut, projectMetaPath, b, base)
+		if errors.Is(err, ErrMoved) && try < 3 {
+			if err := v.refresh(ctx); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := e.remember(v); err != nil {
+		return err
+	}
+	return e.ForgetCheckouts(v.ID)
+}
+
+// ForgetCheckouts stops tracking this machine's checkouts of a vault.
+func (e *Engine) ForgetCheckouts(vaultID string) error {
+	cos, err := e.Home.Checkouts()
+	if err != nil {
+		return err
+	}
+	for _, co := range cos {
+		if co.VaultID == vaultID {
+			if err := e.Home.RemoveCheckout(co.Root); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // ErrProjectExists: a move's new name already belongs to another project.

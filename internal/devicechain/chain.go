@@ -134,6 +134,15 @@ func (s *State) Device(id string) (pcrypto.DevicePublic, bool) {
 	return d, ok
 }
 
+// AddedAt returns the seq of the link that added a device (0: never added, or
+// the genesis device).
+func (s *State) AddedAt(id string) uint64 {
+	if sp, ok := s.history[id]; ok {
+		return sp.added
+	}
+	return 0
+}
+
 // Active returns the number of active devices.
 func (s *State) Active() int { return len(s.active) }
 

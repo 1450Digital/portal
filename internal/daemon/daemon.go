@@ -305,9 +305,12 @@ func (d *Daemon) syncAll(ctx context.Context) {
 	}
 }
 
-func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) Checkout {
-	st := Checkout{Root: co.Root, Project: co.ProjectID}
+func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
+	st = Checkout{Root: co.Root, Project: co.ProjectID}
 	s, err := d.session(ctx, co)
+	if errors.Is(err, engine.ErrDeleted) {
+		return d.deleted(co)
+	}
 	if err != nil {
 		st.Error = err.Error()
 		return st
@@ -321,7 +324,9 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) Checkout {
 		err = s.Refresh(ctx) // keep the offline cache warm
 	} else {
 		var cs []engine.Change
-		if cs, err = s.AutoPull(ctx); err == nil {
+		if cs, err = s.AutoPull(ctx); err == nil && s.Vault.Deleted {
+			return d.deleted(co) // deleted on another machine: don't push to it
+		} else if err == nil {
 			d.record(co.Root, cs)
 			cs, err = s.Push(ctx)
 			d.record(co.Root, cs)
@@ -331,6 +336,9 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) Checkout {
 	}
 	if errors.Is(err, engine.ErrSwitched) {
 		return st // noticeCheckouts reopens it on the next tick
+	}
+	if s.Vault.Deleted {
+		return d.deleted(co)
 	}
 	if err != nil {
 		st.Error = err.Error()
@@ -343,6 +351,18 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) Checkout {
 		st.Warnings = append(st.Warnings, l.String())
 	}
 	return st
+}
+
+// deleted forgets a checkout whose project was deleted from Portal. Its
+// files stay where they are.
+func (d *Daemon) deleted(co *home.Checkout) Checkout {
+	if err := d.e.ForgetCheckouts(co.VaultID); err != nil {
+		d.Log.Warn("forgetting a deleted project", "root", co.Root, "err", err)
+	}
+	delete(d.sessions, co.Root)
+	delete(d.synced, co.Root)
+	d.record(co.Root, []engine.Change{{Action: "deleted", Detail: co.ProjectID + " was deleted from Portal; its files here stay as they are"}})
+	return Checkout{Root: co.Root, Project: co.ProjectID, Error: engine.ErrDeleted.Error()}
 }
 
 func (d *Daemon) setCheckouts(cs []Checkout, err error) {
