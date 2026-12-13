@@ -308,8 +308,40 @@ func compare(a, b version) int {
 		return 1 // a release beats its pre-releases
 	case b.pre == "":
 		return -1
-	case a.pre > b.pre:
+	}
+	return comparePre(a.pre, b.pre)
+}
+
+// comparePre orders pre-release labels as semver does: dot-separated parts
+// left to right, numbers by value (alpha.10 is after alpha.9), numbers before
+// words, and a label that runs out first comes first (alpha before alpha.1).
+func comparePre(a, b string) int {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(as) && i < len(bs); i++ {
+		x, xerr := strconv.Atoi(as[i])
+		y, yerr := strconv.Atoi(bs[i])
+		switch {
+		case xerr == nil && yerr == nil:
+			if x != y {
+				return cmpInt(x, y)
+			}
+		case xerr == nil:
+			return -1
+		case yerr == nil:
+			return 1
+		case as[i] != bs[i]:
+			return strings.Compare(as[i], bs[i])
+		}
+	}
+	return cmpInt(len(as), len(bs))
+}
+
+func cmpInt(a, b int) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
 		return 1
 	}
-	return -1
+	return 0
 }

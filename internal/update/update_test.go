@@ -145,3 +145,21 @@ func TestInApp(t *testing.T) {
 		}
 	}
 }
+
+func TestPreReleaseOrder(t *testing.T) {
+	// Each is older than the next, as semver orders them.
+	order := []string{"v0.1.0-alpha", "v0.1.0-alpha.1", "v0.1.0-alpha.2", "v0.1.0-alpha.9", "v0.1.0-alpha.10",
+		"v0.1.0-alpha.10.1", "v0.1.0-alpha.beta", "v0.1.0-beta", "v0.1.0-beta.2", "v0.1.0-beta.11", "v0.1.0-rc.1", "v0.1.0", "v0.1.1-alpha.1", "v0.2.0"}
+	for i, a := range order {
+		for j, b := range order {
+			va, _ := parseVersion(a)
+			vb, ok := parseVersion(b)
+			if !ok {
+				t.Fatalf("%s doesn't parse", b)
+			}
+			if got, want := compare(va, vb), cmpInt(i, j); got != want {
+				t.Errorf("compare(%s, %s) = %d, want %d", a, b, got, want)
+			}
+		}
+	}
+}
