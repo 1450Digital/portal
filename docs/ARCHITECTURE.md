@@ -128,7 +128,9 @@ portal/
 | Mode | How | What Portal can log |
 |---|---|---|
 | **Injected** (v1) | `portal run -- claude` decrypts in memory and execs the child process with the env set. Nothing is written to disk. | Session start/stop and which secrets were in scope |
-| **Brokered** (v2) | Agents fetch secrets on demand via an MCP server or `portal get`, under a scoped, revocable session token | Every read, allow/deny per policy, instant revoke |
+| **Brokered** (M8) | `portal session new` scopes a token to one project's keys; the agent's MCP client runs `portal mcp` with it. Tools: `list_secrets` (names), `run_with_secrets` (runs a command with them set, values masked in its output), `get_secret` (only keys the session may reveal). `portal get` follows the same rules under a session. | Every list, run (keys and command), reveal and refusal, in `$PORTAL_HOME/broker.log`; `portal session log`. Revoking is instant: every call re-reads the sessions file |
+
+Brokered sessions belong to the machine that made them (`$PORTAL_HOME/sessions.json`, 0600, token hashes only; ttl 8 h by default, 30 days at most). They need no daemon. They keep values out of model context and transcripts by default, which is the point: what a model sees is sent to its provider and can end up in logs. They are not a sandbox. A process running as you can read what you can, and masking only catches values verbatim (not, say, base64 of one). The model is told to reference secrets as `$NAME` and never print them.
 
 ## 9. Threat model (summary)
 
@@ -150,7 +152,8 @@ portal/
 | **M5** ✓ | Daemon: background service (launchd/systemd), watcher, worktree and clone auto-fill, shell hook, LocalAPI; offline cache, machine lock, head receipts | A new worktree gets its `.env` with no command run (`cmd/portal` test with the real daemon process) |
 | **M6** ✓ | Desktop app: tray, Fleet, Project, Pairing, Conflict, Onboarding import (per DESIGN.md) | Every v2 screen works against the real LocalAPI (`internal/daemon` app-flow test; screens checked against a live demo fleet) |
 | **M7** ◐ | Private alpha: revocation with key rotation, recovery kit, signed releases with `portal update` and daemon auto-update, release pipeline (signing, notarisation, app updater), relay deployment | 10 builders running it on their own fleets. Built and tested (`cmd/portal` recover/revoke and self-update end-to-end tests; relay image run locally); the alpha itself is next |
-| Later | Brokered mode + MCP server, teams and sharing, web dashboard, Windows, history UI, dev DB snapshots, more config types (tfvars, kubeconfig) | |
+| **M8** ✓ | Brokered mode: agent sessions, `portal mcp` (MCP over stdio), `portal get`, audit log; who-reads-what (access lists, machines limited to chosen projects, `portal access`, `portal delete`) | An agent runs a command with a secret it can't read, and a revoke stops it at its next call (`cmd/portal` MCP end-to-end test) |
+| Later | Teams and sharing, web dashboard, Windows, history UI, dev DB snapshots, more config types (tfvars, kubeconfig) | |
 
 ## 11. Open decisions
 

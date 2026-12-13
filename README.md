@@ -7,7 +7,7 @@ Portal keeps env files, secrets and agent config in sync across every machine yo
 - Product and architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Design system (v2 "Vision"): [docs/DESIGN.md](docs/DESIGN.md)
 
-Status: **private alpha.** Syncing env files across machines (CLI, background daemon, macOS app), pairing, conflicts, revoking a lost machine, a recovery kit and signed updates all work. Brokered access for agents (MCP) is next.
+Status: **private alpha.** Syncing env files across machines (CLI, background daemon, macOS app), pairing, conflicts, revoking a lost machine, a recovery kit and signed updates all work. Agents can use secrets through MCP without seeing them, and you choose which machines read which projects.
 
 ## Install
 
@@ -89,6 +89,19 @@ portal delete                                   # remove the project from Portal
 ```
 
 `portal device ls` shows which machines get new projects. Files on disk are never touched by `access` or `delete`.
+
+## Agents: use secrets without seeing them
+
+Give an agent a session instead of the values. It can list the keys and run commands with them set, and their values are masked in what it reads back. It can read a value only if you allow that key.
+
+```bash
+portal session new --name claude --reveal PUBLIC_URL --ttl 8h   # in a project: prints a token, once
+claude mcp add portal -e PORTAL_SESSION=pst_… -- portal mcp     # or any MCP client: `portal mcp` over stdio
+portal session log claude                                       # every list, run, reveal and refusal
+portal session revoke claude                                    # its next call is refused
+```
+
+This keeps secrets out of the model's context, and so out of transcripts and the model provider's logs. It isn't a sandbox: anything running as you can read what you can.
 
 ## When a machine is lost
 

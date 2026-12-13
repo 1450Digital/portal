@@ -185,3 +185,21 @@ func (e *Engine) openVaults(ctx context.Context) ([]*Vault, error) {
 	}
 	return out, nil
 }
+
+// Env merges env files from the vault (never the disk), later files winning,
+// as brokered sessions see them. It returns the files it found.
+func (v *Vault) Env(files []string) (map[string]string, []string) {
+	env := map[string]string{}
+	var used []string
+	for _, f := range files {
+		l := v.Latest(f)
+		if l == nil || l.Op != vaultlog.OpPut {
+			continue
+		}
+		for k, val := range envfile.Parse(l.Content).Map() {
+			env[k] = val
+		}
+		used = append(used, f)
+	}
+	return env, used
+}
