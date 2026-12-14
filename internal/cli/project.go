@@ -15,6 +15,7 @@ import (
 
 	"github.com/1450digital/portal/internal/engine"
 	"github.com/1450digital/portal/internal/envfile"
+	"github.com/1450digital/portal/internal/home"
 	"github.com/1450digital/portal/internal/inject"
 	"github.com/1450digital/portal/internal/project"
 )
@@ -271,15 +272,20 @@ func newStatusCommand() *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+			unsent := false
 			for _, f := range files {
 				if s.InjectOnly() {
 					fmt.Fprintf(tw, "  %s\tin vault\tv%d by %s\n", f.Path, f.RemoteVersion, f.By)
 					continue
 				}
 				fmt.Fprintf(tw, "  %s\t%s\t%s\n", f.Path, f.State, statusHint(f))
+				unsent = unsent || f.Unsent
 			}
-			if s.InjectOnly() {
+			switch {
+			case s.InjectOnly():
 				defer fmt.Fprintln(out, "\nInject-only machine: files stay off disk. `portal run -- <command>` injects them.")
+			case !s.Sends() && unsent:
+				defer fmt.Fprintf(out, "\nEdits here stay here (%s) until you run `portal push`.\n", keepsWhy(s))
 			}
 			return tw.Flush()
 		},
@@ -299,6 +305,9 @@ func statusHint(f engine.FileStatus) string {
 	case engine.Diverged:
 		return fmt.Sprintf("v%d by %s → portal pull merges", f.RemoteVersion, f.By)
 	case engine.Conflict:
+		if f.Held {
+			return keyList(f.Keys) + " kept at this machine's value; the rest syncs → portal resolve " + f.Path
+		}
 		return keyList(f.Keys) + " → portal resolve " + f.Path
 	case engine.Missing:
 		return "→ portal pull restores it"
@@ -322,6 +331,9 @@ func printChanges(out io.Writer, changes []engine.Change) {
 		detail := c.Detail
 		if c.Action == "conflict" {
 			detail = keyList(c.Keys) + " changed on both sides → portal resolve " + c.Path
+			if c.Detail != "" {
+				detail = keyList(c.Keys) + " changed on both sides: " + c.Detail + " → portal resolve " + c.Path
+			}
 		}
 		fmt.Fprintf(tw, "  %s\t%s\t%s\n", c.Path, c.Action, detail)
 	}
@@ -496,4 +508,15 @@ the current environment.`,
 	cmd.Flags().StringArrayVarP(&files, "file", "f", nil, "env file to inject (repeatable; later files win)")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "don't print the injection summary")
 	return cmd
+}
+
+// keepsWhy says why a checkout keeps its edits instead of sending them.
+func keepsWhy(s *engine.Session) string {
+	switch {
+	case s.Engine().Config.Follower():
+		return "this machine is a follower"
+	case s.Origin() == home.OriginFilled:
+		return "Portal filled in this checkout; `portal init` here makes it send"
+	}
+	return "it's a git worktree; `portal init` here makes it send"
 }

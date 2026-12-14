@@ -13,6 +13,8 @@ export interface FileStatus {
   remote_version: number;
   by: string;
   keys?: string[];
+  held?: boolean; // the conflicting keys keep this machine's value; the rest syncs
+  unsent?: boolean; // local edits not on the relay yet
 }
 
 export interface Checkout {
@@ -20,6 +22,7 @@ export interface Checkout {
   project: string;
   files: FileStatus[] | null;
   warnings?: string[];
+  sends: boolean; // false: edits stay here until `portal push` (follower, or a filled checkout)
   error?: string;
 }
 
@@ -38,6 +41,7 @@ export interface Status {
   account: string;
   relay: string;
   mode: string;
+  role: "source" | "follower";
   offline?: string;
   live: boolean;
   last_sync: string;

@@ -65,7 +65,9 @@ Leave out `--inject-only` to get files on disk instead (`portal pull`). A fresh 
 curl -fsSL <release-url>/install.sh | sh -s -- --relay https://relay.example.com --inject-only
 ```
 
-Day to day: `portal status`, `portal push`, `portal pull` (merges `.env` key by key), `portal resolve .env`. Something off? `portal doctor` checks the install, keystore, relay, account and daemon, says what to fix, and prints a report with no secret values that you can paste into a bug report.
+Day to day: `portal status`, `portal push`, `portal pull` (merges `.env` key by key), `portal resolve .env`. When two machines change the same key, only that key waits for `portal resolve`: it keeps each machine's value meanwhile, and the rest of the file goes on syncing.
+
+A laptop sends its edits as soon as you save. A server or agent box joined with `--follower` (the default from `install.sh`) receives every change but keeps its own edits until you run `portal push` there; so do the worktrees and clones the daemon fills in. `portal device role source|follower` changes it on the machine itself, and `portal init` in a filled-in checkout makes it send. Something off? `portal doctor` checks the install, keystore, relay, account and daemon, says what to fix, and prints a report with no secret values that you can paste into a bug report.
 
 Or let the daemon do it:
 

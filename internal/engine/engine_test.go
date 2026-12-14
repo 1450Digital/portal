@@ -247,13 +247,13 @@ func TestLaptopAndVPSStayInSync(t *testing.T) {
 		t.Fatalf("want PORT conflict: %+v", ch)
 	}
 	if readFile(t, vps.root, ".env") != vpsEdit {
-		t.Fatal("a conflict must not touch the file on disk")
+		t.Fatal("the conflicting key must keep this machine's value")
 	}
-	if f := status(t, vs, ".env"); f.State != Conflict || strings.Join(f.Keys, ",") != "PORT" {
+	if f := status(t, vs, ".env"); f.State != Conflict || !f.Held || strings.Join(f.Keys, ",") != "PORT" {
 		t.Fatalf("status: %+v", f)
 	}
-	if ch, _ := vs.Push(ctx); actions(ch) != ".env:conflict" {
-		t.Fatalf("push with a conflict: %v", actions(ch))
+	if ch, _ := vs.Push(ctx); actions(ch) != ".env:conflict" || ch[0].Detail != "kept at this machine's value, not pushed" {
+		t.Fatalf("a held key must not be pushed: %+v", ch)
 	}
 	cs, _ := vs.Conflicts(".env")
 	if len(cs) != 1 || *cs[0].Mine != "8080" || *cs[0].Theirs != "4000" {

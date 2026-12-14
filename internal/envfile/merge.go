@@ -26,7 +26,9 @@ type Resolver func(key string) Side
 
 // Merge performs a key-level three-way merge of .env files (ARCHITECTURE.md
 // §6). Non-overlapping changes merge; a key both sides changed to different
-// values is a conflict unless resolve picks a side.
+// values is a conflict unless resolve picks a side. A key one side deleted
+// and the other edited keeps the edit (SYNC-RULES.md R5): a deleted secret
+// is easier to delete again than a lost one is to recover.
 //
 // The result keeps "mine" as the base layout, so local comments, order and
 // quoting survive, and theirs' changes are applied line by line using their
@@ -58,6 +60,10 @@ func Merge(base, mine, theirs []byte, resolve Resolver) (out []byte, conflicts [
 		case same(mv, mok, bv, bok): // only theirs changed
 			takeTheirs = true
 		case same(tv, tok, bv, bok): // only mine changed
+			continue
+		case bok && !mok && tok: // I deleted it, they edited it: the edit wins
+			takeTheirs = true
+		case bok && mok && !tok: // they deleted it, I edited it: the edit wins
 			continue
 		default:
 			side := Unresolved
@@ -171,5 +177,58 @@ func ConflictKeys(cs []Conflict) []string {
 		out[i] = c.Key
 	}
 	sort.Strings(out)
+	return out
+}
+
+// EditsOverDeletes lists the keys one side deleted and the other edited,
+// which Merge settles by keeping the edit, so they can be reported.
+func EditsOverDeletes(base, mine, theirs []byte) []string {
+	bm, mm, tm := Parse(base).Map(), Parse(mine).Map(), Parse(theirs).Map()
+	var out []string
+	for k, bv := range bm {
+		mv, mok := mm[k]
+		tv, tok := tm[k]
+		if (!mok && tok && tv != bv) || (mok && !tok && mv != bv) {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Revert sets keys in doc back to their values in base (removing those base
+// lacks), keeping doc's layout for everything else. It is how a key held at
+// this machine's value is left out of what gets pushed.
+func Revert(doc, base []byte, keys []string) []byte {
+	if len(keys) == 0 {
+		return clone(doc)
+	}
+	d, b := Parse(doc), Parse(base)
+	bm, braw := b.Map(), rawByKey(b)
+	for _, k := range keys {
+		v, ok := bm[k]
+		switch _, exists := d.Get(k); {
+		case !ok:
+			d.Delete(k)
+		case exists:
+			d.Set(k, v, braw[k])
+		default:
+			d.InsertAfter(prevKey(b, k, d), k, v, braw[k])
+		}
+	}
+	return d.Bytes()
+}
+
+// Differ lists which of keys have a different value (or presence) in a and b.
+func Differ(a, b []byte, keys []string) []string {
+	am, bm := Parse(a).Map(), Parse(b).Map()
+	var out []string
+	for _, k := range keys {
+		av, aok := am[k]
+		bv, bok := bm[k]
+		if aok != bok || av != bv {
+			out = append(out, k)
+		}
+	}
 	return out
 }

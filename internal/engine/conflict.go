@@ -51,6 +51,9 @@ func (s *Session) ConflictView(path string) (*ConflictView, error) {
 	if err != nil || in == nil || in.State != Conflict {
 		return nil, err
 	}
+	if in.Held {
+		return s.heldView(in), nil
+	}
 	theirs := s.Vault.At(in.st.Conflict)
 	if theirs == nil {
 		return nil, nil
@@ -113,4 +116,21 @@ func (s *Session) ConflictView(path string) (*ConflictView, error) {
 	}
 	sort.Slice(cv.Merged, func(i, j int) bool { return cv.Merged[i].Key < cv.Merged[j].Key })
 	return cv, nil
+}
+
+// heldView explains held keys. The rest of the file is synced, so there is
+// nothing merged to list.
+func (s *Session) heldView(in *inspection) *ConflictView {
+	cv := &ConflictView{Root: s.Project.Root, Path: in.Path, Project: s.Project.ID, Me: s.e.Device.Public().Name}
+	if v := s.Vault.At(in.st.Seq); v != nil {
+		cv.Them, cv.ThemAt = s.Vault.DeviceName(v.Author), v.At
+	}
+	for _, c := range s.heldConflicts(in) {
+		cv.Keys = append(cv.Keys, ConflictKey{Key: c.Key, Base: maskPtr(c.Base), Mine: maskPtr(c.Mine), Theirs: maskPtr(c.Theirs)})
+		if b := s.Vault.At(in.st.Held[c.Key]); b != nil && (cv.BaseAt.IsZero() || b.At.Before(cv.BaseAt)) {
+			cv.BaseAt = b.At
+		}
+	}
+	cv.Unchanged = len(envfile.Parse(in.disk).Map()) - len(cv.Keys)
+	return cv
 }

@@ -86,5 +86,12 @@ esac
 
 if [ "$#" -gt 0 ]; then
   say ""
+  # A machine set up from this script is usually a server or agent box: it
+  # receives, and keeps its own edits until `portal push`. Pass --source for
+  # one that should send its edits on its own, like a laptop.
+  case " $* " in
+    *" --source "*|*" --follower "*) ;;
+    *) set -- "$@" --follower ;;
+  esac
   exec "$dir/portal" join "$@"
 fi

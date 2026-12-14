@@ -187,8 +187,13 @@ func TestAppFlow(t *testing.T) {
 	if code := a.call("GET", "/v1/conflict?root="+c.Root+"&path=.env", nil, &cv); code != 200 {
 		t.Fatalf("conflict view: %d", code)
 	}
-	if len(cv.Keys) != 1 || cv.Keys[0].Key != "PORT" || cv.Them != "hetzner-agents-3" || len(cv.Merged) != 1 || cv.Merged[0].Key != "NEW" || cv.Unchanged != 1 {
+	if len(cv.Keys) != 1 || cv.Keys[0].Key != "PORT" || cv.Them != "hetzner-agents-3" || cv.Unchanged != 2 {
 		t.Fatalf("conflict view: %+v", cv)
+	}
+	// Only PORT waits: the rest of the file synced, and PORT kept this
+	// machine's value meanwhile.
+	if got, _ := os.ReadFile(filepath.Join(r.root, ".env")); string(got) != "STRIPE_KEY=sk_test_1\nPORT=5000\nNEW=1\n" {
+		t.Fatalf("while PORT is held:\n%s", got)
 	}
 	if code := a.call("POST", "/v1/resolve", ResolveRequest{Root: c.Root, Path: ".env", Keep: map[string]string{"PORT": "theirs"}}, nil); code != 200 {
 		t.Fatalf("resolve: %d", code)

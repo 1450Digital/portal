@@ -18,7 +18,7 @@ import (
 
 func newJoinCommand() *cobra.Command {
 	var relayURL, name string
-	var injectOnly bool
+	var injectOnly, follower, source bool
 	var wait time.Duration
 	cmd := &cobra.Command{
 		Use:   "join",
@@ -30,7 +30,11 @@ type it on a machine that's already logged in with ` + "`portal approve`" + `.
   portal join --relay https://relay.example.com --inject-only   # agent boxes
 
 An inject-only machine never writes secrets to disk: ` + "`portal run`" + ` decrypts
-them into the command's environment, and ` + "`pull`" + ` is refused.`,
+them into the command's environment, and ` + "`pull`" + ` is refused.
+
+A --follower machine (a VPS, an agent box) receives every change but keeps
+its own edits until you run ` + "`portal push`" + ` there. The install script joins
+as a follower unless you pass --source.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
@@ -43,6 +47,9 @@ them into the command's environment, and ` + "`pull`" + ` is refused.`,
 			}
 			if relayURL == "" {
 				return fmt.Errorf("which relay? pass --relay <url> (or set $%s)", EnvRelay)
+			}
+			if follower && source {
+				return errors.New("a machine is either --follower or --source")
 			}
 			mode := engine.ModeFiles
 			if injectOnly {
@@ -61,6 +68,13 @@ them into the command's environment, and ` + "`pull`" + ` is refused.`,
 			}
 			fmt.Fprintf(out, "\n✓ Approved by %s. This machine (%s) can read %d %s.\n",
 				reply.Approver, e.Device.Public().Name, reply.Projects, plural(reply.Projects, "project", "projects"))
+			if follower {
+				e.Config.Role = home.RoleFollower
+				if err := h.SaveConfig(e.Config); err != nil {
+					return err
+				}
+				fmt.Fprintln(out, "It's a follower: it receives every change and keeps its own edits until `portal push`.")
+			}
 			if e.Config.InjectOnly() {
 				fmt.Fprintln(out, "\nInject-only: in a checkout, run `portal run -- <command>`.")
 			} else {
@@ -73,6 +87,8 @@ them into the command's environment, and ` + "`pull`" + ` is refused.`,
 	cmd.Flags().StringVar(&relayURL, "relay", "", "relay URL (default $"+EnvRelay+")")
 	cmd.Flags().StringVar(&name, "name", "", "name for this machine (default: hostname)")
 	cmd.Flags().BoolVar(&injectOnly, "inject-only", false, "never write secrets to this machine's disk")
+	cmd.Flags().BoolVar(&follower, "follower", false, "receive changes, and keep this machine's edits until `portal push`")
+	cmd.Flags().BoolVar(&source, "source", false, "send this machine's edits on their own (the default)")
 	cmd.Flags().DurationVar(&wait, "wait", 10*time.Minute, "how long to wait for approval")
 	return cmd
 }

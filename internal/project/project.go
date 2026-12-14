@@ -273,3 +273,11 @@ func gitRaw(dir string, args ...string) ([]byte, error) {
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	return cmd.Output()
 }
+
+// IsLinkedWorktree reports whether root is a worktree made with `git
+// worktree add` (its .git is a file pointing at the main checkout), as
+// agents make for each task.
+func IsLinkedWorktree(root string) bool {
+	fi, err := os.Lstat(filepath.Join(root, ".git"))
+	return err == nil && fi.Mode().IsRegular()
+}

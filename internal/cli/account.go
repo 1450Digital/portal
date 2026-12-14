@@ -207,7 +207,7 @@ machine can read every project's secrets.`,
 			}
 			return tw.Flush()
 		},
-	}, newNewProjectsCommand(), newRevokeCommand())
+	}, newNewProjectsCommand(), newRoleCommand(), newRevokeCommand())
 	return cmd
 }
 

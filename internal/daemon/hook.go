@@ -71,7 +71,11 @@ func Attention(st Status, dir string) []string {
 			if keys == "" {
 				keys = "whole file"
 			}
-			out = append(out, fmt.Sprintf("portal: %s has a conflict (%s) → portal resolve %s", f.Path, keys, f.Path))
+			if f.Held {
+				out = append(out, fmt.Sprintf("portal: %s changed on both sides (%s): kept this machine's value, the rest syncs → portal resolve %s", f.Path, keys, f.Path))
+			} else {
+				out = append(out, fmt.Sprintf("portal: %s has a conflict (%s) → portal resolve %s", f.Path, keys, f.Path))
+			}
 		case engine.New:
 			if st.Mode != engine.ModeInject {
 				out = append(out, fmt.Sprintf("portal: %s is on Portal but not here (not in .gitignore) → portal pull", f.Path))

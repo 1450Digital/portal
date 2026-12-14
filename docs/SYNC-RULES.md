@@ -1,0 +1,206 @@
+# Portal — Sync rules and teams
+
+Status: proposal, 2026-12-13. **S1 built 2026-12-14** (R1, R2, R3, R5 for one person's machines; see "As built in S1" under each rule). The decisions in §7 were taken with the recommended answers. Builds on [ARCHITECTURE.md](ARCHITECTURE.md) §6–7 and [PROTOCOL.md](PROTOCOL.md) §5.
+
+This doc sets the rules for when a secret changed on one machine reaches the others, what happens when two changes meet, and how the same rules carry over to a team.
+
+---
+
+## 1. What happened before S1
+
+| Situation | Behaviour now | Problem |
+|---|---|---|
+| You edit `.env` on any machine in files-on-disk mode | The daemon pushes it once it has been stable for a tick (about 1 s), to every machine | A quick local tweak (`PORT=3001`, a `DATABASE_URL` pointing at a local DB) spreads everywhere, agent boxes included |
+| An agent edits `.env` in a worktree | Same: pushed to every machine | An agent can change a secret on every machine without anyone noticing |
+| Two machines change different keys | Merged key by key | Fine |
+| Two machines change the same key to different values | The **whole file** freezes on the machine that pulls second: it stops pulling and pushing until someone runs `portal resolve` there | On a VPS with no one at the keyboard, the agent runs on stale values for every key in the file until you SSH in |
+| One machine deletes a key, another edits it | A conflict | Fine, but it could be settled without asking |
+| A value should differ per machine | No way to say so (ARCHITECTURE §6 describes per-machine values; they aren't built) | Conflicts keep coming back for host-like values |
+| Teammates | Not supported: a vault is shared only by the devices on one account's chain | — |
+
+The rules below fix these without losing what makes Portal feel magic: **edit a file, and your machines have it.**
+
+---
+
+## 2. The model: three layers
+
+Every value a machine sees comes from one of three layers. A more specific layer wins.
+
+```
+  machine   values for this machine only           (e.g. PORT, a local DATABASE_URL)
+  ↑ wins over
+  personal  values for all of *my* machines         (e.g. my own ANTHROPIC_API_KEY)
+  ↑ wins over
+  shared    values for everyone on the project      (e.g. STRIPE_SECRET_KEY)
+```
+
+- On disk there is still one plain `.env`: the **effective file**, which is shared ⊕ personal ⊕ machine, rendered by the daemon. Tools, frameworks and `portal run` see nothing new.
+- For a solo project, *shared* and *personal* are the same people (you), so in practice there are two layers: everywhere, or this machine.
+- **Where the layers live:**
+  - *shared*: the project's vault, as now.
+  - *personal* and *machine*: a new **personal vault** per account, granted only to your own devices. Machine values are kept per device id inside it (reserved paths `.portal/layers/<project>/<device>/<path>`, never written to disk). Teammates can't read your personal or machine values, and the relay can't tell any of this apart from other ciphertext.
+
+---
+
+## 3. Rules for one person's machines
+
+### R1. Machines are sources or followers
+
+| Role | Edits on this machine | Default for |
+|---|---|---|
+| **Source** | Pushed automatically, as today | Machines you pair interactively (laptops, desktops) |
+| **Follower** | Kept on this machine and reported as *drift*. They reach other machines only through `portal push` | Machines joined with `--follower` or `--inject-only` (VPSs, agent boxes) |
+| **Inject-only** | No files on disk, so nothing to edit (as today) | Agent boxes where you can live without files |
+
+A follower **never blocks on a conflict**: when the shared value moves, it takes the new value. If it had a local edit to that key, the edit becomes a machine value (R4) and the app says so. An unattended box is never frozen.
+
+Set or change a role with `portal device role <name> source|follower`, or in the app.
+
+*As built in S1:* the role is a setting of the machine itself (`portal device role source|follower`, run there; `portal join --follower` or `--source`). `install.sh` joins as a follower unless `--source` is passed. Machines that joined before keep sending. Until machine values exist (S2), a follower's edit to a key that changes elsewhere is held at the follower's value (R3) rather than made a machine value; either way the follower keeps its own value and keeps syncing everything else. The daemon reports the role (`role` in its status) and whether each checkout sends (`sends`).
+
+### R2. Worktrees and auto-filled clones receive and don't send
+
+Only a checkout you added yourself (`portal init` or `portal add`, or an import in the app) sends edits on its own. Worktrees and clones that the daemon filled in receive updates; their edits are held as drift until you run `portal push` there. Agents mostly work in worktrees, so this keeps an agent's `.env` edit from reaching every machine unannounced.
+
+*As built in S1:* each checkout records its origin (`added` or `filled`). `portal init` or `portal add` in a filled checkout makes it send. Checkouts from before origins were kept count as filled only if they are linked git worktrees. `portal status` says why edits are staying.
+
+### R3. A conflict blocks one key, not the whole file
+
+When the same key changed differently on two source machines:
+
+1. Everything else in the file merges and keeps syncing in both directions.
+2. The conflicting key keeps **this machine's value**, held as a temporary machine value, so nothing running here breaks.
+3. You're told on this machine (shell hook, tray, the app's Conflict screen) and on the other one ("your value for `X` conflicts with *laptop*").
+4. Resolve with three choices instead of two:
+
+| Choice | Effect |
+|---|---|
+| **Use mine** | Mine becomes the value everywhere |
+| **Use theirs** | Drop mine; take theirs |
+| **Each machine keeps its own** | Both become machine values (R4). Offered first when the key looks host-like (`PORT`, `HOST`, `*_URL` pointing at `localhost` or `127.0.0.1`) |
+
+Never last-writer-wins for `.env` keys: clocks can't be trusted, and silently losing a secret is the worst outcome. (Other file types keep last-writer-wins plus a conflict copy, as now.)
+
+*As built in S1:* the checkout keeps the held key names (never values) with the version both sides started from. The held value stays on disk and is left out of every push. A held key settles by itself when both sides end up with the same value. `portal resolve` offers *use mine* and *use theirs*; *each machine keeps its own* arrives with machine values (S2), and so does telling the other machine. Files that aren't `.env` still conflict as a whole on a source machine; a follower takes the new version and sets its own copy aside in `$PORTAL_HOME/set-aside`.
+
+### R4. Machine values are explicit
+
+- `portal keep PORT` makes the current value of `PORT` this machine's own. Later edits to it stay here.
+- `portal unkeep PORT` goes back to the shared value.
+- `portal status` lists kept keys per file. The app shows them on the Project screen with the machine that holds them.
+- When the shared value of a kept key changes, the machine keeps its own value and gets a notice ("`DATABASE_URL` changed elsewhere; you keep your own here").
+
+### R5. Small conflicts settle themselves
+
+| Case | Outcome |
+|---|---|
+| Same key, same new value | No conflict (as now) |
+| Deleted on one machine, edited on another | **The edit wins**, and the delete is reported. A deleted secret is easier to delete again than a lost one is to recover |
+| Deleted on both | Deleted |
+| Added on both with different values | Conflict (R3) |
+| Only a comment or the key order changed on one side | Merged; your local layout wins (as now) |
+| File deleted on one machine, edited on another | The edit wins: the file stays, and a source pushes it back |
+
+### R6. Every change is visible and can be undone
+
+- The activity feed (app and `portal log`) shows each change as *file, key names, machine, time*, never values.
+- `portal undo` reverts the last change this machine pushed, using history (kept 30 days). The app offers undo on each activity row.
+- A pushed edit that only removes keys, or that changes more than half of a file's keys, asks for confirmation in the app first (on a source machine, the daemon holds it for up to 10 s with an *Undo* notification before pushing).
+
+---
+
+## 4. Teams
+
+### 4.1 The headline rule
+
+> **Your edits always reach your own machines. They reach your team when you share them.**
+
+On a team project, the daemon pushes your edits automatically, but into your **personal** layer. The team sees them only after `portal share` (or *Share* in the app, which shows the key names, masked values and who will get them). Solo projects work exactly as in §3, because you are the whole team.
+
+The result:
+- A tweak on your laptop never changes the other people's environments.
+- Team conflicts happen only when someone shares, so there is always a person there to settle them. An unattended machine never has to.
+- `portal status` shows "3 keys not shared with the team" so edits don't sit forgotten.
+
+### 4.2 Members and roles
+
+A team project's vault is granted to the devices of every **member**. A member is another account with its own device chain.
+
+| Role | Can |
+|---|---|
+| **Admin** | Everything a writer can, plus invite and remove members, change roles, and restrict files (§4.6) |
+| **Writer** | Share changes to the shared layer |
+| **Reader** | Receive the shared layer and keep personal and machine values. Can't share |
+
+Roles are enforced the same way device revocation is: membership entries are signed and stored in the vault log, and honest clients reject a `put` from a device whose member has no write role. The relay can't add a member or upgrade a role.
+
+### 4.3 Invite and join
+
+Same shape as pairing (PROTOCOL §8), so it reuses CPace:
+
+1. Admin: `portal invite --role writer` → `5-maple-river`, which they send to the teammate however they like.
+2. Teammate: `portal accept 5-maple-river`. Both sides prove they know the words; the admin sees the teammate's account name, GitHub login and devices, then confirms.
+3. The admin's device appends `member-add` (account id, chain root, role) to the vault log and grants the vault key to every active device on the teammate's chain.
+4. When a member adds a device later, any of **their own** devices grants it the team vault's key. The grant rule (PROTOCOL §5.1 rule 2) widens from "granter on my chain" to "granter on a member's chain, granting to a device on that same chain".
+
+A teammate who clones a repo they don't have access to sees "*pa-access* is on Portal: ask for access?" in the shell hook. That sends a request the admins see in the app.
+
+### 4.4 Removing a member
+
+`portal team remove <member>`: appends `member-remove`, then rotates the vault key (PROTOCOL §5.3; same flow as revoking a device). After that, Portal lists the shared keys that member could read so the real secrets can be rotated at their source, ticking each one off as it changes.
+
+### 4.5 Conflicts in a team
+
+- **Share against a moved base:** the sharer sees the conflict at once, key by key, with *use mine / use theirs*, and can't share that key until it's settled. Their own machines carry on with their value in the meantime (it's in their personal layer).
+- **Teammate changes a shared key you override:** your value still wins on your machines, and you get a notice ("Sara changed `STRIPE_SECRET_KEY` for the team; you're overriding it. Drop your value?").
+- **Attribution:** every entry is signed by a device, so the feed names the person and the machine ("Sara · sara-mbp").
+
+### 4.6 Restricted files (later)
+
+*Since this was written:* who reads which project is now chosen per machine (access lists, `portal access`, `portal approve --only`; README "Who can read what"). Restricted files and team-owned machines should build on those lists rather than add a second mechanism. Agents also have brokered sessions now (`portal session`, `portal mcp`): a team-owned agent box can use secrets without its agents reading them.
+
+Production secrets are usually for fewer people. A project can have more than one vault: the default vault, plus a **restricted** vault holding chosen files (`.env.production`, `terraform/prod.tfvars`) and granted only to the members picked. It uses the same log, rules and rotation, just a different key. `portal restrict .env.production --to admins`.
+
+### 4.7 Team-owned machines (later)
+
+A CI runner or shared agent box belongs to the team, not a person: an admin pairs it as a **service device** (always a follower or inject-only, reader role). Removing it rotates the vault like any device.
+
+---
+
+## 5. What changes in code
+
+| Area | Change |
+|---|---|
+| `envfile` | Render effective file from layers; split an edited effective file back into layer edits (a key goes to the layer it already lives in, otherwise to the default layer for the project) |
+| `engine` | Personal vault per account; layer-aware pull and push; per-key conflict state (`FileState.Conflict` becomes a set of keys with their held values); R5 rules in `merge`; `keep`, `unkeep`, `share`, `undo` |
+| `home` | Checkout origin (added vs filled) for R2; device role in config |
+| `vaultlog` / `vault` | `member-add`, `member-remove`, `role` ops; grant rule widened to member chains; role check on `put` |
+| `pairing` | Invite and accept on top of the existing CPace session |
+| `daemon` | Followers never block; R6 hold-and-undo for large edits; requests to join |
+| LocalAPI and app | Share sheet, kept keys, team screen, three-way resolve, activity feed with undo |
+| `PROTOCOL.md` | New log ops, grant rule, personal vault |
+
+---
+
+## 6. Order of work
+
+| # | Milestone | Done when |
+|---|---|---|
+| **S1** | Solo rules: R1 roles, R2 worktree hold, R3 per-key conflicts, R5 auto-settle | A VPS never freezes on a conflict; an agent's edit in a worktree stays there until pushed (end-to-end test with two source machines and one follower) |
+| **S2** | Layers: personal vault, machine values, `keep` / `unkeep`, three-way resolve, `undo`, activity feed | Two laptops run the same project on different `PORT`s with no conflict |
+| **T1** | Teams core: members, roles, invite/accept, share, personal layer on team projects, attribution, remove + rotate | Two accounts share a project; a writer's edit reaches the other only after `share`; removing the member rotates the key |
+| **T2** | Restricted files, ask-for-access, service devices, Team screen in the app | `.env.production` is readable only by admins |
+
+S1 is independent of the layer work and fixes the worst problem today (frozen agent boxes), so it goes first.
+
+---
+
+## 7. Decisions to make
+
+Taken 2026-12-14: 1–4 as recommended; 5 waits until teams.
+
+1. **Team edits: explicit share (recommended) or automatic?** Automatic is more magic but lets one person's typo reach everyone. Recommended: explicit share, with the *n keys not shared* nudge.
+2. **Should VPSs default to follower?** Recommended: yes. A machine joined from `install.sh` is a follower unless `--source` is passed.
+3. **Should teammates be able to read personal values?** Recommended: no (personal vault). The cost is one more vault per account.
+4. **Is "edit wins over delete" right for you?** The alternative is always asking.
+5. **Pricing line:** solo free, teams paid? This decides whether T1 needs the hosted relay's billing and OIDC gate first.

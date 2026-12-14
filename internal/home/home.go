@@ -87,7 +87,21 @@ type Config struct {
 	Aliases map[string]string `json:"aliases,omitempty"`
 	// NoAutoUpdate stops the daemon installing signed releases by itself.
 	NoAutoUpdate bool `json:"no_auto_update,omitempty"`
+	// Role is "follower" for machines that receive but keep their own edits
+	// until `portal push` (VPSs, agent boxes; SYNC-RULES.md R1). "" or
+	// "source": edits are pushed as soon as they settle.
+	Role string `json:"role,omitempty"`
 }
+
+// Machine roles.
+const (
+	RoleSource   = "source"
+	RoleFollower = "follower"
+)
+
+// Follower reports whether this machine keeps its edits until pushed. An
+// inject-only machine has no files to edit, so it follows too.
+func (c *Config) Follower() bool { return c.Role == RoleFollower || c.InjectOnly() }
 
 // InjectOnly reports whether this machine keeps secrets off disk.
 func (c *Config) InjectOnly() bool { return c.Mode == "inject" }
@@ -167,8 +181,14 @@ func (h *Home) SaveVault(id string, v *VaultCache) error { return writeJSON(h.va
 type FileState struct {
 	// Seq is the log version the file on disk was last synced to.
 	Seq uint64 `json:"seq"`
-	// Conflict, if set, is the remote version that conflicts with local edits.
+	// Conflict, if set, is the remote version that conflicts with local edits
+	// (whole-file conflicts: files that aren't .env).
 	Conflict uint64 `json:"conflict,omitempty"`
+	// Held are .env keys both sides changed (SYNC-RULES.md R3): the file
+	// syncs, but these keep this machine's value and are left out of what
+	// is pushed until resolved. Each maps to the version both sides started
+	// from. Key names only, never values.
+	Held map[string]uint64 `json:"held,omitempty"`
 }
 
 // Checkout is the sync state of one project checkout on this machine.
@@ -177,7 +197,19 @@ type Checkout struct {
 	ProjectID string                `json:"project_id"`
 	VaultID   string                `json:"vault_id"`
 	Files     map[string]*FileState `json:"files"`
+	// Origin is how this checkout started: "added" (portal init or add, or
+	// an import in the app) or "filled" (the daemon found a new worktree or
+	// clone). A filled checkout receives but keeps its own edits until
+	// `portal push` (SYNC-RULES.md R2). Empty: from before origins were
+	// kept; a linked git worktree counts as filled.
+	Origin string `json:"origin,omitempty"`
 }
+
+// Checkout origins.
+const (
+	OriginAdded  = "added"
+	OriginFilled = "filled"
+)
 
 func (h *Home) checkoutPath(root string) string {
 	sum := sha256.Sum256([]byte(root))

@@ -3,11 +3,15 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -41,6 +45,9 @@ type Session struct {
 	// replaces is the vault this checkout was on when the session was
 	// opened on another one: the only state it may overwrite.
 	replaces string
+	// origin, if set, is written as the checkout's origin on the next save
+	// (which reloads the rest of the state first).
+	origin string
 }
 
 // ErrSwitched: another process moved this checkout to a different project
@@ -179,7 +186,9 @@ func (e *Engine) initProject(ctx context.Context, p *project.Project, separate b
 		}
 		created = true
 	}
-	s, err = e.session(p, v)
+	if s, err = e.session(p, v); s != nil {
+		s.origin = home.OriginAdded // you added it: it sends its edits
+	}
 	return s, created, err
 }
 
@@ -201,6 +210,9 @@ func (e *Engine) session(p *project.Project, v *Vault) (*Session, error) {
 func (s *Session) save() error {
 	if s.Vault.ProjectID != "" {
 		s.co.ProjectID = s.Vault.ProjectID // follows a move made elsewhere
+	}
+	if s.origin != "" {
+		s.co.Origin, s.origin = s.origin, ""
 	}
 	return s.e.Home.SaveCheckout(s.co)
 }
@@ -229,6 +241,12 @@ type FileStatus struct {
 	RemoteVersion int      `json:"remote_version"`
 	By            string   `json:"by"`             // device that wrote the newest version
 	Keys          []string `json:"keys,omitempty"` // conflicting keys; "" means the whole file
+	// Held: the conflicting keys keep this machine's value while the rest
+	// of the file goes on syncing (SYNC-RULES.md R3). Otherwise a conflict
+	// stops the whole file until resolved.
+	Held bool `json:"held,omitempty"`
+	// Unsent: local edits not on the relay yet.
+	Unsent bool `json:"unsent,omitempty"`
 }
 
 type inspection struct {
@@ -238,6 +256,13 @@ type inspection struct {
 	base   []byte
 	latest *Version
 	st     *home.FileState
+	// flow is the state that decides what pull and push do: State, except
+	// that a file with held keys shows Conflict but syncs as usual.
+	flow State
+	// held are the keys still held at this machine's value, and send is the
+	// disk content without them: what push sends.
+	held []string
+	send []byte
 }
 
 func (s *Session) inspect(path string) (*inspection, error) {
@@ -253,6 +278,15 @@ func (s *Session) inspect(path string) (*inspection, error) {
 	if in.latest != nil {
 		in.Remote, in.By = in.latest.Seq, s.Vault.DeviceName(in.latest.Author)
 	}
+	defer func() {
+		if in != nil {
+			in.flow = in.State
+			in.Unsent = in.flow == Modified || in.flow == Missing
+			if len(in.held) > 0 {
+				in.State, in.Keys, in.Held = Conflict, in.held, true
+			}
+		}
+	}()
 	if in.st == nil {
 		switch {
 		case in.latest == nil || in.latest.Op == vaultlog.OpDelete:
@@ -279,11 +313,17 @@ func (s *Session) inspect(path string) (*inspection, error) {
 		in.State = Missing
 		return in, nil
 	}
-	modified := !bytes.Equal(in.disk, in.base)
+	in.send = in.disk
+	if len(in.st.Held) > 0 && project.IsEnvFormat(path) {
+		// A held key that now has the same value on both sides is settled.
+		in.held = envfile.Differ(in.disk, in.base, slices.Sorted(maps.Keys(in.st.Held)))
+		in.send = envfile.Revert(in.disk, in.base, in.held)
+	}
+	modified := !bytes.Equal(in.send, in.base)
 	behind := in.latest != nil && in.latest.Seq != in.st.Seq
 	switch {
-	case modified && behind:
-		in.State = Diverged
+	case behind && (modified || len(in.held) > 0):
+		in.State = Diverged // merge, so held keys keep this machine's value
 	case modified:
 		in.State = Modified
 	case behind:
@@ -292,6 +332,21 @@ func (s *Session) inspect(path string) (*inspection, error) {
 		in.State = Synced
 	}
 	return in, nil
+}
+
+// prune forgets held keys that have been settled.
+func (in *inspection) prune() {
+	if in.st == nil || len(in.st.Held) == 0 {
+		return
+	}
+	for k := range in.st.Held {
+		if !slices.Contains(in.held, k) {
+			delete(in.st.Held, k)
+		}
+	}
+	if len(in.st.Held) == 0 {
+		in.st.Held = nil
+	}
 }
 
 func (s *Session) paths() []string {
@@ -444,6 +499,7 @@ func (s *Session) pull(ctx context.Context, unattended bool) ([]Change, error) {
 				out = append(out, Change{Path: in.Path, Action: "skipped", Detail: "not in .gitignore here; `portal pull` writes it anyway"})
 				break
 			}
+			in.prune()
 			c, err := s.pullOne(in)
 			if errors.Is(err, errEdited) {
 				if attempt < 3 {
@@ -483,7 +539,7 @@ const settle = 100 * time.Millisecond
 
 func (s *Session) pullOne(in *inspection) (*Change, error) {
 	l := in.latest
-	switch in.State {
+	switch in.flow {
 	case Synced:
 		if in.st == nil {
 			s.co.Files[in.Path] = &home.FileState{Seq: l.Seq}
@@ -505,16 +561,46 @@ func (s *Session) pullOne(in *inspection) (*Change, error) {
 		s.co.Files[in.Path] = &home.FileState{Seq: l.Seq}
 		return &Change{Path: in.Path, Action: "pulled", Detail: fmt.Sprintf("v%d by %s", s.Vault.FileVersion(in.Path, l.Seq), in.By)}, nil
 	case Diverged:
-		theirs := l.Content
-		if l.Op == vaultlog.OpDelete {
-			theirs = nil
-		}
-		merged, cs := merge(in.Path, in.base, in.disk, theirs, nil)
-		st := s.co.Files[in.Path]
-		if st == nil {
-			st = &home.FileState{}
-		}
-		if cs != nil {
+		return s.pullDiverged(in)
+	case Conflict:
+		return &Change{Path: in.Path, Action: "conflict", Keys: in.Keys}, nil
+	}
+	return nil, nil
+}
+
+// pullDiverged merges a remote version into a file edited here.
+func (s *Session) pullDiverged(in *inspection) (*Change, error) {
+	l := in.latest
+	st := in.st
+	if st == nil {
+		st = &home.FileState{}
+	}
+	version := fmt.Sprintf("v%d by %s", s.Vault.FileVersion(in.Path, l.Seq), in.By)
+	if l.Op == vaultlog.OpDelete {
+		// Deleted there, edited here: the edit wins (R5). The file stays,
+		// and a source machine pushes it back.
+		st.Seq, st.Held, st.Conflict = l.Seq, nil, 0
+		s.co.Files[in.Path] = st
+		return &Change{Path: in.Path, Action: "kept", Detail: "deleted by " + in.By + ", but edited here: the edit wins"}, nil
+	}
+	if !project.IsEnvFormat(in.Path) {
+		merged, cs := envfile.MergeWhole(in.base, in.disk, l.Content, nil)
+		switch {
+		case cs == nil:
+		case s.e.Config.Follower():
+			// A follower never stops on a conflict: it takes the new
+			// version and keeps its own copy aside.
+			saved, err := s.setAside(in)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.write(in, l.Content); err != nil {
+				return nil, err
+			}
+			st.Seq = l.Seq
+			s.co.Files[in.Path] = st
+			return &Change{Path: in.Path, Action: "replaced", Detail: fmt.Sprintf("took %s; this machine's copy is in %s", version, saved)}, nil
+		default:
 			st.Conflict = l.Seq
 			s.co.Files[in.Path] = st
 			return &Change{Path: in.Path, Action: "conflict", Keys: envfile.ConflictKeys(cs)}, nil
@@ -524,11 +610,54 @@ func (s *Session) pullOne(in *inspection) (*Change, error) {
 		}
 		st.Seq = l.Seq
 		s.co.Files[in.Path] = st
-		return &Change{Path: in.Path, Action: "merged", Detail: fmt.Sprintf("with v%d by %s; push to share", s.Vault.FileVersion(in.Path, l.Seq), in.By)}, nil
-	case Conflict:
-		return &Change{Path: in.Path, Action: "conflict", Keys: in.Keys}, nil
+		return &Change{Path: in.Path, Action: "merged", Detail: "with " + version + "; push to share"}, nil
 	}
-	return nil, nil
+
+	// .env: merge key by key. A key both sides changed keeps this machine's
+	// value and is held (R3); everything else syncs.
+	var clash []string
+	merged, _ := envfile.Merge(in.base, in.disk, l.Content, func(k string) envfile.Side {
+		clash = append(clash, k)
+		return envfile.Mine
+	})
+	kept := envfile.EditsOverDeletes(in.base, in.disk, l.Content)
+	if err := s.write(in, merged); err != nil {
+		return nil, err
+	}
+	for _, k := range clash {
+		if st.Held == nil {
+			st.Held = map[string]uint64{}
+		}
+		if _, ok := st.Held[k]; !ok {
+			st.Held[k] = st.Seq // the version both sides started from
+		}
+	}
+	st.Seq = l.Seq
+	s.co.Files[in.Path] = st
+	held := slices.Sorted(maps.Keys(st.Held))
+	c := &Change{Path: in.Path, Action: "pulled", Detail: version}
+	if !bytes.Equal(envfile.Revert(merged, l.Content, held), l.Content) {
+		c.Action, c.Detail = "merged", "with "+version+"; push to share"
+	}
+	if len(kept) > 0 {
+		c.Detail += fmt.Sprintf("; kept %s: edited on one side, deleted on the other", strings.Join(kept, ", "))
+	}
+	if len(clash) > 0 {
+		sort.Strings(clash)
+		c.Action, c.Keys = "conflict", clash
+		c.Detail = "kept this machine's value; the rest merged with " + version
+	}
+	return c, nil
+}
+
+// setAside copies this machine's version of a file into Portal's home
+// before a follower replaces it, and returns where.
+func (s *Session) setAside(in *inspection) (string, error) {
+	sum := sha256.Sum256([]byte(s.Project.Root))
+	dir := filepath.Join(s.e.Home.Dir, "set-aside", hex.EncodeToString(sum[:6]))
+	name := strings.ReplaceAll(in.Path, string(filepath.Separator), "__") + "." + time.Now().UTC().Format("20060102T150405Z")
+	full := filepath.Join(dir, name)
+	return full, home.WriteFileAtomic(full, in.disk, 0o600, 0o700)
 }
 
 // Push uploads local edits. A file with newer remote changes is not pushed:
@@ -552,6 +681,7 @@ func (s *Session) Push(ctx context.Context) ([]Change, error) {
 			if in == nil {
 				break
 			}
+			in.prune()
 			c, err := s.pushOne(ctx, in)
 			if errors.Is(err, ErrMoved) && attempt < 3 {
 				if err := s.Vault.refresh(ctx); err != nil {
@@ -565,6 +695,9 @@ func (s *Session) Push(ctx context.Context) ([]Change, error) {
 			if c != nil {
 				out = append(out, *c)
 			}
+			if in.Held {
+				out = append(out, Change{Path: in.Path, Action: "conflict", Keys: in.Keys, Detail: "kept at this machine's value, not pushed"})
+			}
 			break
 		}
 	}
@@ -572,16 +705,16 @@ func (s *Session) Push(ctx context.Context) ([]Change, error) {
 }
 
 func (s *Session) pushOne(ctx context.Context, in *inspection) (*Change, error) {
-	switch in.State {
+	switch in.flow {
 	case Modified:
-		ver, err := s.Vault.write(ctx, vaultlog.OpPut, in.Path, in.disk, in.st.Seq)
+		ver, err := s.Vault.write(ctx, vaultlog.OpPut, in.Path, in.send, in.st.Seq)
 		if err != nil {
 			return nil, err
 		}
 		in.st.Seq = ver.Seq
 		return &Change{Path: in.Path, Action: "pushed", Detail: fmt.Sprintf("v%d", s.Vault.FileVersion(in.Path, ver.Seq))}, nil
 	case Diverged, Behind:
-		if in.State == Behind {
+		if in.flow == Behind {
 			return nil, nil // nothing local to push
 		}
 		return &Change{Path: in.Path, Action: "behind", Detail: fmt.Sprintf("v%d by %s is newer; run `portal pull` to merge", s.Vault.FileVersion(in.Path, in.Remote), in.By)}, nil
@@ -600,6 +733,7 @@ func (s *Session) Add(ctx context.Context, paths []string) ([]Change, error) {
 		return nil, err
 	}
 	defer release()
+	s.origin = home.OriginAdded // adding files here makes it yours
 	if err := s.Vault.refresh(ctx); err != nil {
 		return nil, err
 	}
@@ -676,6 +810,9 @@ func (s *Session) Resolve(path string, pick envfile.Resolver) (Change, error) {
 	if in == nil || in.State != Conflict {
 		return Change{}, fmt.Errorf("%s has no conflict to resolve", path)
 	}
+	if in.Held {
+		return s.resolveHeld(in, pick)
+	}
 	theirs := s.Vault.At(in.st.Conflict)
 	merged, cs := merge(path, in.base, in.disk, theirs.Content, pick)
 	if cs != nil {
@@ -695,6 +832,66 @@ func (s *Session) Resolve(path string, pick envfile.Resolver) (Change, error) {
 	return Change{Path: path, Action: "resolved", Detail: "run `portal push` to share"}, nil
 }
 
+// resolveHeld settles held keys: mine is pushed with the next push, theirs
+// is written here. All of them, or nothing.
+func (s *Session) resolveHeld(in *inspection, pick envfile.Resolver) (Change, error) {
+	var theirs, open []string
+	for _, k := range in.held {
+		switch pick(k) {
+		case envfile.Mine:
+		case envfile.Theirs:
+			theirs = append(theirs, k)
+		default:
+			open = append(open, k)
+		}
+	}
+	if len(open) > 0 {
+		return Change{Path: in.Path, Action: "conflict", Keys: open},
+			fmt.Errorf("%s: still unresolved: %s", in.Path, strings.Join(open, ", "))
+	}
+	if len(theirs) > 0 {
+		if err := s.write(in, envfile.Revert(in.disk, in.base, theirs)); err != nil {
+			if errors.Is(err, errEdited) {
+				err = fmt.Errorf("%s was edited while it was being resolved, so nothing was changed: look at it and resolve again", in.Path)
+			}
+			return Change{}, err
+		}
+	}
+	in.st.Held = nil
+	if err := s.save(); err != nil {
+		return Change{}, err
+	}
+	c := Change{Path: in.Path, Action: "resolved"}
+	if len(theirs) < len(in.held) {
+		c.Detail = "run `portal push` to share"
+		if s.Sends() {
+			c.Detail = "this machine's values go out with the next sync"
+		}
+	}
+	return c, nil
+}
+
+// heldConflicts describes held keys: the value both sides started from,
+// this machine's, and the one everywhere else has.
+func (s *Session) heldConflicts(in *inspection) []envfile.Conflict {
+	mine, theirs := envfile.Parse(in.disk).Map(), envfile.Parse(in.base).Map()
+	val := func(m map[string]string, k string) *string {
+		if v, ok := m[k]; ok {
+			return &v
+		}
+		return nil
+	}
+	var out []envfile.Conflict
+	for _, k := range in.held {
+		var base map[string]string
+		if v := s.Vault.At(in.st.Held[k]); v != nil {
+			base = envfile.Parse(v.Content).Map()
+		}
+		out = append(out, envfile.Conflict{Key: k, Base: val(base, k), Mine: val(mine, k), Theirs: val(theirs, k)})
+	}
+	return out
+}
+
 // ConflictDetail is one conflicting key with its three values.
 type ConflictDetail = envfile.Conflict
 
@@ -706,6 +903,9 @@ func (s *Session) Conflicts(path string) ([]ConflictDetail, error) {
 	}
 	if in == nil || in.State != Conflict {
 		return nil, nil
+	}
+	if in.Held {
+		return s.heldConflicts(in), nil
 	}
 	_, cs := merge(path, in.base, in.disk, s.Vault.At(in.st.Conflict).Content, nil)
 	return cs, nil
@@ -843,3 +1043,29 @@ func (s *Session) remove(in *inspection) error {
 	}
 	return os.Remove(full)
 }
+
+// Sends reports whether the daemon pushes this checkout's edits by itself:
+// on a source machine, in a checkout that was added rather than filled in
+// (SYNC-RULES.md R1, R2). Elsewhere edits stay here until `portal push`.
+func (s *Session) Sends() bool {
+	if s.e.Config.Follower() {
+		return false
+	}
+	origin := s.co.Origin
+	if s.origin != "" {
+		origin = s.origin
+	}
+	switch origin {
+	case home.OriginFilled:
+		return false
+	case home.OriginAdded:
+		return true
+	}
+	return !project.IsLinkedWorktree(s.Project.Root)
+}
+
+// Filled marks this checkout as one the daemon filled in, from its next save.
+func (s *Session) Filled() { s.origin = home.OriginFilled }
+
+// Origin is how this checkout started: home.OriginAdded, OriginFilled or "".
+func (s *Session) Origin() string { return s.co.Origin }

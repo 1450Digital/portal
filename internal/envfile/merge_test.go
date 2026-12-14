@@ -80,12 +80,33 @@ func TestSameKeyConflict(t *testing.T) {
 	}
 }
 
-func TestDeleteVersusEditConflicts(t *testing.T) {
-	mine := strings.Replace(base, "PORT=3000\n", "", 1)
-	theirs := strings.Replace(base, "PORT=3000", "PORT=9999", 1)
-	_, cs := Merge([]byte(base), []byte(mine), []byte(theirs), nil)
-	if len(cs) != 1 || cs[0].Key != "PORT" || cs[0].Mine != nil || *cs[0].Theirs != "9999" {
-		t.Fatalf("delete vs edit: %+v", cs)
+// R5: an edit beats a delete, whichever side made which.
+func TestEditBeatsDelete(t *testing.T) {
+	deleted := strings.Replace(base, "PORT=3000\n", "", 1)
+	edited := strings.Replace(base, "PORT=3000", "PORT=9999", 1)
+	for name, c := range map[string][2]string{"I deleted": {deleted, edited}, "they deleted": {edited, deleted}} {
+		got := mustMerge(t, base, c[0], c[1])
+		if !strings.Contains(got, "PORT=9999") {
+			t.Fatalf("%s: the edit was lost:\n%s", name, got)
+		}
+		if k := EditsOverDeletes([]byte(base), []byte(c[0]), []byte(c[1])); len(k) != 1 || k[0] != "PORT" {
+			t.Fatalf("%s: reported %v", name, k)
+		}
+	}
+	if got := mustMerge(t, base, deleted, deleted); strings.Contains(got, "PORT") {
+		t.Fatal("deleted on both sides should stay deleted")
+	}
+}
+
+func TestRevert(t *testing.T) {
+	mine := strings.Replace(base, "PORT=3000", "PORT=4000", 1) + "LOCAL=1\n"
+	mine = strings.Replace(mine, "LOG_LEVEL=info\n", "", 1)
+	got := string(Revert([]byte(mine), []byte(base), []string{"PORT", "LOCAL", "LOG_LEVEL"}))
+	if got != base {
+		t.Fatalf("revert:\n%s", got)
+	}
+	if d := Differ([]byte(mine), []byte(base), []string{"PORT", "STRIPE_KEY", "LOCAL"}); strings.Join(d, ",") != "PORT,LOCAL" {
+		t.Fatalf("differ: %v", d)
 	}
 }
 

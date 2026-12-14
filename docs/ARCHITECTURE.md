@@ -89,14 +89,15 @@ portal/
 4. The approver signs "add device" onto the chain and grants every vault key, then sends the account ID under the PAKE key. The new machine pins it and verifies it is on the signed chain.
 5. Mode per machine: **files on disk** (`pull` writes `.env` files) or **inject-only** (`portal run` only; `pull`/`resolve` refuse). Inject-only is the default advice for agent boxes. After joining, `portal daemon install` keeps it in sync.
 
-`scripts/install.sh` downloads the binary, checks it against `SHA256SUMS`, and passes any arguments to `portal join`, so a fresh VPS is one line: `curl -fsSL …/install.sh | sh -s -- --relay … --inject-only`.
+`scripts/install.sh` downloads the binary, checks it against `SHA256SUMS`, and passes any arguments to `portal join`, so a fresh VPS is one line: `curl -fsSL …/install.sh | sh -s -- --relay … --inject-only`. It joins as a follower unless `--source` is passed.
 
 ## 6. Sync model
 
 - Each vault has an **append-only log** on the relay. Entries are `{seq, file_path, base_version, ciphertext, author_device, signature}`.
 - A write includes its `base_version`. If the head moved, the client fetches and merges:
-  - `.env` files: **key-level three-way merge**. Non-overlapping changes auto-merge; same-key edits become a conflict.
-  - Other files: last-writer-wins plus a conflict copy, both kept in history.
+  - `.env` files: **key-level three-way merge**. Non-overlapping changes auto-merge. A key edited on one side and deleted on the other keeps the edit. A key both sides changed differently is **held**: it keeps each machine's own value and is left out of what that machine pushes, while the rest of the file goes on syncing, until `portal resolve` picks a side ([SYNC-RULES.md](SYNC-RULES.md) R3, R5).
+  - Other files: a change on both sides is a conflict on the whole file. A follower never stops on one: it takes the new version and sets its own copy aside in `$PORTAL_HOME/set-aside`.
+- **Who sends** ([SYNC-RULES.md](SYNC-RULES.md) R1, R2): the daemon pushes edits by itself only on a *source* machine, in a checkout you added (`portal init`, `portal add`, an import in the app). A *follower* (`portal join --follower`, the default from `install.sh`; `portal device role`) and the worktrees and clones the daemon fills in receive every change but keep their own edits until `portal push`.
 - **Per-machine values** (overrides) are first-class: a key can hold a base value plus values for named devices. This is also the suggested resolution when two machines disagree only on host-like values.
 - History is kept for 30 days (configurable).
 
@@ -152,6 +153,7 @@ Brokered sessions belong to the machine that made them (`$PORTAL_HOME/sessions.j
 | **M5** ✓ | Daemon: background service (launchd/systemd), watcher, worktree and clone auto-fill, shell hook, LocalAPI; offline cache, machine lock, head receipts | A new worktree gets its `.env` with no command run (`cmd/portal` test with the real daemon process) |
 | **M6** ✓ | Desktop app: tray, Fleet, Project, Pairing, Conflict, Onboarding import (per DESIGN.md) | Every v2 screen works against the real LocalAPI (`internal/daemon` app-flow test; screens checked against a live demo fleet) |
 | **M7** ◐ | Private alpha: revocation with key rotation, recovery kit, signed releases with `portal update` and daemon auto-update, release pipeline (signing, notarisation, app updater), relay deployment | 10 builders running it on their own fleets. Built and tested (`cmd/portal` recover/revoke and self-update end-to-end tests; relay image run locally); the alpha itself is next |
+| **S1** ✓ | Sync rules for one person's machines ([SYNC-RULES.md](SYNC-RULES.md)): sources and followers, worktrees and filled clones hold their edits, a conflict holds one key instead of the whole file, an edit beats a delete | A follower never freezes on a conflict, and an edit in a worktree stays there until pushed (`internal/daemon` test with two source machines and a follower) |
 | **M8** ✓ | Brokered mode: agent sessions, `portal mcp` (MCP over stdio), `portal get`, audit log; who-reads-what (access lists, machines limited to chosen projects, `portal access`, `portal delete`) | An agent runs a command with a secret it can't read, and a revoke stops it at its next call (`cmd/portal` MCP end-to-end test) |
 | Later | Teams and sharing, web dashboard, Windows, history UI, dev DB snapshots, more config types (tfvars, kubeconfig) | |
 

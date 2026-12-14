@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/1450digital/portal/internal/engine"
+	"github.com/1450digital/portal/internal/home"
 )
 
 func newAccessCommand() *cobra.Command {
@@ -162,4 +163,60 @@ stays on the relay, unreadable to it.`,
 	cmd.Flags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
 	cmd.Flags().BoolVar(&yes, "yes", false, "don't ask for confirmation")
 	return cmd
+}
+
+func newRoleCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "role [source|follower]",
+		Short: "Show or set whether this machine sends its edits on its own",
+		Long: `A source machine (a laptop) sends its edits to your other machines as soon
+as you save. A follower (a VPS, an agent box) receives every change but
+keeps its own edits until you run ` + "`portal push`" + ` there, and never stops
+syncing because of a conflict.
+
+  portal device role              this machine's role
+  portal device role follower
+
+Run it on the machine itself. Worktrees and clones the daemon fills in keep
+their edits on any machine; ` + "`portal init`" + ` in one makes it send.`,
+		Args:      cobra.MaximumNArgs(1),
+		ValidArgs: []string{home.RoleSource, home.RoleFollower},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out := cmd.OutOrStdout()
+			h, err := home.Open()
+			if err != nil {
+				return err
+			}
+			cfg, err := h.LoadConfig()
+			if err != nil {
+				return err
+			}
+			if len(args) == 1 {
+				switch args[0] {
+				case home.RoleSource, home.RoleFollower:
+				default:
+					return fmt.Errorf("a role is source or follower, not %q", args[0])
+				}
+				if args[0] == home.RoleSource && cfg.InjectOnly() {
+					return errors.New("this machine is inject-only: it has no files to send edits from")
+				}
+				cfg.Role = args[0]
+				if err := h.SaveConfig(cfg); err != nil {
+					return err
+				}
+			}
+			fmt.Fprintln(out, describeRole(cfg))
+			return nil
+		},
+	}
+}
+
+func describeRole(cfg *home.Config) string {
+	switch {
+	case cfg.InjectOnly():
+		return "This machine is inject-only: no files on disk, so nothing to send."
+	case cfg.Follower():
+		return "This machine is a follower: it receives every change and keeps its own edits until `portal push`."
+	}
+	return "This machine is a source: its edits go to your other machines as soon as they're saved."
 }

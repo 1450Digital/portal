@@ -77,6 +77,7 @@ type Status struct {
 	Account   string     `json:"account"`
 	Relay     string     `json:"relay"`
 	Mode      string     `json:"mode"`
+	Role      string     `json:"role"` // source or follower (SYNC-RULES.md R1)
 	Offline   string     `json:"offline,omitempty"`
 	Live      bool       `json:"live"` // subscribed to relay events
 	LastSync  time.Time  `json:"last_sync"`
@@ -86,11 +87,14 @@ type Status struct {
 
 // Checkout is one synced directory.
 type Checkout struct {
-	Root     string              `json:"root"`
-	Project  string              `json:"project"`
-	Files    []engine.FileStatus `json:"files"`
-	Warnings []string            `json:"warnings,omitempty"`
-	Error    string              `json:"error,omitempty"`
+	Root    string              `json:"root"`
+	Project string              `json:"project"`
+	Files   []engine.FileStatus `json:"files"`
+	// Sends: the daemon pushes this checkout's edits by itself. Otherwise
+	// they stay here until `portal push` (a follower, or a filled checkout).
+	Sends    bool     `json:"sends"`
+	Warnings []string `json:"warnings,omitempty"`
+	Error    string   `json:"error,omitempty"`
 }
 
 // Activity is one thing the daemon did.
@@ -183,7 +187,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if r, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = r
 	}
-	d.status = Status{PID: os.Getpid(), Version: version.Version, Exe: exe, Started: time.Now(), Machine: e.Device.Public().Name, Account: e.Config.AccountID, Relay: e.Config.Relay, Mode: e.Config.Mode}
+	d.status = Status{PID: os.Getpid(), Version: version.Version, Exe: exe, Started: time.Now(), Machine: e.Device.Public().Name, Account: e.Config.AccountID, Relay: e.Config.Relay, Mode: e.Config.Mode, Role: roleOf(e.Config)}
 	if d.status.Mode == "" {
 		d.status.Mode = engine.ModeFiles
 	}
@@ -273,6 +277,7 @@ func (d *Daemon) session(ctx context.Context, co *home.Checkout) (*engine.Sessio
 // syncAll refreshes the chain, then pulls (unattended) and pushes every
 // known checkout, and republishes status.
 func (d *Daemon) syncAll(ctx context.Context) {
+	d.readSettings()
 	if err := d.e.SyncChain(ctx); err != nil {
 		d.Log.Warn("device list", "err", err)
 		if errors.Is(err, engine.ErrRemoved) || errors.Is(err, engine.ErrChainInvalid) {
@@ -328,8 +333,10 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 			return d.deleted(co) // deleted on another machine: don't push to it
 		} else if err == nil {
 			d.record(co.Root, cs)
-			cs, err = s.Push(ctx)
-			d.record(co.Root, cs)
+			if s.Sends() {
+				cs, err = s.Push(ctx)
+				d.record(co.Root, cs)
+			}
 		} else {
 			d.record(co.Root, cs)
 		}
@@ -347,6 +354,7 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 	if files, serr := s.Status(); serr == nil {
 		st.Files = files
 	}
+	st.Sends = s.Sends()
 	for _, l := range s.Vault.Withheld {
 		st.Warnings = append(st.Warnings, l.String())
 	}
@@ -363,6 +371,27 @@ func (d *Daemon) deleted(co *home.Checkout) Checkout {
 	delete(d.synced, co.Root)
 	d.record(co.Root, []engine.Change{{Action: "deleted", Detail: co.ProjectID + " was deleted from Portal; its files here stay as they are"}})
 	return Checkout{Root: co.Root, Project: co.ProjectID, Error: engine.ErrDeleted.Error()}
+}
+
+// readSettings picks up settings changed from the command line while the
+// daemon runs (`portal device role`, `portal update auto`), before the
+// daemon next saves its config and would write over them.
+func (d *Daemon) readSettings() {
+	cfg, err := d.Home.LoadConfig()
+	if err != nil {
+		return
+	}
+	d.e.Config.Role, d.e.Config.NoAutoUpdate = cfg.Role, cfg.NoAutoUpdate
+	d.mu.Lock()
+	d.status.Role = roleOf(d.e.Config)
+	d.mu.Unlock()
+}
+
+func roleOf(c *home.Config) string {
+	if c.Follower() {
+		return home.RoleFollower
+	}
+	return home.RoleSource
 }
 
 func (d *Daemon) setCheckouts(cs []Checkout, err error) {
@@ -410,15 +439,15 @@ func (d *Daemon) pushEdits(ctx context.Context) {
 	seen := map[string]string{}
 	push := false
 	for root, s := range d.sessions {
-		if s.Reload() != nil {
-			continue
+		if s.Reload() != nil || !s.Sends() {
+			continue // a follower or a filled checkout keeps its edits
 		}
 		files, err := s.Status()
 		if err != nil {
 			continue
 		}
 		for _, f := range files {
-			if f.State != engine.Modified && f.State != engine.Missing {
+			if !f.Unsent {
 				continue
 			}
 			key := root + "\x00" + f.Path
@@ -497,6 +526,7 @@ func (d *Daemon) fill(ctx context.Context, root string) {
 		d.Log.Warn("new checkout", "root", root, "err", err)
 		return
 	}
+	s.Filled() // it receives; its edits stay here until pushed (R2)
 	d.Log.Info("new checkout", "root", root, "project", p.ID)
 	d.record(root, []engine.Change{{Action: "filled", Detail: "new checkout of " + p.ID}})
 	if d.e.Config.InjectOnly() {
