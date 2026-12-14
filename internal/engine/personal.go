@@ -306,6 +306,15 @@ func (v *Vault) sameAs(path string, content []byte) *Version {
 // refresh fetches new entries; on a team project it also brings the
 // personal copy up to date with the team's files.
 func (s *Session) refresh(ctx context.Context) error {
+	if s.Dev != nil && s.Dev != s.Shared {
+		if err := s.Dev.refresh(ctx); err != nil {
+			return err
+		}
+	}
+	if s.envVaults != nil {
+		clear(s.envVaults)
+		defer func() { _ = s.chooseEnv(ctx) }()
+	}
 	if !s.Team() {
 		if err := s.Vault.refresh(ctx); err != nil {
 			return err

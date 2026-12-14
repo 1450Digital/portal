@@ -181,7 +181,7 @@ func (v *Vault) counts(account string, ver *Version) bool {
 			return path == accessPath
 		}
 		switch path {
-		case policyPath:
+		case policyPath, envsPath:
 			return true
 		case membersPath:
 			// An admin changes writers and readers, not admins.

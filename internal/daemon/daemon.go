@@ -55,10 +55,16 @@ type Daemon struct {
 	requests []home.AccessRequest
 	// invites are invites started from the app, by vault (under mu).
 	invites map[string]*TeamInvite
-	pending map[string]string // root/path -> content hash seen last tick
-	last    map[string]string // root/path -> last recorded action, to skip repeats
-	kick    chan struct{}
-	ops     chan func(context.Context)
+	// For branch watching (watchBranches), by checkout root: the
+	// environment wanted at the last tick, why a switch is held, and when
+	// each checkout last switched.
+	wantSeen    map[string]string
+	envHeld     map[string]string
+	envSwitched map[string]time.Time
+	pending     map[string]string // root/path -> content hash seen last tick
+	last        map[string]string // root/path -> last recorded action, to skip repeats
+	kick        chan struct{}
+	ops         chan func(context.Context)
 
 	// rotatedThrough is the newest revoke this daemon has rotated every
 	// vault it holds for.
@@ -103,6 +109,16 @@ type Checkout struct {
 	// this machine (kept) had its own value.
 	Clashes []TeamClash `json:"clashes,omitempty"`
 	Error   string      `json:"error,omitempty"`
+	// Env is the checkout's environment, on a project with more than one
+	// (SYNC-RULES §4.10); EnvWhy, why ("branch main"). EnvWanted is the
+	// environment its branch maps to when this machine can't read it.
+	// EnvHeld says why it hasn't switched to the one it should have yet;
+	// EnvSwitched is when it last switched.
+	Env         string    `json:"env,omitempty"`
+	EnvWhy      string    `json:"env_why,omitempty"`
+	EnvWanted   string    `json:"env_wanted,omitempty"`
+	EnvHeld     string    `json:"env_held,omitempty"`
+	EnvSwitched time.Time `json:"env_switched,omitzero"`
 }
 
 // Activity is one thing the daemon did.
@@ -183,6 +199,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	d.synced = map[string]string{}
 	d.invites = map[string]*TeamInvite{}
+	d.wantSeen, d.envHeld, d.envSwitched = map[string]string{}, map[string]string{}, map[string]time.Time{}
 	d.sessions, d.pending, d.last, d.kick = map[string]*engine.Session{}, map[string]string{}, map[string]string{}, make(chan struct{}, 1)
 	d.init()
 
@@ -229,6 +246,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 			d.syncAll(ctx)
 		case <-files.C:
 			d.noticeCheckouts(ctx)
+			d.watchBranches(ctx)
 			d.pushEdits(ctx)
 		case <-wts.C:
 			d.scanWorktrees(ctx)
@@ -380,6 +398,14 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 		st.Files = files
 	}
 	st.Sends = s.Sends()
+	if s.HasEnvs() {
+		w := s.Wants()
+		st.Env, st.EnvWhy, st.EnvWanted = s.EnvName(), w.Why, w.Wanted
+		st.EnvHeld, st.EnvSwitched = d.envHeld[co.Root], d.envSwitched[co.Root]
+		if s.NeedsSwitch() && st.EnvHeld == "" {
+			st.EnvHeld = "switching to " + w.Name + " values (" + w.Why + ")"
+		}
+	}
 	for _, l := range s.Vault.Withheld {
 		st.Warnings = append(st.Warnings, l.String())
 	}
@@ -389,6 +415,55 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 		}
 	}
 	return st
+}
+
+// watchBranches switches a checkout's files to the environment its branch
+// now maps to (SYNC-RULES §4.10), once the choice has held for two ticks and
+// git is idle, and never over edits not sent yet.
+func (d *Daemon) watchBranches(ctx context.Context) {
+	switched := false
+	for root, s := range d.sessions {
+		if !s.HasEnvs() {
+			continue
+		}
+		if s.Reload() != nil || s.Rechoose(ctx) != nil {
+			continue
+		}
+		if !s.NeedsSwitch() {
+			delete(d.wantSeen, root)
+			delete(d.envHeld, root)
+			continue
+		}
+		want := s.Wants().Name
+		if d.wantSeen[root] != want {
+			d.wantSeen[root] = want // switch if it's still so next tick
+			continue
+		}
+		c, err := s.SwitchEnv(ctx, true)
+		var held *engine.EnvHeldError
+		switch {
+		case errors.As(err, &held):
+			if msg := held.Error(); d.envHeld[root] != msg {
+				d.envHeld[root] = msg
+				d.record(root, []engine.Change{{Action: "held", Detail: msg}})
+				switched = true // republish status
+			}
+		case errors.Is(err, engine.ErrSwitched):
+			delete(d.sessions, root) // another process moved it: reopen
+		case err != nil:
+			d.Log.Warn("switching environment", "root", root, "err", err)
+		case c != nil:
+			delete(d.wantSeen, root)
+			delete(d.envHeld, root)
+			d.envSwitched[root] = time.Now()
+			d.synced[root] = s.Shared.ID
+			d.record(root, []engine.Change{*c})
+			switched = true
+		}
+	}
+	if switched {
+		d.syncAll(ctx)
+	}
 }
 
 // deleted forgets a checkout whose project was deleted from Portal. Its

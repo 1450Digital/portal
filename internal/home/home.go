@@ -219,6 +219,12 @@ type Checkout struct {
 	// `portal push` (SYNC-RULES.md R2). Empty: from before origins were
 	// kept; a linked git worktree counts as filled.
 	Origin string `json:"origin,omitempty"`
+	// Env is the environment this checkout has (SYNC-RULES §4.10): VaultID
+	// is that environment's vault. "" for development, the project's own.
+	Env string `json:"env,omitempty"`
+	// EnvPin, if set, is the environment this checkout keeps whatever its
+	// branch (`portal env use`).
+	EnvPin string `json:"env_pin,omitempty"`
 }
 
 // Checkout origins.

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -268,6 +269,7 @@ func newStatusCommand() *cobra.Command {
 			}
 			fmt.Fprintf(out, "%s  %s\n", s.Project.Name(), s.Project.ID)
 			printTeamLine(out, s)
+			printEnvLine(out, s)
 			fmt.Fprintln(out)
 			if len(files) == 0 {
 				fmt.Fprintln(out, "No files yet. Add some with `portal add <file>`.")
@@ -336,8 +338,19 @@ func printChanges(out io.Writer, changes []engine.Change) {
 	if len(changes) == 0 {
 		return
 	}
+	for _, c := range changes {
+		switch c.Action {
+		case "switched":
+			fmt.Fprintf(out, "  Now %s.\n", c.Detail)
+		case "held":
+			fmt.Fprintf(out, "  Not switched: %s.\n", c.Detail)
+		}
+	}
 	tw := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 	for _, c := range changes {
+		if c.Action == "switched" || c.Action == "held" {
+			continue
+		}
 		detail := c.Detail
 		if c.Action == "clash" {
 			detail = keyList(c.Keys) + ": " + c.Detail + " → portal share --mine or --theirs " + clashArg(c)
@@ -492,6 +505,7 @@ func newRunCommand() *cobra.Command {
 	var name string
 	var files []string
 	var quiet bool
+	var envName string
 	cmd := &cobra.Command{
 		Use:   "run [--file .env]... -- <command> [args...]",
 		Short: "Run a command with the project's secrets in its environment",
@@ -514,18 +528,40 @@ the current environment.`,
 			if err != nil {
 				return err
 			}
-			env, used, err := s.Env(rel)
+			var env map[string]string
+			var used []string
+			from := ""
+			if envName != "" {
+				env, used, err = s.EnvValues(cmd.Context(), envName, rel)
+				from = envName + " "
+			} else {
+				// The environment the branch gives, read when the command
+				// starts: switch first if nothing would be lost.
+				if s.NeedsSwitch() {
+					var held *engine.EnvHeldError
+					if _, serr := s.SwitchEnv(cmd.Context(), false); errors.As(serr, &held) {
+						fmt.Fprintf(cmd.ErrOrStderr(), "portal: still %s values: %v\n", s.EnvName(), held)
+					} else if serr != nil {
+						return serr
+					}
+				}
+				if s.HasEnvs() {
+					from = s.EnvName() + " "
+				}
+				env, used, err = s.Env(rel)
+			}
 			if err != nil {
 				return err
 			}
 			if !quiet {
-				fmt.Fprintf(cmd.ErrOrStderr(), "portal: %d %s from %s\n", len(env), plural(len(env), "variable", "variables"), strings.Join(used, " + "))
+				fmt.Fprintf(cmd.ErrOrStderr(), "portal: %d %s from %s%s\n", len(env), plural(len(env), "variable", "variables"), from, strings.Join(used, " + "))
 			}
 			return runExec(args, env, os.Environ())
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
 	cmd.Flags().StringArrayVarP(&files, "file", "f", nil, "env file to inject (repeatable; later files win)")
+	cmd.Flags().StringVar(&envName, "env", "", "use this environment's values, not the checkout's (read from the vault)")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "don't print the injection summary")
 	return cmd
 }

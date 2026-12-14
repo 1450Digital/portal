@@ -127,6 +127,20 @@ portal run -- npm test                                         # in its clone: s
 
 Remove one like a person: the project moves to a new key.
 
+## Environments: production values on main
+
+One project can hold production, staging and development values. Each checkout gets the environment its branch maps to, and development otherwise:
+
+```bash
+portal env add production        # starts as a copy of development; offers to map your default branch
+portal env map 'release/*' staging
+portal env                       # the environments, the branch rules, and which one this checkout has
+portal env use staging           # keep this checkout on staging, whatever its branch (--branch to undo)
+portal run --env production -- npm run migrate   # another environment's values, read from the vault
+```
+
+When a checkout's branch changes, the daemon rewrites its files with that environment's values, once git is idle and never over edits you haven't sent. Environments work on projects only you use for now; teams come next.
+
 ## Agents: use secrets without seeing them
 
 Give an agent a session instead of the values. It can list the keys and run commands with them set, and their values are masked in what it reads back. It can read a value only if you allow that key.

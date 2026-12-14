@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/1450digital/portal/internal/engine"
 )
@@ -44,6 +45,10 @@ _portal_hook
 	return "", fmt.Errorf("unsupported shell %q (zsh, bash or fish)", shell)
 }
 
+// envNoticeFor is how long the shell hook says a checkout switched
+// environment.
+const envNoticeFor = 2 * time.Minute
+
 // Attention lists what needs doing in the checkout containing dir, one line
 // each. Empty when all is well or dir is not a known checkout.
 func Attention(st Status, dir string) []string {
@@ -63,6 +68,15 @@ func Attention(st Status, dir string) []string {
 	}
 	if co.Error != "" {
 		out = append(out, "portal: sync failed: "+co.Error)
+	}
+	switch {
+	case co.EnvHeld != "" && !strings.HasPrefix(co.EnvHeld, "switching"):
+		out = append(out, "portal: "+co.EnvHeld)
+	case !co.EnvSwitched.IsZero() && time.Since(co.EnvSwitched) < envNoticeFor:
+		out = append(out, fmt.Sprintf("portal: this checkout now has %s values (%s): restart anything that read them before", co.Env, co.EnvWhy))
+	}
+	if co.EnvWanted != "" {
+		out = append(out, fmt.Sprintf("portal: %s → %s, which isn't on this machine: %s values here", co.EnvWhy, co.EnvWanted, co.Env))
 	}
 	for _, c := range co.Clashes {
 		name := c.Key

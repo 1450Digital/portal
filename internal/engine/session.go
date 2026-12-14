@@ -52,6 +52,14 @@ type Session struct {
 	// origin, if set, is written as the checkout's origin on the next save
 	// (which reloads the rest of the state first).
 	origin string
+	// Dev is the project's own vault, which lists its environments: Shared
+	// itself, or the project's when the checkout is on another environment
+	// (env.go). Nil for a personal copy's own session.
+	Dev *Vault
+	// want is the environment the checkout should have; envVaults caches
+	// environment vaults opened for it (nil: this machine can't read it).
+	want      EnvChoice
+	envVaults map[string]*Vault
 }
 
 // ErrSwitched: another process moved this checkout to a different project
@@ -103,6 +111,9 @@ func (e *Engine) OpenProject(ctx context.Context, p *project.Project) (*Session,
 		if v.ProjectID != "" && v.ProjectID != p.ID {
 			// Found by a former name: the repo moved, this clone's remote didn't.
 			p = &project.Project{ID: v.ProjectID, Root: p.Root}
+		}
+		if v, err = e.checkoutEnv(ctx, v, p.Root); err != nil {
+			return nil, err
 		}
 		return e.session(ctx, p, v)
 	}
@@ -200,10 +211,51 @@ func (e *Engine) initProject(ctx context.Context, p *project.Project, separate b
 			return nil, false, err
 		}
 	}
+	if v, err = e.checkoutEnv(ctx, v, p.Root); err != nil {
+		return nil, false, err
+	}
 	if s, err = e.session(ctx, p, v); s != nil {
 		s.origin = home.OriginAdded // you added it: it sends its edits
 	}
 	return s, created, err
+}
+
+// checkoutEnv returns the vault the checkout at root uses in dev's project:
+// the environment it's on, or for a checkout new to this machine the one it
+// should have (env.go).
+func (e *Engine) checkoutEnv(ctx context.Context, dev *Vault, root string) (*Vault, error) {
+	if len(dev.Environments().Envs) == 0 {
+		return dev, nil
+	}
+	co, err := e.Home.LoadCheckout(root)
+	if err != nil {
+		return nil, err
+	}
+	if co != nil && co.VaultID == dev.ID {
+		return dev, nil
+	}
+	if co != nil {
+		for _, en := range dev.Environments().Envs {
+			if en.Vault != co.VaultID {
+				continue
+			}
+			v, err := e.EnvVaultHere(ctx, dev, en.Name)
+			if errors.Is(err, ErrNoAccess) {
+				// No longer readable here: the checkout starts over on
+				// development (its files are merged, not overwritten).
+				return dev, nil
+			}
+			return v, err
+		}
+		if co.ProjectID != dev.ProjectID {
+			return dev, nil // another project's checkout before
+		}
+	}
+	c, err := e.chooseEnv(ctx, dev, root, co, func(name string) (*Vault, error) { return e.EnvVaultHere(ctx, dev, name) })
+	if err != nil {
+		return nil, err
+	}
+	return c.vault, nil
 }
 
 func (e *Engine) session(ctx context.Context, p *project.Project, v *Vault) (*Session, error) {
@@ -218,8 +270,17 @@ func (e *Engine) session(ctx context.Context, p *project.Project, v *Vault) (*Se
 		}
 		co = &home.Checkout{Root: p.Root, ProjectID: p.ID, VaultID: v.ID, Files: map[string]*home.FileState{}}
 	}
-	s := &Session{e: e, Project: p, Vault: v, Shared: v, co: co, replaces: replaces}
+	if co.VaultID == v.ID && v.Kind == kindEnvironment {
+		co.Env = v.Environment
+	}
+	s := &Session{e: e, Project: p, Vault: v, Shared: v, co: co, replaces: replaces, envVaults: map[string]*Vault{}}
+	if s.Dev, err = e.projectOf(ctx, v); err != nil {
+		return nil, err
+	}
 	if err := s.enterTeam(ctx); err != nil {
+		return nil, err
+	}
+	if err := s.chooseEnv(ctx); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -524,8 +585,26 @@ func (s *Session) lock(ctx context.Context) (func(), error) {
 	return release, nil
 }
 
-// Pull brings every file up to date (see pullOne).
-func (s *Session) Pull(ctx context.Context) ([]Change, error) { return s.pull(ctx, false) }
+// Pull gives the checkout the environment it should have, if it can
+// (SwitchEnv), then brings every file up to date (see pullOne).
+func (s *Session) Pull(ctx context.Context) ([]Change, error) {
+	if s.e.Config.InjectOnly() {
+		return s.pull(ctx, false)
+	}
+	var out []Change
+	c, err := s.SwitchEnv(ctx, false)
+	var held *EnvHeldError
+	switch {
+	case errors.As(err, &held):
+		out = append(out, Change{Action: "held", Detail: held.Error()})
+	case err != nil:
+		return nil, err
+	case c != nil:
+		out = append(out, *c)
+	}
+	more, err := s.pull(ctx, false)
+	return append(out, more...), err
+}
 
 // AutoPull is Pull for unattended use (the daemon): a file this checkout has
 // never had is only written if git ignores it there, so the daemon never

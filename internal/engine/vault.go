@@ -45,6 +45,10 @@ type projectMeta struct {
 	// Shared is, for Kind "personal", the shared vault whose values this
 	// one keeps for its account (personal.go).
 	Shared string `json:"shared,omitempty"`
+	// Env and Of are, for Kind "environment", its name and the project's
+	// own vault, which lists the project's environments (env.go).
+	Env string `json:"env,omitempty"`
+	Of  string `json:"of,omitempty"`
 }
 
 // Version is one decrypted log entry. Content lives in memory only.
@@ -74,6 +78,9 @@ type Vault struct {
 	// Shared is, for a personal vault, the shared project vault it holds
 	// this account's own values for (personal.go).
 	Shared string
+	// Env and EnvOf are, for an environment's vault, its name and the
+	// project's own vault (env.go).
+	Environment, EnvOf string
 	// Withheld lists machines that have seen more of this vault than the
 	// relay gave us. Empty when offline (nothing to compare against).
 	Withheld []Lag
@@ -100,6 +107,7 @@ type Vault struct {
 	latest   map[string]*Version
 	pol      policyState
 	mem      memberState
+	envs     envState
 }
 
 // Head returns the newest log seq.
@@ -427,12 +435,16 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 		if ver.Path == membersPath {
 			v.applyMembers(ver, h.Account)
 		}
+		if ver.Path == envsPath {
+			v.applyEnvs(ver, h.Account)
+		}
 		if ver.Path == projectMetaPath && ver.Op == vaultlog.OpPut {
 			// The project's name, here rather than after opening so a
 			// refresh picks up a move made on another machine.
 			var m projectMeta
 			if json.Unmarshal(ver.Content, &m) == nil && (m.ProjectID != "" || m.Kind != "") {
 				v.ProjectID, v.Formerly, v.Kind, v.Deleted, v.Shared = m.ProjectID, m.Formerly, m.Kind, m.Deleted, m.Shared
+				v.Environment, v.EnvOf = m.Env, m.Of
 			}
 		}
 	}

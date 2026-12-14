@@ -332,6 +332,9 @@ func (e *Engine) grant(ctx context.Context, d pcrypto.DevicePublic, only map[str
 		if v.Personal() {
 			id = v.Shared // goes with its project
 		}
+		if v.IsEnvironment() {
+			id = v.EnvOf // goes with its project
+		}
 		if only != nil && !only[id] {
 			if err := v.setAccess(ctx, func(cur []string) []string {
 				return slices.DeleteFunc(cur, func(id string) bool { return id == d.ID })
@@ -339,6 +342,9 @@ func (e *Engine) grant(ctx context.Context, d pcrypto.DevicePublic, only map[str
 				return n, err
 			}
 			continue
+		}
+		if v.IsEnvironment() {
+			continue // its project gives it (GiveAccess)
 		}
 		if err := e.GiveAccess(ctx, v, d); err != nil {
 			return n, err

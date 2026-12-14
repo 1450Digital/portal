@@ -198,7 +198,36 @@ func (e *Engine) GiveAccess(ctx context.Context, v *Vault, d pcrypto.DevicePubli
 	if err := v.setAccess(ctx, func(cur []string) []string { return append(cur, d.ID) }); err != nil {
 		return err
 	}
-	return e.inheritFollowers(ctx, v, d.ID)
+	if err := e.inheritFollowers(ctx, v, d.ID); err != nil {
+		return err
+	}
+	return e.eachEnv(ctx, v, func(ev *Vault) error {
+		if slices.Contains(ev.Access(), d.ID) {
+			return nil
+		}
+		return e.GiveAccess(ctx, ev, d)
+	})
+}
+
+// eachEnv runs fn on every environment of the project v (none if v is
+// itself an environment's vault).
+func (e *Engine) eachEnv(ctx context.Context, v *Vault, fn func(*Vault) error) error {
+	if v.Kind != "" {
+		return nil
+	}
+	for _, en := range v.Environments().Envs {
+		ev, err := e.EnvVault(ctx, v, en.Name)
+		if errors.Is(err, ErrNoAccess) {
+			continue // a machine that runs it moves it along
+		}
+		if err != nil {
+			return err
+		}
+		if err := fn(ev); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // grantKeys hands d every key of v this machine holds.
@@ -237,6 +266,14 @@ func (e *Engine) RemoveAccess(ctx context.Context, v *Vault, d pcrypto.DevicePub
 				return err
 			}
 		}
+	}
+	if err := e.eachEnv(ctx, v, func(ev *Vault) error {
+		if !slices.Contains(ev.Access(), d.ID) {
+			return nil
+		}
+		return e.RemoveAccess(ctx, ev, d)
+	}); err != nil {
+		return err
 	}
 	_, err := v.rotate(ctx,
 		func() bool { return slices.Contains(v.Access(), d.ID) },

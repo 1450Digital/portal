@@ -43,6 +43,7 @@ func NewRootCommand() *cobra.Command {
 		newTeamCommand(),
 		newResolveCommand(),
 		newKeepCommand(),
+		newEnvCommand(),
 		newUnkeepCommand(),
 		newUndoCommand(),
 		newLogCommand(),
