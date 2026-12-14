@@ -186,8 +186,17 @@ func (e *Engine) GiveAccess(ctx context.Context, v *Vault, d pcrypto.DevicePubli
 		}
 	}
 	if !v.Mine() {
-		// A teammate's project: every machine of a member holds it.
-		return e.grantKeys(ctx, v, d)
+		// A teammate's project: every machine of a member holds it, and
+		// the environments the member reads.
+		if err := e.grantKeys(ctx, v, d); err != nil {
+			return err
+		}
+		return e.eachEnv(ctx, v, func(ev *Vault) error {
+			if slices.Contains(ev.Access(), d.ID) {
+				return nil
+			}
+			return e.GiveAccess(ctx, ev, d)
+		})
 	}
 	if err := e.mayAdmin(v); err != nil {
 		return err
@@ -202,8 +211,8 @@ func (e *Engine) GiveAccess(ctx context.Context, v *Vault, d pcrypto.DevicePubli
 		return err
 	}
 	return e.eachEnv(ctx, v, func(ev *Vault) error {
-		if slices.Contains(ev.Access(), d.ID) {
-			return nil
+		if slices.Contains(ev.Access(), d.ID) || (v.Environments().entry(ev.Environment).Restricted && !IsRecoveryKit(d)) {
+			return nil // a restricted one goes to the machines chosen (`--env`), and the recovery kit
 		}
 		return e.GiveAccess(ctx, ev, d)
 	})

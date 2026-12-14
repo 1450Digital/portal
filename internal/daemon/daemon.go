@@ -58,7 +58,10 @@ type Daemon struct {
 	// For branch watching (watchBranches), by checkout root: the
 	// environment wanted at the last tick, why a switch is held, and when
 	// each checkout last switched.
-	wantSeen    map[string]string
+	wantSeen map[string]string
+	// envTeams is, per project, EnvTeamMark when its environments' member
+	// lists were last brought in line with its team.
+	envTeams    map[string]string
 	envHeld     map[string]string
 	envSwitched map[string]time.Time
 	pending     map[string]string // root/path -> content hash seen last tick
@@ -200,6 +203,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.synced = map[string]string{}
 	d.invites = map[string]*TeamInvite{}
 	d.wantSeen, d.envHeld, d.envSwitched = map[string]string{}, map[string]string{}, map[string]time.Time{}
+	d.envTeams = map[string]string{}
 	d.sessions, d.pending, d.last, d.kick = map[string]*engine.Session{}, map[string]string{}, map[string]string{}, make(chan struct{}, 1)
 	d.init()
 
@@ -384,6 +388,9 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 	if errors.Is(err, engine.ErrSwitched) {
 		return st // noticeCheckouts reopens it on the next tick
 	}
+	if err == nil {
+		d.syncEnvTeams(ctx, s)
+	}
 	if errors.Is(err, engine.ErrOutOfTeam) {
 		return d.outOfTeam(co, err)
 	}
@@ -396,6 +403,9 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 	}
 	if files, serr := s.Status(); serr == nil {
 		st.Files = files
+	}
+	if eerr := s.EnvErr(); eerr != nil && st.Error == "" {
+		st.Error = eerr.Error()
 	}
 	st.Sends = s.Sends()
 	if s.HasEnvs() {
@@ -415,6 +425,25 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 		}
 	}
 	return st
+}
+
+// syncEnvTeams brings the environments of s's project in line with its
+// team when the team or the environments changed: after a change made on
+// another machine, or by an older client that knows nothing of them.
+func (d *Daemon) syncEnvTeams(ctx context.Context, s *engine.Session) {
+	dev := s.Dev
+	if dev == nil || !dev.Manages() || !s.HasEnvs() {
+		return
+	}
+	mark := dev.EnvTeamMark()
+	if d.envTeams[dev.ID] == mark {
+		return
+	}
+	if err := d.e.SyncEnvTeams(ctx, dev); err != nil {
+		d.Log.Warn("environments' teams", "project", dev.ProjectID, "err", err)
+		return
+	}
+	d.envTeams[dev.ID] = mark
 }
 
 // watchBranches switches a checkout's files to the environment its branch

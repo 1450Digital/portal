@@ -537,6 +537,9 @@ the current environment.`,
 			} else {
 				// The environment the branch gives, read when the command
 				// starts: switch first if nothing would be lost.
+				if err := s.EnvErr(); err != nil {
+					return err
+				}
 				if s.NeedsSwitch() {
 					var held *engine.EnvHeldError
 					if _, serr := s.SwitchEnv(cmd.Context(), false); errors.As(serr, &held) {

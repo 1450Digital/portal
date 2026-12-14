@@ -205,7 +205,7 @@ func (d *Daemon) rotateAfterRevoke(ctx context.Context) {
 	if last <= d.rotatedThrough {
 		return
 	}
-	vs, err := d.e.ReadableVaults(ctx)
+	vs, err := d.e.KeyedVaults(ctx)
 	if err != nil {
 		d.Log.Warn("rotating after a revoke", "err", err)
 		return

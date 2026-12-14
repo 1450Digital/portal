@@ -60,6 +60,9 @@ type Session struct {
 	// environment vaults opened for it (nil: this machine can't read it).
 	want      EnvChoice
 	envVaults map[string]*Vault
+	// envLost: this account was taken out of the environment the checkout
+	// is on (Session.refresh).
+	envLost bool
 }
 
 // ErrSwitched: another process moved this checkout to a different project
@@ -588,6 +591,19 @@ func (s *Session) lock(ctx context.Context) (func(), error) {
 // Pull gives the checkout the environment it should have, if it can
 // (SwitchEnv), then brings every file up to date (see pullOne).
 func (s *Session) Pull(ctx context.Context) ([]Change, error) {
+	// What the project's environments and this account's place in them
+	// are now, and the branch: then which environment, then the files.
+	if s.HasEnvs() || s.Shared.IsEnvironment() {
+		if err := s.refresh(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.Rechoose(ctx); err != nil {
+		return nil, err
+	}
+	if err := s.EnvErr(); err != nil {
+		return nil, err
+	}
 	if s.e.Config.InjectOnly() {
 		return s.pull(ctx, false)
 	}

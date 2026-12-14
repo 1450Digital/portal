@@ -16,9 +16,9 @@ import (
 )
 
 func newAccessCommand() *cobra.Command {
-	var name string
+	var name, envName string
 	cmd := &cobra.Command{
-		Use:   "access [add|remove <machine>] [settle all|<machine>...]",
+		Use:   "access [add|remove <machine>] [settle all|<machine>...] [--env <environment>]",
 		Short: "See or change which machines can read this project, and who settles its conflicts",
 		Long: `List the machines that can read this project, or change them:
 
@@ -34,7 +34,11 @@ can change any of this (` + "`portal device role`" + `).
 
 A machine you remove keeps what it could already read, but sees nothing
 written from now on: the project moves to a new key it doesn't get. Change
-secrets it has seen where they come from.`,
+secrets it has seen where they come from.
+
+Each environment has its own machines and rules: --env production changes
+production's (by default, those of the environment this checkout has). A
+restricted environment starts on the machine that made it only.`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, out := cmd.Context(), cmd.OutOrStdout()
@@ -43,8 +47,17 @@ secrets it has seen where they come from.`,
 				return err
 			}
 			e := s.Engine()
+			target, label := s.Shared, s.Project.Name()
+			if envName != "" {
+				if target, err = e.EnvVault(ctx, s.Dev, envName); err != nil {
+					return err
+				}
+			}
+			if target.IsEnvironment() || s.HasEnvs() {
+				label += " (" + target.EnvName() + ")"
+			}
 			if len(args) == 0 {
-				has, pol := s.Shared.Access(), s.Shared.Policy()
+				has, pol := target.Access(), target.Policy()
 				tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 				for _, d := range e.Chain.Devices() {
 					mark, role, note := "–", "", ""
@@ -56,7 +69,7 @@ secrets it has seen where they come from.`,
 					case engine.IsRecoveryKit(d):
 						note = "recovery kit"
 					case !reads:
-					case pol.Follower(d.ID) || (d.ID == e.Device.ID() && e.Follows(s.Shared)):
+					case pol.Follower(d.ID) || (d.ID == e.Device.ID() && e.Follows(target)):
 						role = "follower"
 					case pol.MaySettle(d.ID):
 						role = "source · settles"
@@ -68,14 +81,14 @@ secrets it has seen where they come from.`,
 					}
 					fmt.Fprintf(tw, "  %s %s\t%s\t%s\t%s\n", mark, d.Name, d.ID[:8], role, note)
 				}
-				fmt.Fprintf(out, "%s can be read by:\n", s.Project.Name())
+				fmt.Fprintf(out, "%s can be read by:\n", label)
 				if err := tw.Flush(); err != nil {
 					return err
 				}
-				if by, at := s.Shared.PolicySetBy(); by != "" {
-					fmt.Fprintf(out, "Rules last set by %s, %s.\n", s.Shared.DeviceName(by), at.Local().Format("2 Jan 15:04"))
+				if by, at := target.PolicySetBy(); by != "" {
+					fmt.Fprintf(out, "Rules last set by %s, %s.\n", target.DeviceName(by), at.Local().Format("2 Jan 15:04"))
 				}
-				if n := len(s.Shared.IgnoredPolicy()); n > 0 {
+				if n := len(target.IgnoredPolicy()); n > 0 {
 					fmt.Fprintf(out, "Ignored %d change(s) a follower made to them without the right to.\n", n)
 				}
 				return nil
@@ -94,17 +107,17 @@ secrets it has seen where they come from.`,
 						ids = append(ids, d.ID)
 					}
 				}
-				if err := e.SetSettlers(ctx, s.Shared, ids); err != nil {
+				if err := e.SetSettlers(ctx, target, ids); err != nil {
 					return err
 				}
 				if len(ids) == 0 {
-					fmt.Fprintf(out, "✓ Every machine that sends can settle %s's conflicts.\n", s.Project.Name())
+					fmt.Fprintf(out, "✓ Every machine that sends can settle %s's conflicts.\n", label)
 				} else {
 					verb := "settle"
 					if len(ids) == 1 {
 						verb = "settles"
 					}
-					fmt.Fprintf(out, "✓ Only %s %s %s's conflicts with their own value.\n", strings.Join(args[1:], ", "), verb, s.Project.Name())
+					fmt.Fprintf(out, "✓ Only %s %s %s's conflicts with their own value.\n", strings.Join(args[1:], ", "), verb, label)
 				}
 				return nil
 			}
@@ -115,30 +128,31 @@ secrets it has seen where they come from.`,
 			if err != nil {
 				return err
 			}
-			has := slices.Contains(s.Shared.Access(), d.ID)
+			has := slices.Contains(target.Access(), d.ID)
 			if args[0] == "add" {
 				if has {
-					fmt.Fprintf(out, "%s can already read %s.\n", d.Name, s.Project.Name())
+					fmt.Fprintf(out, "%s can already read %s.\n", d.Name, label)
 					return nil
 				}
-				if err := e.GiveAccess(ctx, s.Shared, d); err != nil {
+				if err := e.GiveAccess(ctx, target, d); err != nil {
 					return err
 				}
-				fmt.Fprintf(out, "✓ %s can now read %s, and its history.\n", d.Name, s.Project.Name())
+				fmt.Fprintf(out, "✓ %s can now read %s, and its history.\n", d.Name, label)
 				return nil
 			}
 			if !has {
-				fmt.Fprintf(out, "%s can't read %s: nothing to remove.\n", d.Name, s.Project.Name())
+				fmt.Fprintf(out, "%s can't read %s: nothing to remove.\n", d.Name, label)
 				return nil
 			}
-			if err := e.RemoveAccess(ctx, s.Shared, d); err != nil {
+			if err := e.RemoveAccess(ctx, target, d); err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "✓ %s no longer gets %s. It keeps what it could already read: change those secrets where they come from if that matters.\n", d.Name, s.Project.Name())
+			fmt.Fprintf(out, "✓ %s no longer gets %s. It keeps what it could already read: change those secrets where they come from if that matters.\n", d.Name, label)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
+	cmd.Flags().StringVar(&envName, "env", "", "an environment of the project, not the one this checkout has")
 	return cmd
 }
 
@@ -200,12 +214,12 @@ stays on the relay, unreadable to it.`,
 			if err != nil {
 				return err
 			}
-			files := s.Shared.Paths()
+			files := s.Dev.Paths()
 			if !yes && !confirm(out, bufio.NewReader(cmd.InOrStdin()),
 				fmt.Sprintf("Delete %s from Portal for all your machines (%d %s: %s)?", s.Project.ID, len(files), plural(len(files), "file", "files"), strings.Join(files, ", "))) {
 				return errors.New("nothing deleted")
 			}
-			if err := s.Engine().DeleteProject(ctx, s.Shared); err != nil {
+			if err := s.Engine().DeleteProject(ctx, s.Dev); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "Deleted %s from Portal. Its files on disk stay where they are.\n", path.Base(s.Project.ID))

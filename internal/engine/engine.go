@@ -41,6 +41,9 @@ type Engine struct {
 	Now    func() time.Time
 	// peers are teammates' verified chains (peers.go).
 	peers peerSet
+	// envAdmins are, per environment vault, its project's admins as this
+	// machine last read them (envteam.go).
+	envAdmins vouchers
 	// Offline, if set, is why the relay couldn't be reached: the engine is
 	// working from its verified local cache, which may be out of date.
 	Offline error

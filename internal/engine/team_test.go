@@ -45,7 +45,7 @@ func invite(t *testing.T, ctx context.Context, owner, mate *machine, role string
 	done := make(chan res, 1)
 	s := owner.session(ctx)
 	go func() {
-		m, err := owner.e.Invite(ctx, s.Shared, InviteOptions{Role: role, Name: "Mo", ShowCode: func(c string) { codes <- c }})
+		m, err := owner.e.Invite(ctx, s.Dev, InviteOptions{Role: role, Name: "Mo", ShowCode: func(c string) { codes <- c }})
 		done <- res{m, err}
 	}()
 	var code string

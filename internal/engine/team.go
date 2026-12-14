@@ -68,6 +68,10 @@ type Member struct {
 	// box with an account of its own, a reader that only injects. Any
 	// admin removes it like a member.
 	Service bool `json:"service,omitempty"`
+	// Envs, for a service machine, are the environments it was invited to
+	// (E1b): it reads those and development, and no other. Empty: like
+	// any member.
+	Envs []string `json:"envs,omitempty"`
 }
 
 type memberList struct {
@@ -145,7 +149,7 @@ func (v *Vault) manages(account string) bool {
 // this account met through the invite code, counts as running the team
 // until a member list is in force; from then on the list decides.
 func (v *Vault) vouchedFor(account string) bool {
-	return v.vouched != "" && account == v.vouched && v.mem.by == ""
+	return account != "" && v.mem.by == "" && (account == v.vouched || slices.Contains(v.vouchers, account))
 }
 
 // Manages reports whether this account runs the team: the owner or an admin.
@@ -242,8 +246,11 @@ func (v *Vault) accountName(account string) string {
 // accounts are the accounts whose machines may write the vault now.
 func (v *Vault) accounts() []string {
 	out := []string{v.owner()}
-	if v.vouched != "" && v.mem.by == "" {
-		out = append(out, v.vouched)
+	if v.mem.by == "" {
+		if v.vouched != "" {
+			out = append(out, v.vouched)
+		}
+		out = append(out, v.vouchers...)
 	}
 	for _, m := range v.mem.list.Members {
 		out = append(out, m.Account)
@@ -258,6 +265,9 @@ type InviteOptions struct {
 	Role string // RoleWriter or RoleReader
 	// Service invites a team-owned machine: always a reader.
 	Service bool
+	// Envs, for a service machine, are the environments it reads besides
+	// development (E1b); empty, every open one.
+	Envs []string
 	// Name is what the owner calls themself, shown to the team.
 	Name string
 	// ShowCode is called with the code to send the teammate.
@@ -283,6 +293,14 @@ func (e *Engine) Invite(ctx context.Context, v *Vault, o InviteOptions) (Member,
 	}
 	if o.Role != RoleWriter && o.Role != RoleReader {
 		return none, fmt.Errorf("unknown role %q: writer or reader", o.Role)
+	}
+	if len(o.Envs) > 0 && !o.Service {
+		return none, errors.New("only a service machine is invited to chosen environments: grant a person a restricted one with `portal env grant`")
+	}
+	for _, en := range o.Envs {
+		if v.Environments().entry(en) == nil {
+			return none, fmt.Errorf("%s has no environment called %s", v.ProjectID, en)
+		}
 	}
 	words, err := pairing.NewWords()
 	if err != nil {
@@ -352,7 +370,7 @@ func (e *Engine) Invite(ctx context.Context, v *Vault, o InviteOptions) (Member,
 	}
 	// The answer is sealed with the code, so this is the account of whoever
 	// entered it: pin it.
-	m := Member{Account: ans.Account, Name: cmp.Or(strings.TrimSpace(ans.Name), short(ans.Account)), Role: o.Role, Service: o.Service}
+	m := Member{Account: ans.Account, Name: cmp.Or(strings.TrimSpace(ans.Name), short(ans.Account)), Role: o.Role, Service: o.Service, Envs: o.Envs}
 	step := func(ctx context.Context) error {
 		if err := v.refresh(ctx); err != nil {
 			return err
@@ -432,7 +450,10 @@ func (e *Engine) addMember(ctx context.Context, v *Vault, m Member, ownerName st
 	}); err != nil {
 		return err
 	}
-	return v.reseal(ctx)
+	if err := v.reseal(ctx); err != nil {
+		return err
+	}
+	return e.syncEnvTeams(ctx, v)
 }
 
 // setMembers rewrites the member list as change returns it.
@@ -748,7 +769,10 @@ func (e *Engine) SetRole(ctx context.Context, v *Vault, who, role string) (Membe
 			return m, err
 		}
 	}
-	return m, v.setMembers(ctx, change)
+	if err := v.setMembers(ctx, change); err != nil {
+		return m, err
+	}
+	return m, e.syncEnvTeams(ctx, v)
 }
 
 // RemoveMember takes a member out of the project: their account loses
@@ -782,7 +806,7 @@ func (e *Engine) RemoveMember(ctx context.Context, v *Vault, who string) (Member
 	if _, err := v.rotate(ctx, gone, v.Access); err != nil {
 		return m, nil, err
 	}
-	return m, v.readable(), nil
+	return m, v.readable(), e.syncEnvTeams(ctx, v)
 }
 
 // readable lists what a member could read: the keys of every .env file, and

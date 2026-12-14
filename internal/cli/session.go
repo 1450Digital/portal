@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,7 +54,7 @@ func brokerStore() (*broker.Store, error) {
 }
 
 func newSessionNewCommand() *cobra.Command {
-	var name, project string
+	var name, project, envName string
 	var keys, reveal, files []string
 	var ttl time.Duration
 	cmd := &cobra.Command{
@@ -73,7 +74,11 @@ func newSessionNewCommand() *cobra.Command {
 			if len(rel) == 0 {
 				rel = engine.DefaultEnvFiles
 			}
-			env, used := s.Vault.Env(rel)
+			src, err := s.EnvSource(ctx, envName)
+			if err != nil {
+				return err
+			}
+			env, used := src.Env(rel)
 			if len(used) == 0 {
 				return fmt.Errorf("none of %s is on Portal for this project: pick files with --file", strings.Join(rel, ", "))
 			}
@@ -95,7 +100,7 @@ func newSessionNewCommand() *cobra.Command {
 				return err
 			}
 			sess, token, err := st.Create(ctx, broker.Session{
-				Name: name, ProjectID: s.Project.ID, VaultID: s.Vault.ID, Files: used, Keys: keys, Reveal: reveal,
+				Name: name, ProjectID: s.Project.ID, VaultID: src.ID, Files: used, Keys: keys, Reveal: reveal,
 			}, ttl)
 			if err != nil {
 				return err
@@ -108,7 +113,11 @@ func newSessionNewCommand() *cobra.Command {
 			if label == "" {
 				label = sess.ID
 			}
-			fmt.Fprintf(out, "Session %s: %d %s of %s, until %s.", label, n, plural(n, "key", "keys"), path.Base(sess.ProjectID), sess.Expires.Local().Format("Jan 2 15:04"))
+			of := path.Base(sess.ProjectID)
+			if s.HasEnvs() {
+				of += " (" + cmp.Or(envName, s.EnvName()) + ")"
+			}
+			fmt.Fprintf(out, "Session %s: %d %s of %s, until %s.", label, n, plural(n, "key", "keys"), of, sess.Expires.Local().Format("Jan 2 15:04"))
 			if len(reveal) > 0 {
 				fmt.Fprintf(out, " It may read %s.", strings.Join(reveal, ", "))
 			} else {
@@ -138,6 +147,7 @@ The token is shown once. Give it to the agent:
 	}
 	cmd.Flags().StringVar(&name, "name", "", "a name for the session, like the agent's")
 	cmd.Flags().StringVar(&project, "project", "", "project name, if the repo has no git remote")
+	cmd.Flags().StringVar(&envName, "env", "", "an environment's values, not this checkout's (the session keeps it, whatever the branch)")
 	cmd.Flags().StringSliceVar(&keys, "keys", nil, "only these keys (default: every key in the files)")
 	cmd.Flags().StringSliceVar(&reveal, "reveal", nil, "keys whose value the agent may read")
 	cmd.Flags().StringArrayVarP(&files, "file", "f", nil, "env files (repeatable; default .env, then .env.local)")

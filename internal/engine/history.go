@@ -241,6 +241,20 @@ func (e *Engine) ReadableVaults(ctx context.Context) ([]*Vault, error) {
 	return out, err
 }
 
+// KeyedVaults returns the projects and environments this machine can read:
+// the vaults a revocation moves to a new key (personal copies are each
+// account's own, and move with its own revocations).
+func (e *Engine) KeyedVaults(ctx context.Context) ([]*Vault, error) {
+	all, err := e.openVaults(ctx)
+	var out []*Vault
+	for _, v := range all {
+		if (v.Kind == "" || v.Kind == kindEnvironment) && !v.Deleted {
+			out = append(out, v)
+		}
+	}
+	return out, err
+}
+
 // openVaults opens every vault this machine holds a key for.
 func (e *Engine) openVaults(ctx context.Context) ([]*Vault, error) {
 	var ids []string
@@ -259,9 +273,18 @@ func (e *Engine) openVaults(ctx context.Context) ([]*Vault, error) {
 		return nil, err
 	}
 	var out []*Vault
-	for _, id := range ids {
+	var failed []string
+	for i := 0; i < len(ids); i++ {
+		id := ids[i]
 		v, err := e.OpenVault(ctx, id)
 		if errors.Is(err, ErrNoAccess) {
+			continue
+		}
+		if err != nil && !slices.Contains(failed, id) {
+			// Maybe an environment of a project not read yet (noteEnvs):
+			// once more, after the rest.
+			failed = append(failed, id)
+			ids = append(ids, id)
 			continue
 		}
 		if err != nil {

@@ -49,6 +49,9 @@ type EnvEntry struct {
 	Vault string `json:"vault"`
 	// From is the environment it was copied from when made ("" if empty).
 	From string `json:"from,omitempty"`
+	// Restricted: read by the owner, the admins and those granted, not by
+	// everyone in the project (E1b).
+	Restricted bool `json:"restricted,omitempty"`
 }
 
 // BranchRule maps branches matching Pattern (a name, or a glob where *
@@ -126,18 +129,13 @@ func (v *Vault) IsEnvironment() bool { return v.Kind == kindEnvironment }
 
 var envNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 
-// ErrEnvTeams: environments on shared projects come with E1b.
-var ErrEnvTeams = errors.New("environments on a project shared with other people aren't built yet (E1b): for now they work on projects only you use")
-
-// mayChangeEnvs checks that this machine may change dev's environments.
+// mayChangeEnvs checks that this machine may change dev's environments:
+// it belongs to the owner or an admin, and sends.
 func (e *Engine) mayChangeEnvs(dev *Vault) error {
 	if dev.Kind != "" || dev.Deleted {
 		return errors.New("not a project")
 	}
-	if dev.everShared() || !dev.Mine() {
-		return ErrEnvTeams
-	}
-	return e.mayAdmin(dev)
+	return e.mayRun(dev)
 }
 
 // setEnvs writes dev's environment list as change(current) returns it.
@@ -169,6 +167,9 @@ type AddEnvOptions struct {
 	// it with no files.
 	From  string
 	Empty bool
+	// Restricted: read by the owner, the admins and those granted, and
+	// at first by this machine only of the owner's.
+	Restricted bool
 }
 
 // AddEnv makes a new environment of dev's project: a vault read by the
@@ -177,6 +178,10 @@ type AddEnvOptions struct {
 func (e *Engine) AddEnv(ctx context.Context, dev *Vault, name string, o AddEnvOptions) (*Vault, error) {
 	if err := e.mayChangeEnvs(dev); err != nil {
 		return nil, err
+	}
+	if !dev.Mine() {
+		// The relay files a vault under the account that makes it.
+		return nil, fmt.Errorf("only %s adds environments: they're vaults %s's account holds", dev.accountName(dev.owner()), dev.accountName(dev.owner()))
 	}
 	if !envNamePattern.MatchString(name) {
 		return nil, fmt.Errorf("%q isn't a usable environment name: lowercase letters, digits and dashes, starting with a letter", name)
@@ -191,12 +196,28 @@ func (e *Engine) AddEnv(ctx context.Context, dev *Vault, name string, o AddEnvOp
 			return nil, err
 		}
 	}
-	v, err := e.createVault(ctx, projectMeta{Kind: kindEnvironment, ProjectID: dev.ProjectID, Env: name, Of: dev.ID}, dev.Access())
+	// This account's machines that read the project, or for a restricted
+	// one this machine; teammates' come with the member list.
+	to := e.ownDevices(dev.Access())
+	if o.Restricted {
+		// This machine, and the recovery kit, which holds everything so
+		// it can bring it all back.
+		to = slices.DeleteFunc(to, func(id string) bool {
+			d, _ := e.Chain.Device(id)
+			return id != e.Device.ID() && !IsRecoveryKit(d)
+		})
+	}
+	v, err := e.createVault(ctx, projectMeta{Kind: kindEnvironment, ProjectID: dev.ProjectID, Env: name, Of: dev.ID}, to)
 	if err != nil {
 		return nil, err
 	}
 	if p := dev.Policy(); len(p.Followers) > 0 || len(p.Settlers) > 0 {
 		if err := e.setPolicy(ctx, v, func(Policy) Policy { return p }); err != nil {
+			return nil, err
+		}
+	}
+	if dev.everShared() {
+		if err := e.applyEnvTeam(ctx, dev, v, envReaders(dev, EnvEntry{Name: name, Restricted: o.Restricted}, memberList{})); err != nil {
 			return nil, err
 		}
 	}
@@ -217,7 +238,7 @@ func (e *Engine) AddEnv(ctx context.Context, dev *Vault, name string, o AddEnvOp
 		if l.entry(name) != nil {
 			return l, fmt.Errorf("another machine just made an environment called %s", name)
 		}
-		l.Envs = append(l.Envs, EnvEntry{Name: name, Vault: v.ID, From: from})
+		l.Envs = append(l.Envs, EnvEntry{Name: name, Vault: v.ID, From: from, Restricted: o.Restricted})
 		return l, nil
 	})
 	return v, err
@@ -267,7 +288,14 @@ func (e *Engine) EnvVault(ctx context.Context, dev *Vault, name string) (*Vault,
 	if en == nil {
 		return nil, fmt.Errorf("%s has no environment called %s", dev.ProjectID, name)
 	}
+	if o := dev.owner(); o != e.Config.AccountID {
+		e.Client.SetOwner(en.Vault, o) // a teammate's project's
+	}
+	e.setVouchers(en.Vault, dev.mem.list.admins())
 	v, err := e.OpenVault(ctx, en.Vault)
+	if isNotFound(err) || errors.Is(err, ErrOutOfTeam) {
+		return nil, fmt.Errorf("%w: %s's %s environment", ErrNoAccess, dev.ProjectID, name) // not let in
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +310,7 @@ func (e *Engine) EnvVault(ctx context.Context, dev *Vault, name string) (*Vault,
 // even while it still holds the key to what was written before.
 func (e *Engine) EnvVaultHere(ctx context.Context, dev *Vault, name string) (*Vault, error) {
 	v, err := e.EnvVault(ctx, dev, name)
-	if err == nil && v != dev && v.Mine() && !slices.Contains(v.Access(), e.Device.ID()) {
+	if err == nil && v != dev && !slices.Contains(v.Access(), e.Device.ID()) {
 		return nil, ErrNoAccess
 	}
 	return v, err
@@ -316,7 +344,23 @@ type EnvChoice struct {
 	// Wanted, if set, is the environment the branch maps to that this
 	// machine can't read: Name is then development.
 	Wanted string `json:"wanted,omitempty"`
-	vault  *Vault
+	// Err is set instead of falling back on a service machine, which never
+	// gets development in place of the environment chosen.
+	Err   string `json:"error,omitempty"`
+	err   error
+	vault *Vault
+}
+
+// ErrServiceEnv: a service machine can't read the environment chosen, and
+// doesn't fall back to development.
+var ErrServiceEnv = errors.New("this is a service machine, so it doesn't fall back to development")
+
+func (c *EnvChoice) fallBack(service bool) {
+	c.Wanted, c.Name = c.Name, DefaultEnv
+	if service {
+		c.err = fmt.Errorf("%w: %s → %s, which it can't read. Invite it to %s (`portal team invite --service --env %s`), or choose with `portal run --env`", ErrServiceEnv, c.Why, c.Wanted, c.Wanted, c.Wanted)
+		c.Err = c.err.Error()
+	}
 }
 
 // chooseEnv works out the environment for the checkout at root (pin from
@@ -326,9 +370,14 @@ func (e *Engine) chooseEnv(ctx context.Context, dev *Vault, root string, co *hom
 	c := EnvChoice{Name: DefaultEnv}
 	branch, detached, isGit := project.Branch(root)
 	c.Branch = branch
+	service, invited := dev.serviceEnvs(e.Config.AccountID)
 	switch {
 	case co != nil && co.EnvPin != "":
 		c.Name, c.Why = co.EnvPin, "pinned"
+	case service && len(invited) == 1:
+		// A service machine invited to one environment uses it, whatever
+		// the branch.
+		c.Name, c.Why = invited[0], "invited to "+invited[0]
 	case !isGit:
 		c.Why = "no git"
 	case detached:
@@ -346,12 +395,14 @@ func (e *Engine) chooseEnv(ctx context.Context, dev *Vault, root string, co *hom
 	}
 	if l.entry(c.Name) == nil {
 		// The pin or the rule names an environment since removed.
-		c.Wanted, c.Name, c.vault = c.Name, DefaultEnv, dev
+		c.fallBack(service)
+		c.vault = dev
 		return c, nil
 	}
 	v, err := opened(c.Name)
 	if errors.Is(err, ErrNoAccess) {
-		c.Wanted, c.Name, c.vault = c.Name, DefaultEnv, dev
+		c.fallBack(service)
+		c.vault = dev
 		return c, nil
 	}
 	if err != nil {
@@ -378,6 +429,9 @@ func (s *Session) HasEnvs() bool { return s.Dev != nil && len(s.Dev.Environments
 func (s *Session) envOpener(ctx context.Context) func(string) (*Vault, error) {
 	return func(name string) (*Vault, error) {
 		if name == s.Shared.EnvName() {
+			if s.envLost {
+				return nil, ErrNoAccess
+			}
 			return s.Shared, nil
 		}
 		if v, ok := s.envVaults[name]; ok {
@@ -412,6 +466,10 @@ func (s *Session) chooseEnv(ctx context.Context) error {
 	s.want = c
 	return nil
 }
+
+// EnvErr is why this checkout has no environment to use: a service
+// machine that can't read the one chosen (ErrServiceEnv).
+func (s *Session) EnvErr() error { return s.want.err }
 
 // Rechoose reads the checkout's branch again.
 func (s *Session) Rechoose(ctx context.Context) error { return s.chooseEnv(ctx) }
@@ -451,9 +509,6 @@ func (s *Session) SwitchEnv(ctx context.Context, unattended bool) (*Change, erro
 	if !s.NeedsSwitch() {
 		return nil, nil
 	}
-	if s.Team() {
-		return nil, ErrEnvTeams
-	}
 	if project.GitBusy(s.Project.Root) {
 		return nil, nil
 	}
@@ -482,13 +537,28 @@ func (s *Session) SwitchEnv(ctx context.Context, unattended bool) (*Change, erro
 			held.Why = verb(len(held.Files), "has", "have") + " " + from + " edits not sent yet"
 			return nil, held
 		}
+	}
+	// On a team project the checkout syncs with this account's own copy
+	// of the environment (personal.go).
+	src, personal := target, ""
+	if target.everShared() {
+		pv, err := s.e.personalVault(ctx, target, true)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.e.syncPersonal(ctx, target, pv); err != nil {
+			return nil, err
+		}
+		src, personal = pv, pv.ID
+	}
+	if !s.e.Config.InjectOnly() {
 		// A file of the new environment that's on disk but not Portal's
 		// here (someone's own) isn't written over.
-		for _, p := range target.Paths() {
+		for _, p := range src.Paths() {
 			if s.co.Files[p] != nil {
 				continue
 			}
-			if b, err := s.read(p); err == nil && !bytes.Equal(b, render(target.Latest(p).Content, target.layer(p))) {
+			if b, err := s.read(p); err == nil && !bytes.Equal(b, render(src.Latest(p).Content, src.layer(p))) {
 				held.Files = append(held.Files, p)
 			}
 		}
@@ -497,7 +567,7 @@ func (s *Session) SwitchEnv(ctx context.Context, unattended bool) (*Change, erro
 			return nil, held
 		}
 	}
-	co := &home.Checkout{Root: s.co.Root, ProjectID: s.co.ProjectID, VaultID: target.ID, Personal: s.co.Personal,
+	co := &home.Checkout{Root: s.co.Root, ProjectID: s.co.ProjectID, VaultID: target.ID, Personal: personal,
 		Origin: s.co.Origin, EnvPin: s.co.EnvPin, Files: map[string]*home.FileState{}}
 	if target.Kind == kindEnvironment {
 		co.Env = target.Environment
@@ -506,7 +576,7 @@ func (s *Session) SwitchEnv(ctx context.Context, unattended bool) (*Change, erro
 	if !s.e.Config.InjectOnly() {
 		// The old environment's files the new one doesn't have go.
 		for p := range s.co.Files {
-			if l := target.Latest(p); l != nil && l.Op == vaultlog.OpPut {
+			if l := src.Latest(p); l != nil && l.Op == vaultlog.OpPut {
 				continue
 			}
 			in := s.onDisk(p)
@@ -516,21 +586,21 @@ func (s *Session) SwitchEnv(ctx context.Context, unattended bool) (*Change, erro
 				}
 			}
 		}
-		for _, p := range target.Paths() {
+		for _, p := range src.Paths() {
 			in := s.onDisk(p)
 			if !in.onDisk && unattended && !project.Ignored(s.Project.Root, p) {
 				skipped = append(skipped, p)
 				continue
 			}
-			l := target.Latest(p)
-			layer := target.layer(p)
+			l := src.Latest(p)
+			layer := src.layer(p)
 			if err := s.write(in, render(l.Content, layer)); err != nil {
 				return nil, err
 			}
 			co.Files[p] = &home.FileState{Seq: l.Seq, Machine: layerSeq(layer)}
 		}
 	}
-	s.Vault, s.Shared, s.co, s.replaces = target, target, co, ""
+	s.Vault, s.Shared, s.co, s.replaces, s.envLost = src, target, co, "", false
 	if err := s.save(); err != nil {
 		return nil, err
 	}
@@ -580,10 +650,7 @@ func (s *Session) PinEnv(ctx context.Context, env string) error {
 // checkout (machine values included), without touching the disk: for
 // `portal run --env`.
 func (s *Session) EnvValues(ctx context.Context, name string, files []string) (map[string]string, []string, error) {
-	v, err := s.envOpener(ctx)(name)
-	if errors.Is(err, ErrNoAccess) {
-		return nil, nil, fmt.Errorf("this machine can't read %s's %s environment", s.Project.ID, name)
-	}
+	v, err := s.EnvSource(ctx, name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -603,6 +670,30 @@ func (s *Session) EnvValues(ctx context.Context, name string, files []string) (m
 		used = append(used, f)
 	}
 	return env, used, nil
+}
+
+// EnvSource is the vault this checkout reads environment name's values
+// from: the environment's own, or on a team project this account's copy
+// of it. An agent session made for another environment reads it.
+func (s *Session) EnvSource(ctx context.Context, name string) (*Vault, error) {
+	if name == "" || name == s.EnvName() {
+		return s.Vault, nil
+	}
+	v, err := s.envOpener(ctx)(name)
+	if errors.Is(err, ErrNoAccess) {
+		return nil, fmt.Errorf("this machine can't read %s's %s environment", s.Project.ID, name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !v.everShared() {
+		return v, nil
+	}
+	pv, err := s.e.personalVault(ctx, v, true)
+	if err != nil {
+		return nil, err
+	}
+	return pv, s.e.syncPersonal(ctx, v, pv)
 }
 
 // --- comparing environments --------------------------------------------------

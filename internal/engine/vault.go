@@ -102,7 +102,11 @@ type Vault struct {
 	unconfirmed map[uint64]bool
 	// vouched is the admin who invited this account to a teammate's
 	// project (see Vault.vouchedFor).
-	vouched  string
+	vouched string
+	// vouchers, for an environment's vault, are the project's admins when
+	// this machine opened it: they run the environment until its own
+	// member list is in force, as vouched does for a project (envteam.go).
+	vouchers []string
 	versions []*Version // versions[i].Seq == i+1
 	latest   map[string]*Version
 	pol      policyState
@@ -272,7 +276,7 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 			return nil, err
 		}
 	}
-	v := &Vault{ID: id, Owner: owner, vouched: e.Config.InvitedBy[id], e: e, keys: map[uint64]*vault.Key{}, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+	v := &Vault{ID: id, Owner: owner, vouched: e.Config.InvitedBy[id], vouchers: e.vouchersFor(id), e: e, keys: map[uint64]*vault.Key{}, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
 	learned := false
 	for _, g := range grants {
 		k, err := vault.Accept(g, e.Device, e.chains(), 0)
@@ -311,7 +315,7 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 		if err := v.applyOrLearn(ctx, &cache.Entries[i], offline); err != nil {
 			// The local cache no longer verifies (edited on disk, or written
 			// by an older build). Start over from the relay.
-			v = &Vault{ID: id, Owner: owner, vouched: e.Config.InvitedBy[id], e: e, keys: v.keys, unconfirmed: v.unconfirmed, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+			v = &Vault{ID: id, Owner: owner, vouched: e.Config.InvitedBy[id], vouchers: v.vouchers, e: e, keys: v.keys, unconfirmed: v.unconfirmed, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
 			break
 		}
 	}
@@ -331,6 +335,7 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 	if err := v.saveCache(); err != nil {
 		return nil, err
 	}
+	e.noteEnvs(v)
 	return v, nil
 }
 
@@ -565,7 +570,10 @@ func (e *Engine) FindVault(ctx context.Context, projectID string) (*Vault, error
 	if err != nil {
 		return nil, err
 	}
-	for _, info := range vs {
+	var failed []string
+	var firstErr error
+	for i := 0; i < len(vs); i++ {
+		info := vs[i]
 		if known, ok := e.Config.Vaults[info.VaultID]; ok && known != projectID && e.Config.Aliases[projectID] != info.VaultID {
 			continue
 		}
@@ -574,7 +582,15 @@ func (e *Engine) FindVault(ctx context.Context, projectID string) (*Vault, error
 			continue
 		}
 		if err != nil {
-			return nil, err
+			if !slices.Contains(failed, info.VaultID) {
+				// Maybe an environment of a project not read yet, whose
+				// admins it needs (noteEnvs): once more, after the rest.
+				failed = append(failed, info.VaultID)
+				vs = append(vs, info)
+				continue
+			}
+			firstErr = cmpOr(firstErr, err)
+			continue
 		}
 		if err := e.remember(v); err != nil {
 			return nil, err
@@ -583,7 +599,7 @@ func (e *Engine) FindVault(ctx context.Context, projectID string) (*Vault, error
 			return v, nil
 		}
 	}
-	return nil, nil
+	return nil, firstErr
 }
 
 // Answers reports whether projectID names this vault's project, now or

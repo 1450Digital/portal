@@ -47,7 +47,7 @@ when you run ` + "`portal share`" + `.`,
 			if err != nil {
 				return err
 			}
-			v := s.Shared
+			v := s.Dev
 			members := v.Members()
 			if len(members) == 0 {
 				fmt.Fprintf(out, "%s isn't shared with anyone. To share it: portal team invite --role writer\n", s.Project.Name())
@@ -68,6 +68,9 @@ when you run ` + "`portal share`" + `.`,
 				role := m.Role
 				if m.Service {
 					role = "service"
+					if len(m.Envs) > 0 {
+						role += " · " + strings.Join(m.Envs, ", ")
+					}
 				}
 				fmt.Fprintf(tw, "  %s\t%s\t%s\n", name, role, m.Account[:8])
 			}
@@ -99,6 +102,7 @@ func personName() string {
 func newTeamInviteCommand(project *string) *cobra.Command {
 	var role, name string
 	var service bool
+	var envs []string
 	cmd := &cobra.Command{
 		Use:   "invite",
 		Short: "Share this project with someone else's account",
@@ -118,8 +122,8 @@ history, and never your machines' own values.`,
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Minute)
 			defer cancel()
-			m, err := s.Engine().Invite(ctx, s.Shared, engine.InviteOptions{
-				Role: role, Name: name, Service: service,
+			m, err := s.Engine().Invite(ctx, s.Dev, engine.InviteOptions{
+				Role: role, Name: name, Service: service, Envs: envs,
 				ShowCode: func(code string) {
 					if service {
 						fmt.Fprintf(out, "On the machine (a CI runner, an agent box), with Portal installed and no account:\n\n  portal team accept %s --relay %s --yes\n\nIt gets an account of its own and reads this project only, without secrets on its disk. Waiting for it (up to 10 minutes)…\n", code, s.Engine().Config.Relay)
@@ -135,7 +139,11 @@ history, and never your machines' own values.`,
 				return err
 			}
 			if m.Service {
-				fmt.Fprintf(out, "\n%s reads %s now, for the team. `portal team remove %s` takes it out with a new key.\n", m.Name, s.Project.Name(), m.Name)
+				reads := s.Project.Name()
+				if len(m.Envs) > 0 {
+					reads += " (development and " + strings.Join(m.Envs, ", ") + ")"
+				}
+				fmt.Fprintf(out, "\n%s reads %s now, for the team. `portal team remove %s` takes it out with a new key.\n", m.Name, reads, m.Name)
 				return nil
 			}
 			fmt.Fprintf(out, "\n%s joined %s as a %s. Edits reach them when someone runs `portal share`.\n", m.Name, s.Project.Name(), m.Role)
@@ -144,6 +152,7 @@ history, and never your machines' own values.`,
 	}
 	cmd.Flags().StringVar(&role, "role", engine.RoleWriter, "writer (shares edits) or reader (only receives)")
 	cmd.Flags().BoolVar(&service, "service", false, "add a team-owned machine (a CI runner, an agent box) as a reader that only injects")
+	cmd.Flags().StringSliceVar(&envs, "env", nil, "with --service: the environments it reads besides development (default: every open one). With one, it uses that one whatever the branch")
 	cmd.Flags().StringVar(&name, "as", personName(), "your name, as the team sees it")
 	return cmd
 }
@@ -256,7 +265,7 @@ Only the project's owner makes or unmakes admins.`,
 			if err != nil {
 				return err
 			}
-			m, err := s.Engine().SetRole(cmd.Context(), s.Shared, args[0], args[1])
+			m, err := s.Engine().SetRole(cmd.Context(), s.Dev, args[0], args[1])
 			if err != nil {
 				return err
 			}
@@ -281,7 +290,7 @@ those secrets where they're issued.`,
 			if err != nil {
 				return err
 			}
-			m, keys, err := s.Engine().RemoveMember(cmd.Context(), s.Shared, args[0])
+			m, keys, err := s.Engine().RemoveMember(cmd.Context(), s.Dev, args[0])
 			if err != nil {
 				return err
 			}
@@ -355,7 +364,7 @@ func unsharedNote(n int) string {
 
 // printTeamLine says whose project this is, for status.
 func printTeamLine(out io.Writer, s *engine.Session) {
-	v := s.Shared
+	v := s.Dev
 	if !s.Team() {
 		return
 	}

@@ -2,9 +2,14 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 
@@ -45,7 +50,8 @@ idle, and never over edits that haven't been sent.`,
 	}
 	cmd.PersistentFlags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
 	cmd.AddCommand(newEnvAddCommand(&name), newEnvMapCommand(&name, true), newEnvMapCommand(&name, false),
-		newEnvUseCommand(&name), newEnvDiffCommand(&name))
+		newEnvUseCommand(&name), newEnvDiffCommand(&name), newEnvGrantCommand(&name), newEnvRevokeCommand(&name),
+		newEnvRestrictCommand(&name, true), newEnvRestrictCommand(&name, false), newEnvEditCommand(&name), newEnvRemoveCommand(&name))
 	return cmd
 }
 
@@ -57,17 +63,21 @@ func printEnvs(cmd *cobra.Command, s *engine.Session) error {
 	fmt.Fprintln(out)
 	l := s.Dev.Environments()
 	names := []string{engine.DefaultEnv}
-	from := map[string]string{}
+	from, restricted := map[string]string{}, map[string]bool{}
 	for _, en := range l.Envs {
 		names = append(names, en.Name)
-		from[en.Name] = en.From
+		from[en.Name], restricted[en.Name] = en.From, en.Restricted
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 	fmt.Fprintln(tw, "  ENVIRONMENT\tFILES\tKEYS\t")
 	for _, n := range names {
+		label := n
+		if restricted[n] {
+			label += " (restricted)"
+		}
 		v, err := s.Engine().EnvVaultHere(ctx, s.Dev, n)
 		if errors.Is(err, engine.ErrNoAccess) {
-			fmt.Fprintf(tw, "  %s\t\t\tnot on this machine\n", n)
+			fmt.Fprintf(tw, "  %s\t\t\tnot on this machine\n", label)
 			continue
 		}
 		if err != nil {
@@ -91,7 +101,14 @@ func printEnvs(cmd *cobra.Command, s *engine.Session) error {
 				}
 			}
 		}
-		fmt.Fprintf(tw, "  %s\t%d\t%d\t%s\n", n, len(v.Paths()), keys, note)
+		if restricted[n] && v.EverShared() {
+			var who []string
+			for _, m := range v.EnvReaders() {
+				who = append(who, m.Name)
+			}
+			note = strings.TrimPrefix(note+"; read by "+strings.Join(who, ", "), "; ")
+		}
+		fmt.Fprintf(tw, "  %s\t%d\t%d\t%s\n", label, len(v.Paths()), keys, note)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -133,7 +150,7 @@ func printEnvLine(out io.Writer, s *engine.Session) {
 
 func newEnvAddCommand(name *string) *cobra.Command {
 	var from, mapTo string
-	var empty, yes, noMap bool
+	var empty, yes, noMap, restricted bool
 	cmd := &cobra.Command{
 		Use:   "add <environment>",
 		Short: "Make a new environment, as a copy of development",
@@ -148,7 +165,7 @@ project. Change its values in a checkout that has it (` + "`portal env use`" + `
 				return err
 			}
 			env := args[0]
-			if _, err := s.Engine().AddEnv(cmd.Context(), s.Dev, env, engine.AddEnvOptions{From: from, Empty: empty}); err != nil {
+			if _, err := s.Engine().AddEnv(cmd.Context(), s.Dev, env, engine.AddEnvOptions{From: from, Empty: empty, Restricted: restricted}); err != nil {
 				return err
 			}
 			copied := "with no files"
@@ -178,6 +195,7 @@ project. Change its values in a checkout that has it (` + "`portal env use`" + `
 	}
 	cmd.Flags().StringVar(&from, "from", "", "the environment to copy (default development)")
 	cmd.Flags().BoolVar(&empty, "empty", false, "start with no files")
+	cmd.Flags().BoolVar(&restricted, "restricted", false, "read by the owner, the admins and those granted only; of your machines, this one")
 	cmd.Flags().StringVar(&mapTo, "map", "", "a branch (or pattern) to give it to")
 	cmd.Flags().BoolVar(&noMap, "no-map", false, "don't offer to map the default branch")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "map the default branch to production without asking")
@@ -334,4 +352,194 @@ func newEnvDiffCommand(name *string) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func newEnvGrantCommand(name *string) *cobra.Command {
+	var role string
+	cmd := &cobra.Command{
+		Use:   "grant <environment> <member>",
+		Short: "Let a member of the project read a restricted environment",
+		Long: `Let a member of the project read a restricted environment, with their
+project role or a lower one (--role reader). Their machines that read the
+project get its key, and read it from now on, not its history. The owner and
+the admins read every environment.`,
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := openSession(cmd.Context(), *name)
+			if err != nil {
+				return err
+			}
+			m, err := s.Engine().GrantEnv(cmd.Context(), s.Dev, args[0], args[1], role)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s reads %s now, as a %s.\n", m.Name, args[0], m.Role)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&role, "role", "", "writer or reader (default: their role in the project)")
+	return cmd
+}
+
+func newEnvRevokeCommand(name *string) *cobra.Command {
+	return &cobra.Command{
+		Use:   "revoke <environment> <member>",
+		Short: "Take a member out of a restricted environment",
+		Long: `Take a member out of a restricted environment. It moves to a new key their
+machines don't get; they keep what they could already read, so change those
+secrets where they come from if that matters.`,
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out := cmd.OutOrStdout()
+			s, err := openSession(cmd.Context(), *name)
+			if err != nil {
+				return err
+			}
+			m, keys, err := s.Engine().RevokeEnv(cmd.Context(), s.Dev, args[0], args[1])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "%s no longer reads %s: it has a new key.\n", m.Name, args[0])
+			if len(keys) > 0 {
+				fmt.Fprintf(out, "They could read %s until now: change those where they come from if that matters.\n", strings.Join(keys, ", "))
+			}
+			return nil
+		},
+	}
+}
+
+func newEnvRestrictCommand(name *string, restrict bool) *cobra.Command {
+	use, short := "restrict <environment>", "Keep an environment to the owner, the admins and those granted"
+	if !restrict {
+		use, short = "open <environment>", "Let everyone in the project read an environment"
+	}
+	return &cobra.Command{
+		Use:   use,
+		Short: short,
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out := cmd.OutOrStdout()
+			s, err := openSession(cmd.Context(), *name)
+			if err != nil {
+				return err
+			}
+			if err := s.Engine().RestrictEnv(cmd.Context(), s.Dev, args[0], restrict); err != nil {
+				return err
+			}
+			if restrict {
+				fmt.Fprintf(out, "%s is restricted: the owner and the admins read it, and those you grant (`portal env grant %s <member>`).\n", args[0], args[0])
+				fmt.Fprintf(out, "Machines: `portal access --env %s` lists them.\n", args[0])
+			} else {
+				fmt.Fprintf(out, "Everyone in the project reads %s now, from now on.\n", args[0])
+			}
+			return nil
+		},
+	}
+}
+
+func newEnvRemoveCommand(name *string) *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "remove <environment>",
+		Short: "Take an environment out of the project",
+		Long: `Take an environment out of the project, and its branch rules with it.
+Checkouts on it go back to development once nothing would be lost.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out := cmd.OutOrStdout()
+			s, err := openSession(cmd.Context(), *name)
+			if err != nil {
+				return err
+			}
+			if args[0] == engine.DefaultEnv {
+				return errors.New("development is the project itself: `portal delete` removes it")
+			}
+			if !yes && !confirm(out, bufio.NewReader(cmd.InOrStdin()), fmt.Sprintf("Remove %s from %s? Its values stay readable to those who had them, but no checkout gets them", args[0], s.Project.Name())) {
+				return errors.New("not removed")
+			}
+			if err := s.Engine().RemoveEnv(cmd.Context(), s.Dev, args[0]); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "Removed %s.\n", args[0])
+			return switchHere(cmd, s)
+		},
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "don't ask")
+	return cmd
+}
+
+func newEnvEditCommand(name *string) *cobra.Command {
+	return &cobra.Command{
+		Use:   "edit <environment> [file]",
+		Short: "Change an environment's values without switching branch",
+		Long: `Open an environment's file (default .env) in $EDITOR, from a private copy
+under Portal's own folder, and share it when you save and quit. The copy is
+deleted afterwards. Nothing in this checkout changes.`,
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, out := cmd.Context(), cmd.OutOrStdout()
+			s, err := openSession(ctx, *name)
+			if err != nil {
+				return err
+			}
+			env, path := args[0], ".env"
+			if len(args) == 2 {
+				rel, err := rootRelative(s.Project.Root, args[1:])
+				if err != nil {
+					return err
+				}
+				path = rel[0]
+			}
+			e := s.Engine()
+			cur, err := e.EnvFile(ctx, s.Dev, env, path)
+			if err != nil {
+				return err
+			}
+			var before []byte
+			var base uint64
+			if cur != nil {
+				before, base = cur.Content, cur.Seq
+			}
+			after, err := editPrivately(e.Home.Dir, filepath.Base(path), before)
+			if err != nil {
+				return err
+			}
+			if bytes.Equal(before, after) {
+				fmt.Fprintln(out, "No change.")
+				return nil
+			}
+			if _, err := e.EditEnvFile(ctx, s.Dev, env, path, after, base); err != nil {
+				if errors.Is(err, engine.ErrMoved) {
+					return fmt.Errorf("%s changed in %s while you edited: run `portal env edit %s %s` again", path, env, env, path)
+				}
+				return err
+			}
+			fmt.Fprintf(out, "Shared %s in %s.\n", path, env)
+			return nil
+		},
+	}
+}
+
+// editPrivately opens content in $EDITOR from a mode-0600 copy in a private
+// folder under dir, and returns what was saved. The copy is deleted.
+func editPrivately(dir, base string, content []byte) ([]byte, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	tmp, err := os.MkdirTemp(dir, "edit-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	f := filepath.Join(tmp, base)
+	if err := os.WriteFile(f, content, 0o600); err != nil {
+		return nil, err
+	}
+	editor := cmp.Or(os.Getenv("VISUAL"), os.Getenv("EDITOR"), "vi")
+	c := exec.Command("sh", "-c", editor+` "$1"`, "sh", f)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := c.Run(); err != nil {
+		return nil, fmt.Errorf("%s: %w (nothing was shared)", editor, err)
+	}
+	return os.ReadFile(f)
 }

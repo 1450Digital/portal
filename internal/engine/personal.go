@@ -322,7 +322,13 @@ func (s *Session) refresh(ctx context.Context) error {
 		return s.enterTeam(ctx)
 	}
 	if err := s.Shared.refresh(ctx); err != nil {
-		return s.e.outOfTeam(s.Shared.ID, err)
+		err = s.e.outOfTeam(s.Shared.ID, err)
+		if !s.Shared.IsEnvironment() || !(errors.Is(err, ErrOutOfTeam) || isNotFound(err)) {
+			return err
+		}
+		// Taken out of this environment, not the project: the checkout
+		// goes back to development (chooseEnv, then SwitchEnv).
+		s.envLost = true
 	}
 	if err := s.Vault.refresh(ctx); err != nil {
 		return err

@@ -139,7 +139,18 @@ portal env use staging           # keep this checkout on staging, whatever its b
 portal run --env production -- npm run migrate   # another environment's values, read from the vault
 ```
 
-When a checkout's branch changes, the daemon rewrites its files with that environment's values, once git is idle and never over edits you haven't sent. Environments work on projects only you use for now; teams come next.
+When a checkout's branch changes, the daemon rewrites its files with that environment's values, once git is idle and never over edits you haven't sent.
+
+On a team project, everyone reads an environment unless it's restricted:
+
+```bash
+portal env add production --restricted   # the owner, the admins, and those you grant
+portal env grant production sara --role reader
+portal env revoke production sara        # a new key she doesn't get
+portal access add deploy-box --env production
+portal team invite --service --env production   # a deploy box that only ever runs with production values
+portal env edit production               # change production's .env without switching branch
+```
 
 ## Agents: use secrets without seeing them
 
