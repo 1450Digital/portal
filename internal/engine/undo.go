@@ -120,7 +120,7 @@ func (s *Session) LastChange(path string) uint64 {
 // path, if given), keeping later changes, and pulls the result here. Run it
 // again to redo.
 func (s *Session) Undo(ctx context.Context, path string) ([]Change, error) {
-	if err := s.Vault.refresh(ctx); err != nil {
+	if err := s.refresh(ctx); err != nil {
 		return nil, err
 	}
 	seq := s.LastChange(path)

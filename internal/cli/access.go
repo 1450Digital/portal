@@ -44,7 +44,7 @@ secrets it has seen where they come from.`,
 			}
 			e := s.Engine()
 			if len(args) == 0 {
-				has, pol := s.Vault.Access(), s.Vault.Policy()
+				has, pol := s.Shared.Access(), s.Shared.Policy()
 				tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 				for _, d := range e.Chain.Devices() {
 					mark, role, note := "–", "", ""
@@ -56,7 +56,7 @@ secrets it has seen where they come from.`,
 					case engine.IsRecoveryKit(d):
 						note = "recovery kit"
 					case !reads:
-					case pol.Follower(d.ID) || (d.ID == e.Device.ID() && e.Follows(s.Vault)):
+					case pol.Follower(d.ID) || (d.ID == e.Device.ID() && e.Follows(s.Shared)):
 						role = "follower"
 					case pol.MaySettle(d.ID):
 						role = "source · settles"
@@ -72,10 +72,10 @@ secrets it has seen where they come from.`,
 				if err := tw.Flush(); err != nil {
 					return err
 				}
-				if by, at := s.Vault.PolicySetBy(); by != "" {
-					fmt.Fprintf(out, "Rules last set by %s, %s.\n", s.Vault.DeviceName(by), at.Local().Format("2 Jan 15:04"))
+				if by, at := s.Shared.PolicySetBy(); by != "" {
+					fmt.Fprintf(out, "Rules last set by %s, %s.\n", s.Shared.DeviceName(by), at.Local().Format("2 Jan 15:04"))
 				}
-				if n := len(s.Vault.IgnoredPolicy()); n > 0 {
+				if n := len(s.Shared.IgnoredPolicy()); n > 0 {
 					fmt.Fprintf(out, "Ignored %d change(s) a follower made to them without the right to.\n", n)
 				}
 				return nil
@@ -94,7 +94,7 @@ secrets it has seen where they come from.`,
 						ids = append(ids, d.ID)
 					}
 				}
-				if err := e.SetSettlers(ctx, s.Vault, ids); err != nil {
+				if err := e.SetSettlers(ctx, s.Shared, ids); err != nil {
 					return err
 				}
 				if len(ids) == 0 {
@@ -115,13 +115,13 @@ secrets it has seen where they come from.`,
 			if err != nil {
 				return err
 			}
-			has := slices.Contains(s.Vault.Access(), d.ID)
+			has := slices.Contains(s.Shared.Access(), d.ID)
 			if args[0] == "add" {
 				if has {
 					fmt.Fprintf(out, "%s can already read %s.\n", d.Name, s.Project.Name())
 					return nil
 				}
-				if err := e.GiveAccess(ctx, s.Vault, d); err != nil {
+				if err := e.GiveAccess(ctx, s.Shared, d); err != nil {
 					return err
 				}
 				fmt.Fprintf(out, "✓ %s can now read %s, and its history.\n", d.Name, s.Project.Name())
@@ -131,7 +131,7 @@ secrets it has seen where they come from.`,
 				fmt.Fprintf(out, "%s can't read %s: nothing to remove.\n", d.Name, s.Project.Name())
 				return nil
 			}
-			if err := e.RemoveAccess(ctx, s.Vault, d); err != nil {
+			if err := e.RemoveAccess(ctx, s.Shared, d); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "✓ %s no longer gets %s. It keeps what it could already read: change those secrets where they come from if that matters.\n", d.Name, s.Project.Name())
@@ -200,12 +200,12 @@ stays on the relay, unreadable to it.`,
 			if err != nil {
 				return err
 			}
-			files := s.Vault.Paths()
+			files := s.Shared.Paths()
 			if !yes && !confirm(out, bufio.NewReader(cmd.InOrStdin()),
 				fmt.Sprintf("Delete %s from Portal for all your machines (%d %s: %s)?", s.Project.ID, len(files), plural(len(files), "file", "files"), strings.Join(files, ", "))) {
 				return errors.New("nothing deleted")
 			}
-			if err := s.Engine().DeleteProject(ctx, s.Vault); err != nil {
+			if err := s.Engine().DeleteProject(ctx, s.Shared); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "Deleted %s from Portal. Its files on disk stay where they are.\n", path.Base(s.Project.ID))

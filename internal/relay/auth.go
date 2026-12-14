@@ -85,10 +85,8 @@ func (s *Server) authenticated(h http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, relayproto.CodeUnauthorized, err.Error())
 			return
 		}
-		if acct := r.PathValue("account"); acct != "" && acct != claims.Account {
-			writeError(w, http.StatusForbidden, relayproto.CodeForbidden, "request is signed for another account")
-			return
-		}
+		// The path's {account} may be another account's: its vaults shared
+		// with the caller's, or its chain. Each handler checks (mine, vault).
 		body, ok := readBody(w, r)
 		if !ok {
 			return

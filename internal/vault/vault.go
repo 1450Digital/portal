@@ -108,9 +108,13 @@ func (k *Key) GrantTo(granter *pcrypto.DeviceKeys, recipient pcrypto.DevicePubli
 // Verify checks that the grant was signed by a device that is active in the
 // verified chain. It does not open the grant; the relay uses it to refuse
 // forged grants without being able to read them.
-func (g *Grant) Verify(chain *devicechain.State) error {
+func (g *Grant) Verify(chains devicechain.Chains) error {
 	if g.Epoch == 0 {
 		return ErrZeroEpoch
+	}
+	chain, ok := chains.ChainOf(g.GranterID)
+	if !ok {
+		return ErrUnknownGranter
 	}
 	granter, ok := chain.Device(g.GranterID)
 	if !ok {
@@ -130,7 +134,7 @@ func (g *Grant) Verify(chain *devicechain.State) error {
 // stay valid, or revoking one machine would lock out every machine it ever
 // approved. Whether the granter could legitimately know this epoch's key is
 // the caller's check, against when the epoch began (GranterValidFor).
-func Accept(g Grant, self *pcrypto.DeviceKeys, chain *devicechain.State, minEpoch uint64) (*Key, error) {
+func Accept(g Grant, self *pcrypto.DeviceKeys, chains devicechain.Chains, minEpoch uint64) (*Key, error) {
 	if g.RecipientID != self.ID() {
 		return nil, ErrWrongRecipient
 	}
@@ -139,6 +143,10 @@ func Accept(g Grant, self *pcrypto.DeviceKeys, chain *devicechain.State, minEpoc
 	}
 	if g.Epoch < minEpoch {
 		return nil, ErrStaleEpoch
+	}
+	chain, ok := chains.ChainOf(g.GranterID)
+	if !ok {
+		return nil, ErrUnknownGranter
 	}
 	granter, _, ok := chain.Ever(g.GranterID)
 	if !ok {
@@ -157,16 +165,30 @@ func Accept(g Grant, self *pcrypto.DeviceKeys, chain *devicechain.State, minEpoc
 	return &Key{VaultID: g.VaultID, Epoch: g.Epoch, key: raw, GrantedBy: g.GranterID}, nil
 }
 
-// GranterValidFor reports whether the device that granted k was still on the
-// account when k's epoch began (at chain seq start). A device revoked before
+// GranterValidFor reports whether the device that granted k was still on its
+// account when k's epoch began: start returns, per account, the chain seq on
+// that account's chain at which the epoch began. A device revoked before
 // then never held this key, so a grant from it is a forgery, whatever relay
-// served it (PROTOCOL.md §5.3).
-func (k *Key) GranterValidFor(chain *devicechain.State, start uint64) bool {
+// served it (PROTOCOL.md §5.3, §5.7).
+func (k *Key) GranterValidFor(chains devicechain.Chains, start func(account string) uint64) bool {
 	if k.GrantedBy == "" {
 		return true // made on this machine
 	}
+	chain, ok := chains.ChainOf(k.GrantedBy)
+	if !ok {
+		return false
+	}
 	_, revokedAt, ok := chain.Ever(k.GrantedBy)
-	return ok && (revokedAt == 0 || revokedAt > start)
+	return ok && (revokedAt == 0 || revokedAt > start(chain.AccountID))
+}
+
+// GranterAccount returns the account of the device that granted k ("" if k
+// was made on this machine or the granter is unknown).
+func (k *Key) GranterAccount(chains devicechain.Chains) string {
+	if chain, ok := chains.ChainOf(k.GrantedBy); ok && k.GrantedBy != "" {
+		return chain.AccountID
+	}
+	return ""
 }
 
 func fileAAD(vaultID string, epoch uint64, version uint64) []byte {

@@ -39,6 +39,8 @@ type Engine struct {
 	Client *relayclient.Client
 	Chain  *devicechain.State
 	Now    func() time.Time
+	// peers are teammates' verified chains (peers.go).
+	peers peerSet
 	// Offline, if set, is why the relay couldn't be reached: the engine is
 	// working from its verified local cache, which may be out of date.
 	Offline error
@@ -326,7 +328,11 @@ func (e *Engine) grant(ctx context.Context, d pcrypto.DevicePublic, only map[str
 	n, account := 0, false
 	for _, v := range vs {
 		account = account || v.Kind == kindAccount
-		if only != nil && !only[v.ID] {
+		id := v.ID
+		if v.Personal() {
+			id = v.Shared // goes with its project
+		}
+		if only != nil && !only[id] {
 			if err := v.setAccess(ctx, func(cur []string) []string {
 				return slices.DeleteFunc(cur, func(id string) bool { return id == d.ID })
 			}); err != nil {

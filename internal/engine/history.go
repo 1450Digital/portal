@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -121,20 +122,35 @@ type KeyInfo struct {
 // each one touched (for env files).
 func (v *Vault) History() []FileChange {
 	prev := map[string]map[string]string{}
+	raw := map[string][]byte{}
 	var out []FileChange
 	var pol policyState
 	for _, ver := range v.versions {
+		if ver.Ignored && ver.Path != policyPath {
+			continue // unreadable here, or written without the right to
+		}
+		if ver.Op == vaultlog.OpPut && ver.Path != policyPath {
+			// The same content again (written under a new key when someone
+			// joined a team): no change to show.
+			old, seen := raw[ver.Path]
+			raw[ver.Path] = ver.Content
+			if seen && bytes.Equal(old, ver.Content) {
+				continue
+			}
+		} else {
+			delete(raw, ver.Path)
+		}
 		if ver.Path == policyPath && ver.Op != vaultlog.OpRotate {
 			before, n := pol.p, len(pol.ignored)
-			pol.apply(ver)
+			pol.apply(ver, v.e.accountOf(ver.Author) == v.owner())
 			after := pol.p
 			if ignored := len(pol.ignored) > n; ignored {
 				after = Policy{}
 				json.Unmarshal(ver.Content, &after)
-				out = append(out, FileChange{Seq: ver.Seq, Op: string(ver.Op), By: v.DeviceName(ver.Author), At: ver.At, Policy: v.policyChange(before, after, true)})
+				out = append(out, FileChange{Seq: ver.Seq, Op: string(ver.Op), By: v.Person(ver.Author), At: ver.At, Policy: v.policyChange(before, after, true)})
 				continue
 			}
-			out = append(out, FileChange{Seq: ver.Seq, Op: string(ver.Op), By: v.DeviceName(ver.Author), At: ver.At, Policy: v.policyChange(before, after, false)})
+			out = append(out, FileChange{Seq: ver.Seq, Op: string(ver.Op), By: v.Person(ver.Author), At: ver.At, Policy: v.policyChange(before, after, false)})
 			continue
 		}
 		path, machine := ver.Path, ""
@@ -143,7 +159,7 @@ func (v *Vault) History() []FileChange {
 		} else if strings.HasPrefix(ver.Path, ReservedPrefix) || ver.Op == vaultlog.OpRotate {
 			continue
 		}
-		c := FileChange{Seq: ver.Seq, Path: path, Op: string(ver.Op), By: v.DeviceName(ver.Author), At: ver.At, Machine: machine}
+		c := FileChange{Seq: ver.Seq, Path: path, Op: string(ver.Op), By: v.Person(ver.Author), At: ver.At, Machine: machine}
 		if project.IsEnvFormat(path) {
 			now := map[string]string{}
 			if ver.Op == vaultlog.OpPut {

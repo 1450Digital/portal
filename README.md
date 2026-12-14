@@ -94,6 +94,21 @@ portal delete                                   # remove the project from Portal
 
 `portal device ls` shows which machines get new projects. Files on disk are never touched by `access` or `delete`.
 
+## Share a project with your team
+
+Your edits always reach your own machines. They reach your team when you share them.
+
+```bash
+portal team invite --role writer     # in the project: shows a code for your teammate
+portal team accept 5-maple-river --relay https://…   # on their machine (makes them an account if they have none)
+portal share                         # send your edits to the team (or: portal share PORT)
+portal team                          # who's in, and their roles
+portal team role sara reader         # readers receive but don't share
+portal team remove sara              # new key; Portal lists what she could read
+```
+
+A teammate reads the project from the day they join, never its history or your machines' own values. The app's People tab shows members, changes roles and removes people; a banner on the project shows what you haven't shared. Only the project's owner manages who is in it.
+
 ## Agents: use secrets without seeing them
 
 Give an agent a session instead of the values. It can list the keys and run commands with them set, and their values are masked in what it reads back. It can read a value only if you allow that key.

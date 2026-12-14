@@ -40,8 +40,12 @@ func SignReceipt(dev *pcrypto.DeviceKeys, vaultID string, head Head, now time.Ti
 }
 
 // VerifyReceipt checks the signature against an active device on the chain.
-func VerifyReceipt(r *Receipt, vaultID string, chain *devicechain.State) error {
+func VerifyReceipt(r *Receipt, vaultID string, chains devicechain.Chains) error {
 	if r.VaultID != vaultID || len(r.Hash) != 32 {
+		return ErrReceipt
+	}
+	chain, ok := chains.ChainOf(r.DeviceID)
+	if !ok {
 		return ErrReceipt
 	}
 	d, ok := chain.Device(r.DeviceID)

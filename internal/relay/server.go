@@ -5,12 +5,16 @@ package relay
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,7 +71,10 @@ func NewServer(store Store, cfg Config) *Server {
 	m.HandleFunc("GET /v1/accounts/{account}/vaults/{vault}/log", s.authenticated(s.getLog))
 	m.HandleFunc("PUT /v1/accounts/{account}/vaults/{vault}/receipts", s.authenticated(s.putReceipt))
 	m.HandleFunc("GET /v1/accounts/{account}/vaults/{vault}/receipts", s.authenticated(s.getReceipts))
+	m.HandleFunc("PUT /v1/accounts/{account}/vaults/{vault}/members", s.authenticated(s.putMembers))
+	m.HandleFunc("GET /v1/accounts/{account}/vaults/{vault}/members", s.authenticated(s.getMembers))
 	m.HandleFunc("GET /v1/accounts/{account}/events", s.authenticated(s.events))
+	m.HandleFunc("POST /v1/accounts/{account}/tickets", s.authenticated(s.createTicket))
 	m.HandleFunc("POST /v1/pairings", s.openPairing)
 	m.HandleFunc("POST /v1/pairings/{nameplate}/claim", s.claimPairing)
 	m.HandleFunc("PUT /v1/pairings/{nameplate}/{slot}", s.putPairingSlot)
@@ -92,7 +99,10 @@ func (s *Server) now() time.Time {
 // --- accounts and chain ----------------------------------------------------
 
 func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
-	if !s.registrationAllowed(r) {
+	// An invite ticket (PROTOCOL.md §8.3) admits the one account it was
+	// issued for; otherwise registration needs the operator's token.
+	ticket, isTicket := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "+relayproto.TicketPrefix)
+	if !isTicket && !s.registrationAllowed(r) {
 		writeError(w, http.StatusUnauthorized, relayproto.CodeUnauthorized, "registration requires a valid registration token")
 		return
 	}
@@ -110,7 +120,15 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw, _ := json.Marshal(req.Genesis)
-	switch err := s.store.CreateAccount(r.Context(), account, raw); {
+	create := func() error { return s.store.CreateAccount(r.Context(), account, raw) }
+	if isTicket {
+		sum := sha256.Sum256([]byte(ticket))
+		create = func() error { return s.store.CreateAccountWithTicket(r.Context(), account, raw, sum[:], s.now()) }
+	}
+	switch err := create(); {
+	case errors.Is(err, ErrNotFound):
+		writeError(w, http.StatusUnauthorized, relayproto.CodeUnauthorized, "this invite was already used or has expired: ask for a new one")
+		return
 	case errors.Is(err, ErrExists):
 		writeError(w, http.StatusConflict, relayproto.CodeConflict, "account already exists")
 		return
@@ -120,6 +138,31 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("account created", "account", account)
 	writeJSON(w, http.StatusCreated, relayproto.CreateAccountResponse{AccountID: account})
+}
+
+// createTicket issues a one-time ticket that lets a teammate create an
+// account here: it travels inside an invite, sealed with the invite code.
+func (s *Server) createTicket(w http.ResponseWriter, r *http.Request) {
+	c := callerFrom(r.Context())
+	if !s.mine(w, r) {
+		return
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		s.internal(w, err)
+		return
+	}
+	ticket := base64.RawURLEncoding.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(ticket))
+	switch err := s.store.CreateTicket(r.Context(), c.account, sum[:], s.now().Add(relayproto.TicketTTL)); {
+	case errors.Is(err, ErrLimit):
+		writeError(w, http.StatusTooManyRequests, relayproto.CodeForbidden, "too many open invites: wait for them to expire")
+		return
+	case err != nil:
+		s.internal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, relayproto.TicketResponse{Ticket: relayproto.TicketPrefix + ticket})
 }
 
 func (s *Server) registrationAllowed(r *http.Request) bool {
@@ -133,9 +176,33 @@ func (s *Server) registrationAllowed(r *http.Request) bool {
 	return ok && subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.RegistrationToken)) == 1
 }
 
+// mine writes 403 unless the path's {account} is the caller's.
+func (s *Server) mine(w http.ResponseWriter, r *http.Request) bool {
+	if r.PathValue("account") != callerFrom(r.Context()).account {
+		writeError(w, http.StatusForbidden, relayproto.CodeForbidden, "request is signed for another account")
+		return false
+	}
+	return true
+}
+
+// getChain serves the caller's own chain, or the chain of an account that
+// shares a vault with it: a teammate's machines sign entries in shared
+// vaults, so the caller must verify them (PROTOCOL.md §5.7).
 func (s *Server) getChain(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r.Context())
-	_, links, err := s.loadChain(r.Context(), c.account)
+	account := r.PathValue("account")
+	if account != c.account {
+		peers, err := s.store.Peers(r.Context(), c.account)
+		if err != nil {
+			s.internal(w, err)
+			return
+		}
+		if !slices.Contains(peers, account) {
+			writeError(w, http.StatusForbidden, relayproto.CodeForbidden, "that account shares no vault with yours")
+			return
+		}
+	}
+	_, links, err := s.loadChain(r.Context(), account)
 	if err != nil {
 		s.internal(w, err)
 		return
@@ -145,6 +212,9 @@ func (s *Server) getChain(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) appendLink(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r.Context())
+	if !s.mine(w, r) {
+		return
+	}
 	var req relayproto.AppendLinkRequest
 	if !decode(w, c.body, &req) {
 		return
@@ -176,6 +246,11 @@ func (s *Server) appendLink(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("chain appended", "account", c.account, "seq", req.Link.Seq, "op", req.Link.Op)
 	s.hub.dropDevices(c.account, func(d string) bool { _, ok := next.Device(d); return ok })
 	s.hub.publish(c.account, relayproto.Event{Type: "chain", Seq: req.Link.Seq})
+	if peers, err := s.store.Peers(r.Context(), c.account); err == nil {
+		for _, p := range peers {
+			s.hub.publish(p, relayproto.Event{Type: "chain", Seq: req.Link.Seq, Account: c.account})
+		}
+	}
 	writeJSON(w, http.StatusCreated, relayproto.AppendResponse{Seq: req.Link.Seq})
 }
 
@@ -183,14 +258,22 @@ func (s *Server) appendLink(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listVaults(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r.Context())
+	if !s.mine(w, r) {
+		return
+	}
 	vs, err := s.store.Vaults(r.Context(), c.account)
 	if err != nil {
 		s.internal(w, err)
 		return
 	}
-	out := relayproto.VaultsResponse{Vaults: make([]relayproto.VaultInfo, len(vs))}
-	for i, v := range vs {
-		out.Vaults[i] = relayproto.VaultInfo{VaultID: v.VaultID, Head: v.Head}
+	shared, err := s.store.Shared(r.Context(), c.account)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	out := relayproto.VaultsResponse{Vaults: make([]relayproto.VaultInfo, 0, len(vs)+len(shared))}
+	for _, v := range append(vs, shared...) {
+		out.Vaults = append(out.Vaults, relayproto.VaultInfo{VaultID: v.VaultID, Head: v.Head, Owner: v.Owner})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -202,6 +285,9 @@ func validVaultID(id string) bool {
 
 func (s *Server) createVault(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r.Context())
+	if !s.mine(w, r) {
+		return
+	}
 	var req relayproto.CreateVaultRequest
 	if !decode(w, c.body, &req) {
 		return
@@ -221,26 +307,109 @@ func (s *Server) createVault(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, req)
 }
 
-// requireVault resolves {vault} and writes 404 if this account has no such vault.
-func (s *Server) requireVault(w http.ResponseWriter, r *http.Request) (string, bool) {
+// sharedVault is a vault as a request reaches it: its owner, and the
+// accounts whose devices may use it.
+type sharedVault struct {
+	id      string
+	owner   string
+	members []string // other accounts
+}
+
+// requireVault resolves {account}/{vault}: the vault must exist, and the
+// caller's account must own it or be one of its members. Otherwise 404, so
+// the relay doesn't say which vaults exist.
+func (s *Server) requireVault(w http.ResponseWriter, r *http.Request) (*sharedVault, bool) {
 	c := callerFrom(r.Context())
-	v := r.PathValue("vault")
-	ok, err := s.store.VaultExists(r.Context(), c.account, v)
+	sv := &sharedVault{id: r.PathValue("vault"), owner: r.PathValue("account")}
+	ok, err := s.store.VaultExists(r.Context(), sv.owner, sv.id)
+	if err == nil && ok {
+		sv.members, err = s.store.Members(r.Context(), sv.owner, sv.id)
+	}
 	if err != nil {
 		s.internal(w, err)
-		return "", false
+		return nil, false
 	}
-	if !ok {
+	if !ok || (c.account != sv.owner && !slices.Contains(sv.members, c.account)) {
 		writeError(w, http.StatusNotFound, relayproto.CodeNotFound, "no such vault")
-		return "", false
+		return nil, false
 	}
-	return v, true
+	return sv, true
+}
+
+// chains loads the verified chains of every account that may use the vault.
+func (s *Server) chains(ctx context.Context, sv *sharedVault) (devicechain.Set, error) {
+	var out devicechain.Set
+	for _, a := range append([]string{sv.owner}, sv.members...) {
+		st, _, err := s.loadChain(ctx, a)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+// publish tells every account that uses the vault about a new entry.
+func (s *Server) publishLog(sv *sharedVault, seq uint64) {
+	s.hub.publish(sv.owner, relayproto.Event{Type: "log", VaultID: sv.id, Seq: seq})
+	for _, m := range sv.members {
+		s.hub.publish(m, relayproto.Event{Type: "log", VaultID: sv.id, Seq: seq, Account: sv.owner})
+	}
+}
+
+// putMembers sets which other accounts may use the vault. Only the owner's
+// devices may: the relay can't read the vault's signed member list, so this
+// is access to ciphertext only. Clients decide whose entries count.
+func (s *Server) putMembers(w http.ResponseWriter, r *http.Request) {
+	c := callerFrom(r.Context())
+	if !s.mine(w, r) {
+		return
+	}
+	sv, ok := s.requireVault(w, r)
+	if !ok {
+		return
+	}
+	var req relayproto.MembersMessage
+	if !decode(w, c.body, &req) {
+		return
+	}
+	if len(req.Accounts) > relayproto.MaxGrantsPerPut || slices.Contains(req.Accounts, sv.owner) {
+		writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "members are other accounts")
+		return
+	}
+	switch err := s.store.SetMembers(r.Context(), sv.owner, sv.id, req.Accounts); {
+	case errors.Is(err, ErrNotFound):
+		writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "no such account")
+		return
+	case err != nil:
+		s.internal(w, err)
+		return
+	}
+	// Former and new members alike: refresh.
+	for _, a := range append(sv.members, req.Accounts...) {
+		s.hub.publish(a, relayproto.Event{Type: "log", VaultID: sv.id, Account: sv.owner})
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) getMembers(w http.ResponseWriter, r *http.Request) {
+	sv, ok := s.requireVault(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, relayproto.MembersMessage{Accounts: append([]string{}, sv.members...)})
 }
 
 func (s *Server) putGrants(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r.Context())
-	v, ok := s.requireVault(w, r)
+	sv, ok := s.requireVault(w, r)
 	if !ok {
+		return
+	}
+	v := sv.id
+	chains, err := s.chains(r.Context(), sv)
+	if err != nil {
+		s.internal(w, err)
 		return
 	}
 	var req relayproto.GrantsMessage
@@ -257,18 +426,32 @@ func (s *Server) putGrants(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "grant is for another vault")
 			return
 		}
-		if _, ok := c.chain.Device(g.RecipientID); !ok {
+		// The owner's devices grant to any member's; a member's devices
+		// only to their own account's (PROTOCOL.md §5.7).
+		to := c.chain
+		if c.account == sv.owner {
+			to, _ = chains.ChainOf(g.RecipientID)
+		}
+		if to == nil {
 			writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "grant recipient is not an active device")
 			return
 		}
-		if err := g.Verify(c.chain); err != nil {
+		if _, ok := to.Device(g.RecipientID); !ok {
+			writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "grant recipient is not an active device")
+			return
+		}
+		if err := g.Verify(chains); err != nil {
 			writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, err.Error())
+			return
+		}
+		if g.GranterID != c.device {
+			writeError(w, http.StatusForbidden, relayproto.CodeForbidden, "devices may only store their own grants")
 			return
 		}
 	}
 	for _, g := range req.Grants {
 		raw, _ := json.Marshal(g)
-		if err := s.store.PutGrant(r.Context(), c.account, v, g.Epoch, g.RecipientID, raw); err != nil {
+		if err := s.store.PutGrant(r.Context(), sv.owner, v, g.Epoch, g.RecipientID, raw); err != nil {
 			s.internal(w, err)
 			return
 		}
@@ -278,11 +461,11 @@ func (s *Server) putGrants(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getGrants(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r.Context())
-	v, ok := s.requireVault(w, r)
+	sv, ok := s.requireVault(w, r)
 	if !ok {
 		return
 	}
-	raw, err := s.store.Grants(r.Context(), c.account, v, c.device)
+	raw, err := s.store.Grants(r.Context(), sv.owner, sv.id, c.device)
 	if err != nil {
 		s.internal(w, err)
 		return
@@ -303,10 +486,11 @@ func (s *Server) getGrants(w http.ResponseWriter, r *http.Request) {
 // signature only to keep junk out; clients verify every receipt themselves.
 func (s *Server) putReceipt(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r.Context())
-	v, ok := s.requireVault(w, r)
+	sv, ok := s.requireVault(w, r)
 	if !ok {
 		return
 	}
+	v := sv.id
 	var rc vaultlog.Receipt
 	if !decode(w, c.body, &rc) {
 		return
@@ -319,7 +503,7 @@ func (s *Server) putReceipt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, err.Error())
 		return
 	}
-	err := s.store.PutReceipt(r.Context(), c.account, v, c.device, rc.Seq, c.body)
+	err := s.store.PutReceipt(r.Context(), sv.owner, v, c.device, rc.Seq, c.body)
 	if errors.Is(err, ErrConflict) {
 		writeError(w, http.StatusConflict, relayproto.CodeConflict, "a newer receipt from this device is stored")
 		return
@@ -332,12 +516,11 @@ func (s *Server) putReceipt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getReceipts(w http.ResponseWriter, r *http.Request) {
-	c := callerFrom(r.Context())
-	v, ok := s.requireVault(w, r)
+	sv, ok := s.requireVault(w, r)
 	if !ok {
 		return
 	}
-	raw, err := s.store.Receipts(r.Context(), c.account, v)
+	raw, err := s.store.Receipts(r.Context(), sv.owner, sv.id)
 	if err != nil {
 		s.internal(w, err)
 		return
@@ -356,8 +539,14 @@ func (s *Server) getReceipts(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) appendEntry(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r.Context())
-	v, ok := s.requireVault(w, r)
+	sv, ok := s.requireVault(w, r)
 	if !ok {
+		return
+	}
+	v := sv.id
+	chains, err := s.chains(r.Context(), sv)
+	if err != nil {
+		s.internal(w, err)
 		return
 	}
 	var req relayproto.AppendEntryRequest
@@ -370,7 +559,7 @@ func (s *Server) appendEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	head := vaultlog.EmptyHead()
-	last, err := s.store.LastEntry(r.Context(), c.account, v)
+	last, err := s.store.LastEntry(r.Context(), sv.owner, v)
 	if err != nil {
 		s.internal(w, err)
 		return
@@ -382,17 +571,25 @@ func (s *Server) appendEntry(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		head = vaultlog.HeadOf(&prev)
+		if prevChain, ok := chains.ChainOf(prev.AuthorID); ok {
+			head.Account = prevChain.AccountID
+		}
 	}
 	if e.Seq != head.Seq+1 {
 		writeConflict(w, head.Seq)
 		return
 	}
-	if _, err := vaultlog.Verify(e, v, head, c.chain); err != nil {
+	if _, err := vaultlog.Verify(e, v, head, chains); err != nil {
 		writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, err.Error())
 		return
 	}
+	// A shared vault's key is the owner's to change (PROTOCOL.md §5.7).
+	if (e.Op == vaultlog.OpRotate || e.Seq == 1) && c.account != sv.owner {
+		writeError(w, http.StatusForbidden, relayproto.CodeForbidden, "only the owner's devices change a vault's key")
+		return
+	}
 	raw, _ := json.Marshal(e)
-	switch err := s.store.AppendEntry(r.Context(), c.account, v, e.Seq, raw); {
+	switch err := s.store.AppendEntry(r.Context(), sv.owner, v, e.Seq, raw); {
 	case errors.Is(err, ErrConflict):
 		writeConflict(w, e.Seq)
 		return
@@ -400,13 +597,12 @@ func (s *Server) appendEntry(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
-	s.hub.publish(c.account, relayproto.Event{Type: "log", VaultID: v, Seq: e.Seq})
+	s.publishLog(sv, e.Seq)
 	writeJSON(w, http.StatusCreated, relayproto.AppendResponse{Seq: e.Seq})
 }
 
 func (s *Server) getLog(w http.ResponseWriter, r *http.Request) {
-	c := callerFrom(r.Context())
-	v, ok := s.requireVault(w, r)
+	sv, ok := s.requireVault(w, r)
 	if !ok {
 		return
 	}
@@ -414,7 +610,7 @@ func (s *Server) getLog(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	raw, err := s.store.Entries(r.Context(), c.account, v, after, limit)
+	raw, err := s.store.Entries(r.Context(), sv.owner, sv.id, after, limit)
 	if err != nil {
 		s.internal(w, err)
 		return
@@ -457,6 +653,9 @@ const pingInterval = 30 * time.Second
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r.Context())
+	if !s.mine(w, r) {
+		return
+	}
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return // Accept already wrote the HTTP error

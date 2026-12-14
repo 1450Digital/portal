@@ -196,10 +196,10 @@ func TestRevokedGranter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("grant from a since-revoked device refused: %v", err)
 	}
-	if !k.GranterValidFor(after, before) {
+	if !k.GranterValidFor(after, func(string) uint64 { return before }) {
 		t.Fatal("epoch that began while the granter was active refused")
 	}
-	if k.GranterValidFor(after, after.Seq) {
+	if k.GranterValidFor(after, func(string) uint64 { return after.Seq }) {
 		t.Fatal("epoch that began after the granter was revoked accepted")
 	}
 }

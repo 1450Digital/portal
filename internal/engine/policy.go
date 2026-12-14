@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -76,13 +77,15 @@ type policyState struct {
 	ignored   []*Version      // versions written without the right to
 }
 
-func (st *policyState) apply(ver *Version) {
+func (st *policyState) apply(ver *Version, byOwner bool) {
 	var next Policy
 	if ver.Op == vaultlog.OpPut && json.Unmarshal(ver.Content, &next) != nil {
 		st.ignored = append(st.ignored, ver)
 		return
 	}
-	if !st.p.Admin(ver.Author) && !stepsDown(st.p, next, ver.Author) {
+	// Only the owner's machines set a project's rules (T1); any machine may
+	// step down.
+	if !(byOwner && st.p.Admin(ver.Author)) && !stepsDown(st.p, next, ver.Author) {
 		st.ignored = append(st.ignored, ver)
 		return
 	}
@@ -133,8 +136,19 @@ var ErrNotAdmin = errors.New("this machine is a follower in this project, so it 
 // ErrSettle: a machine that may not settle conflicts picked its own value.
 var ErrSettle = errors.New("this machine may not settle conflicts in this project with its own value: take the shared value, or keep yours on this machine only (`portal resolve --each`). An admin chooses who settles (`portal access settle`)")
 
-// mayAdmin returns ErrNotAdmin if this machine follows in v.
+// ErrNotOwner: the project belongs to a teammate, who manages it.
+type ErrNotOwner struct{ Owner, Role string }
+
+func (e *ErrNotOwner) Error() string {
+	return fmt.Sprintf("%s manages this project: you're a %s in it, so ask them", e.Owner, e.Role)
+}
+
+// mayAdmin returns ErrNotAdmin if this machine follows in v, and
+// ErrNotOwner if v belongs to another account.
 func (e *Engine) mayAdmin(v *Vault) error {
+	if !v.Mine() {
+		return &ErrNotOwner{Owner: v.accountName(v.owner()), Role: v.MyRole()}
+	}
 	if e.Follows(v) {
 		return ErrNotAdmin
 	}

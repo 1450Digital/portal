@@ -197,6 +197,45 @@ func (s *State) ActiveAt(id string, seq uint64) (pcrypto.DevicePublic, bool) {
 	return sp.dev, true
 }
 
+// Chains finds the verified chain a device is or was on. A *State is the
+// chain of one account; a Set holds several, for vaults shared between
+// accounts (PROTOCOL.md §5.7). Device IDs come from the device's keys, so a
+// device is on at most one chain.
+type Chains interface {
+	ChainOf(deviceID string) (*State, bool)
+}
+
+// ChainOf returns s if the device is or was on it.
+func (s *State) ChainOf(id string) (*State, bool) {
+	if _, ok := s.history[id]; ok {
+		return s, true
+	}
+	return nil, false
+}
+
+// Set is several accounts' verified chains.
+type Set []*State
+
+// ChainOf returns the chain the device is or was on.
+func (cs Set) ChainOf(id string) (*State, bool) {
+	for _, s := range cs {
+		if st, ok := s.ChainOf(id); ok {
+			return st, true
+		}
+	}
+	return nil, false
+}
+
+// Account returns the chain of an account, or nil.
+func (cs Set) Account(account string) *State {
+	for _, s := range cs {
+		if s.AccountID == account {
+			return s
+		}
+	}
+	return nil
+}
+
 // Verify checks a full chain against a pinned account ID (PROTOCOL.md §4.3).
 func Verify(links []Link, accountID string) (*State, error) {
 	if len(links) == 0 {

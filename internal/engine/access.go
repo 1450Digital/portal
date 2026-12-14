@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	pcrypto "github.com/1450digital/portal/internal/crypto"
+	"github.com/1450digital/portal/internal/devicechain"
 	"github.com/1450digital/portal/internal/vault"
 	"github.com/1450digital/portal/internal/vaultlog"
 )
@@ -35,8 +36,27 @@ type accessList struct {
 }
 
 // Access returns the active devices that hold the vault's current key, as
-// recorded in the vault, oldest on the account first.
+// recorded in the vault, oldest on the account first. On a team project the
+// record covers the owner's machines, and every active machine of each
+// member holds the project too, after the owner's.
 func (v *Vault) Access() []string {
+	own := v.e.chains().Account(v.owner())
+	if own == nil {
+		return nil
+	}
+	out := v.ownerAccess(own)
+	for _, m := range v.mem.list.Members {
+		if st := v.e.chains().Account(m.Account); st != nil {
+			for _, d := range st.Devices() {
+				out = append(out, d.ID)
+			}
+		}
+	}
+	return out
+}
+
+// ownerAccess is Access for the owner's machines (own is its chain).
+func (v *Vault) ownerAccess(own *devicechain.State) []string {
 	var ids []string
 	var since uint64 // chain seq the record was written at
 	rec := v.Latest(accessPath)
@@ -58,17 +78,20 @@ func (v *Vault) Access() []string {
 		since = v.entries[rec.Seq-1].ChainSeq
 	default:
 		// Made before access was recorded: it was granted to every device.
-		for _, d := range v.e.Chain.Devices() {
+		for _, d := range own.Devices() {
 			ids = append(ids, d.ID)
 		}
 	}
+	if rec != nil && v.e.accountOf(rec.Author) != own.AccountID {
+		since = 0 // the chain seq is on another account's chain
+	}
 	var out []string
-	for _, d := range v.e.Chain.Devices() {
+	for _, d := range own.Devices() {
 		// A device added to the account after the record was written was
 		// given the vault by a build that keeps no record (alpha.3 and
 		// earlier): count it in. Approving a machine for chosen projects
 		// rewrites the record of every other vault, so it is never one.
-		if slices.Contains(ids, d.ID) || (since > 0 && v.e.Chain.AddedAt(d.ID) > since) {
+		if slices.Contains(ids, d.ID) || (since > 0 && own.AddedAt(d.ID) > since) {
 			out = append(out, d.ID)
 		}
 	}
@@ -87,8 +110,11 @@ func (v *Vault) lastRotate() *vaultlog.Entry {
 // setAccess records the vault's holders as change(current) returns them,
 // retrying on a race with another writer.
 func (v *Vault) setAccess(ctx context.Context, change func([]string) []string) error {
+	if !v.Mine() {
+		return nil // the owner keeps the record of its own machines
+	}
 	for try := 0; ; try++ {
-		cur := v.Access()
+		cur := v.ownerAccess(v.e.Chain)
 		next := slices.Clone(change(cur))
 		if !slices.Contains(next, v.e.Device.ID()) {
 			next = append(next, v.e.Device.ID())
@@ -100,6 +126,7 @@ func (v *Vault) setAccess(ctx context.Context, change func([]string) []string) e
 				return nil
 			}
 		}
+		next = slices.DeleteFunc(next, func(id string) bool { _, ok := v.e.Chain.Device(id); return !ok })
 		b, _ := json.Marshal(accessList{Devices: v.e.inChainOrder(next)})
 		_, err := v.write(ctx, vaultlog.OpPut, accessPath, b, base)
 		if errors.Is(err, ErrMoved) && try < 3 {
@@ -118,12 +145,15 @@ func sorted(s []string) []string {
 	return slices.Compact(s)
 }
 
-// devices returns the active devices among ids, in chain order.
+// devices returns the active devices among ids, this account's first, each
+// account's in chain order.
 func (e *Engine) devices(ids []string) []pcrypto.DevicePublic {
 	var out []pcrypto.DevicePublic
-	for _, d := range e.Chain.Devices() {
-		if slices.Contains(ids, d.ID) {
-			out = append(out, d)
+	for _, st := range e.chains() {
+		for _, d := range st.Devices() {
+			if slices.Contains(ids, d.ID) {
+				out = append(out, d)
+			}
 		}
 	}
 	return out
@@ -143,9 +173,36 @@ func (e *Engine) GiveAccess(ctx context.Context, v *Vault, d pcrypto.DevicePubli
 	if _, ok := e.Chain.Device(d.ID); !ok {
 		return fmt.Errorf("no active machine with id %s", d.ID)
 	}
+	if v.everShared() || !v.Mine() {
+		// This account's copy goes with a team project.
+		pv, err := e.personalVault(ctx, v, false)
+		if err != nil {
+			return err
+		}
+		if pv != nil {
+			if err := e.GiveAccess(ctx, pv, d); err != nil {
+				return err
+			}
+		}
+	}
+	if !v.Mine() {
+		// A teammate's project: every machine of a member holds it.
+		return e.grantKeys(ctx, v, d)
+	}
 	if err := e.mayAdmin(v); err != nil {
 		return err
 	}
+	if err := e.grantKeys(ctx, v, d); err != nil {
+		return err
+	}
+	if err := v.setAccess(ctx, func(cur []string) []string { return append(cur, d.ID) }); err != nil {
+		return err
+	}
+	return e.inheritFollowers(ctx, v, d.ID)
+}
+
+// grantKeys hands d every key of v this machine holds.
+func (e *Engine) grantKeys(ctx context.Context, v *Vault, d pcrypto.DevicePublic) error {
 	var gs []vault.Grant
 	for _, k := range v.EpochKeys() {
 		g, err := k.GrantTo(e.Device, d)
@@ -157,13 +214,7 @@ func (e *Engine) GiveAccess(ctx context.Context, v *Vault, d pcrypto.DevicePubli
 	if len(gs) == 0 {
 		return ErrNoAccess
 	}
-	if err := e.Client.PutGrants(ctx, v.ID, gs); err != nil {
-		return err
-	}
-	if err := v.setAccess(ctx, func(cur []string) []string { return append(cur, d.ID) }); err != nil {
-		return err
-	}
-	return e.inheritFollowers(ctx, v, d.ID)
+	return e.Client.PutGrants(ctx, v.ID, gs)
 }
 
 // RemoveAccess moves the vault to a new key that d doesn't get. d keeps what
@@ -177,6 +228,15 @@ func (e *Engine) RemoveAccess(ctx context.Context, v *Vault, d pcrypto.DevicePub
 	}
 	if err := e.mayAdmin(v); err != nil {
 		return err
+	}
+	if v.everShared() {
+		if pv, err := e.personalVault(ctx, v, false); err != nil {
+			return err
+		} else if pv != nil {
+			if err := e.RemoveAccess(ctx, pv, d); err != nil {
+				return err
+			}
+		}
 	}
 	_, err := v.rotate(ctx,
 		func() bool { return slices.Contains(v.Access(), d.ID) },
@@ -204,7 +264,19 @@ func (e *Engine) accountVault(ctx context.Context) (av *Vault, limited bool, err
 	}
 	// Unreadable vaults: one of them may be the account vault.
 	infos, err := e.Client.Vaults(ctx)
-	if err == nil && len(infos) > len(vs) {
+	own := 0
+	for _, i := range infos {
+		if i.Owner == "" || i.Owner == e.Config.AccountID {
+			own++
+		}
+	}
+	mine := 0
+	for _, v := range vs {
+		if v.Mine() {
+			mine++
+		}
+	}
+	if err == nil && own > mine {
 		limited = true
 	}
 	return nil, limited, nil

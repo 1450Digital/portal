@@ -1334,3 +1334,45 @@ button {
 .side:disabled:hover {
   border-color: var(--line-strong);
 }
+
+/* T1: team projects */
+.banner-share {
+  margin-bottom: 4px;
+}
+
+.person-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-3);
+  flex: none;
+}
+
+.person-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.people-note {
+  white-space: normal;
+  margin-top: 12px;
+  max-width: 62ch;
+}
+
+.people-invite {
+  margin-top: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 520px;
+}
+
+.people-invite .people-note {
+  margin-top: 0;
+}

@@ -142,6 +142,19 @@ type (
 	VaultInfo struct {
 		VaultID string `json:"vault_id"`
 		Head    uint64 `json:"head"`
+		// Owner is the account the vault belongs to, when it is another
+		// account's vault shared with the caller's (PROTOCOL.md §5.7).
+		Owner string `json:"owner,omitempty"`
+	}
+	// MembersMessage lists the other accounts that may use a vault.
+	// TicketResponse carries a one-time invite ticket: the Bearer token
+	// that lets one new account register (PROTOCOL.md §8.3).
+	TicketResponse struct {
+		Ticket string `json:"ticket"`
+	}
+
+	MembersMessage struct {
+		Accounts []string `json:"accounts"`
 	}
 	VaultsResponse struct {
 		Vaults []VaultInfo `json:"vaults"`
@@ -166,6 +179,9 @@ type (
 		Type    string `json:"type"` // "chain" or "log"
 		VaultID string `json:"vault_id,omitempty"`
 		Seq     uint64 `json:"seq"`
+		// Account is set on a chain event for another account's chain (a
+		// teammate's), and on a log event for a vault another account owns.
+		Account string `json:"account,omitempty"`
 	}
 )
 
@@ -175,3 +191,10 @@ const (
 	MaxLogLimit     = 500
 	MaxGrantsPerPut = 256
 )
+
+// TicketPrefix marks an invite ticket, so the relay tells it from the
+// operator's registration token.
+const TicketPrefix = "inv_"
+
+// TicketTTL is how long an invite ticket stays valid.
+const TicketTTL = time.Hour

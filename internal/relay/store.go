@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite" // pure-Go driver: keeps CGO_ENABLED=0 builds
 )
@@ -24,6 +25,7 @@ var (
 type VaultInfo struct {
 	VaultID string `json:"vault_id"`
 	Head    uint64 `json:"head"`
+	Owner   string `json:"owner,omitempty"` // set for a vault shared by another account
 }
 
 // Store persists opaque, already-verified records. Links, grants and entries
@@ -31,12 +33,26 @@ type VaultInfo struct {
 // inside them. SQLite now; Postgres for the hosted relay later.
 type Store interface {
 	CreateAccount(ctx context.Context, account string, genesis []byte) error
+	// CreateTicket stores a one-time invite ticket (its hash) that account
+	// issued. It fails with ErrLimit past MaxTickets live tickets.
+	CreateTicket(ctx context.Context, account string, hash []byte, expires time.Time) error
+	// CreateAccountWithTicket creates an account and uses up the ticket,
+	// or fails with ErrNotFound if there is no live ticket with that hash.
+	CreateAccountWithTicket(ctx context.Context, account string, genesis, ticket []byte, now time.Time) error
 	ChainLinks(ctx context.Context, account string) ([][]byte, error)
 	AppendLink(ctx context.Context, account string, seq uint64, link []byte) error
 
 	CreateVault(ctx context.Context, account, vault string) error
 	VaultExists(ctx context.Context, account, vault string) (bool, error)
 	Vaults(ctx context.Context, account string) ([]VaultInfo, error)
+
+	// SetMembers replaces the other accounts that may use an owner's vault.
+	SetMembers(ctx context.Context, owner, vault string, accounts []string) error
+	Members(ctx context.Context, owner, vault string) ([]string, error)
+	// Shared lists the vaults of other accounts that account is a member of.
+	Shared(ctx context.Context, account string) ([]VaultInfo, error)
+	// Peers lists the accounts that share a vault with account, either way.
+	Peers(ctx context.Context, account string) ([]string, error)
 
 	PutGrant(ctx context.Context, account, vault string, epoch uint64, recipient string, grant []byte) error
 	Grants(ctx context.Context, account, vault, recipient string) ([][]byte, error)
@@ -57,6 +73,11 @@ const schema = `
 CREATE TABLE IF NOT EXISTS accounts (
 	id         TEXT PRIMARY KEY,
 	created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE TABLE IF NOT EXISTS invite_tickets (
+	hash       BLOB PRIMARY KEY,
+	account_id TEXT NOT NULL REFERENCES accounts(id),
+	expires_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS chain_links (
 	account_id TEXT    NOT NULL REFERENCES accounts(id),
@@ -88,6 +109,14 @@ CREATE TABLE IF NOT EXISTS head_receipts (
 	PRIMARY KEY (account_id, vault_id, device_id),
 	FOREIGN KEY (account_id, vault_id) REFERENCES vaults(account_id, vault_id)
 );
+CREATE TABLE IF NOT EXISTS vault_members (
+	account_id TEXT NOT NULL,
+	vault_id   TEXT NOT NULL,
+	member_id  TEXT NOT NULL REFERENCES accounts(id),
+	PRIMARY KEY (account_id, vault_id, member_id),
+	FOREIGN KEY (account_id, vault_id) REFERENCES vaults(account_id, vault_id)
+);
+CREATE INDEX IF NOT EXISTS vault_members_member ON vault_members (member_id);
 CREATE TABLE IF NOT EXISTS log_entries (
 	account_id TEXT    NOT NULL,
 	vault_id   TEXT    NOT NULL,
@@ -155,6 +184,60 @@ func (s *SQLite) CreateAccount(ctx context.Context, account string, genesis []by
 	return tx.Commit()
 }
 
+// MaxTickets is how many unused invite tickets an account may hold.
+const MaxTickets = 20
+
+// ErrLimit: too many of something.
+var ErrLimit = errors.New("relay: limit reached")
+
+func (s *SQLite) CreateTicket(ctx context.Context, account string, hash []byte, expires time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM invite_tickets WHERE expires_at <= ?`, now); err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM invite_tickets WHERE account_id = ?`, account).Scan(&n); err != nil {
+		return err
+	}
+	if n >= MaxTickets {
+		return ErrLimit
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO invite_tickets (hash, account_id, expires_at) VALUES (?, ?, ?)`, hash, account, expires.Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLite) CreateAccountWithTicket(ctx context.Context, account string, genesis, ticket []byte, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM invite_tickets WHERE hash = ? AND expires_at > ?`, ticket, now.Unix())
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO accounts (id) VALUES (?)`, account); err != nil {
+		if isUnique(err) {
+			return ErrExists
+		}
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO chain_links (account_id, seq, data) VALUES (?, 0, ?)`, account, genesis); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *SQLite) ChainLinks(ctx context.Context, account string) ([][]byte, error) {
 	out, err := s.blobs(ctx, `SELECT data FROM chain_links WHERE account_id = ? ORDER BY seq`, account)
 	if err == nil && len(out) == 0 {
@@ -204,6 +287,80 @@ func (s *SQLite) Vaults(ctx context.Context, account string) ([]VaultInfo, error
 			return nil, err
 		}
 		v.Head = uint64(head)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLite) SetMembers(ctx context.Context, owner, vault string, accounts []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM vault_members WHERE account_id = ? AND vault_id = ?`, owner, vault); err != nil {
+		return err
+	}
+	for _, a := range accounts {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO vault_members (account_id, vault_id, member_id) VALUES (?, ?, ?)`, owner, vault, a); err != nil {
+			if strings.Contains(err.Error(), "FOREIGN KEY") {
+				return ErrNotFound
+			}
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *SQLite) Members(ctx context.Context, owner, vault string) ([]string, error) {
+	return s.strings(ctx, `SELECT member_id FROM vault_members WHERE account_id = ? AND vault_id = ? ORDER BY member_id`, owner, vault)
+}
+
+func (s *SQLite) Peers(ctx context.Context, account string) ([]string, error) {
+	return s.strings(ctx, `
+		SELECT member_id FROM vault_members WHERE account_id = ?
+		UNION SELECT account_id FROM vault_members WHERE member_id = ?
+		UNION SELECT o.member_id FROM vault_members m JOIN vault_members o
+		  ON o.account_id = m.account_id AND o.vault_id = m.vault_id
+		  WHERE m.member_id = ? AND o.member_id != ?`, account, account, account, account)
+}
+
+func (s *SQLite) Shared(ctx context.Context, account string) ([]VaultInfo, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.account_id, m.vault_id, COALESCE(MAX(e.seq), 0)
+		FROM vault_members m LEFT JOIN log_entries e
+		  ON e.account_id = m.account_id AND e.vault_id = m.vault_id
+		WHERE m.member_id = ?
+		GROUP BY m.account_id, m.vault_id ORDER BY m.account_id, m.vault_id`, account)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []VaultInfo{}
+	for rows.Next() {
+		var v VaultInfo
+		var head int64
+		if err := rows.Scan(&v.Owner, &v.VaultID, &head); err != nil {
+			return nil, err
+		}
+		v.Head = uint64(head)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLite) strings(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
 		out = append(out, v)
 	}
 	return out, rows.Err()

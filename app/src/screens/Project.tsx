@@ -2,11 +2,11 @@ import { FolderGit2, GitBranch, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { Button, Chip, Mosaic, SectionHeader, StatusSquare, type Tone } from "@portal/ui";
 import type { Overlay } from "../App";
-import { type FileState, type KeyInfo, machinesOf, type Model, type Project, type Status, ago, api, plural, shortPath } from "../api";
+import { type FileState, type KeyInfo, type Member, machinesOf, type Model, type Project, type Status, ago, api, plural, shortPath } from "../api";
 import { ActivityList } from "./Fleet";
 import { CommandBox, Segmented, Topbar } from "./common";
 
-type Tab = "secrets" | "files" | "machines" | "history";
+type Tab = "secrets" | "files" | "machines" | "people" | "history";
 
 const fileTone: Record<FileState, Tone> = {
   synced: "ok",
@@ -64,6 +64,23 @@ export function ProjectView({
       setRuleBusy(false);
     }
   };
+  const team = p.team;
+  const unshared = Object.entries(team?.unshared ?? {});
+  const unsharedKeys = unshared.flatMap(([f, ks]) => ks.map((k) => k || f));
+  const [sharing, setSharing] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const share = async () => {
+    setSharing(true);
+    setShareError(null);
+    try {
+      await api.share(p.vault_id);
+      refresh();
+    } catch (e) {
+      setShareError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setSharing(false);
+    }
+  };
   const [keeping, setKeeping] = useState<string | null>(null);
   const [keepError, setKeepError] = useState<string | null>(null);
   const toggleKeep = async (k: KeyInfo, keep: boolean) => {
@@ -82,7 +99,7 @@ export function ProjectView({
 
   return (
     <>
-      <Topbar crumbs={["personal", "projects", p.name]}>
+      <Topbar crumbs={[team ? "team" : "personal", "projects", p.name]}>
         <Button variant="ghost" icon={<RefreshCw size={13} />} onClick={refresh}>
           Sync now
         </Button>
@@ -94,6 +111,12 @@ export function ProjectView({
             <span className="p-mono" style={{ color: "var(--text-3)" }}>{p.id}</span>
             <span className="dot-sep">·</span>
             synced on {synced} of {there}
+            {team && !team.mine && (
+              <>
+                <span className="dot-sep">·</span>
+                {team.owner_name || "a teammate"}'s project, you're a {team.role}
+              </>
+            )}
           </p>
         </div>
 
@@ -110,12 +133,32 @@ export function ProjectView({
           </button>
         )}
 
+        {unsharedKeys.length > 0 && (
+          <div className="banner banner-warn banner-share">
+            <Chip tone="warn">not shared</Chip>
+            <span className="p-mono">{unsharedKeys.slice(0, 4).join(", ")}{unsharedKeys.length > 4 ? ` +${unsharedKeys.length - 4}` : ""}</span>
+            <span className="p-secondary">
+              {team?.role === "reader"
+                ? "your own values: as a reader, they stay on your machines"
+                : `${unsharedKeys.length === 1 ? "is" : "are"} on your machines, not the team's yet`}
+            </span>
+            <span style={{ flex: 1 }} />
+            {team?.role !== "reader" && (
+              <Button variant="primary" onClick={share} disabled={sharing}>
+                {sharing ? "Sharing…" : "Share with the team"}
+              </Button>
+            )}
+          </div>
+        )}
+        {shareError && <p className="p-secondary" style={{ color: "var(--danger)" }}>{shareError}</p>}
+
         <div className="tabs" role="tablist">
           {(
             [
               ["secrets", "Secrets", p.secrets],
               ["files", "Files", files.length],
               ["machines", "Machines", access.length ? machines.filter((m) => access.includes(m.id)).length : there],
+              ["people", "People", (team?.members.length ?? 0) + 1],
               ["history", "History", null],
             ] as const
           ).map(([id, label, n]) => (
@@ -316,6 +359,8 @@ export function ProjectView({
               </>
             )}
 
+            {tab === "people" && <People project={p} refresh={refresh} />}
+
             {tab === "history" && <ActivityList items={p.history ?? []} showProject={false} undone={refresh} />}
           </div>
 
@@ -373,15 +418,120 @@ export function ProjectView({
               </p>
             </div>
             <p className="p-label">{plural(files.length, "file")} · {plural(p.secrets, "secret")} · end-to-end encrypted</p>
-            <div className="danger-zone">
-              <button className="link danger-link" onClick={() => open({ kind: "delete-project", project: p })}>
-                Delete project…
-              </button>
-              <span className="p-secondary">Stops it syncing everywhere. Files on disk stay.</span>
-            </div>
+            {(!team || team.mine) && (
+              <div className="danger-zone">
+                <button className="link danger-link" onClick={() => open({ kind: "delete-project", project: p })}>
+                  Delete project…
+                </button>
+                <span className="p-secondary">Stops it syncing everywhere. Files on disk stay.</span>
+              </div>
+            )}
           </aside>
         </div>
       </div>
+    </>
+  );
+}
+
+/** Who the project is shared with (T1). The owner changes roles and removes
+ * people here; inviting needs a code exchange, so it starts in a terminal. */
+function People({ project: p, refresh }: { project: Project; refresh: () => void }) {
+  const team = p.team;
+  const members = team?.members ?? [];
+  const owner = !team || team.mine;
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [removed, setRemoved] = useState<{ name: string; readable: string[] } | null>(null);
+  const change = async (m: Member, c: { role?: Member["role"]; remove?: boolean }) => {
+    setBusy(m.account);
+    setError(null);
+    try {
+      const res = await api.setMember(p.vault_id, m.account, c);
+      if (c.remove) setRemoved({ name: m.name, readable: res.readable ?? [] });
+      setRemoving(null);
+      refresh();
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <>
+      <div className="rows">
+        <div className="row">
+          <span className="person-mark">{(team?.owner_name || "you").slice(0, 1).toUpperCase()}</span>
+          <span style={{ fontWeight: 500 }}>{owner ? `${team?.owner_name || "You"}` : team?.owner_name || "Owner"}</span>
+          {owner && <span className="p-secondary">you</span>}
+          <span style={{ flex: 1 }} />
+          <span className="kept-chip kept-chip-here">owner</span>
+        </div>
+        {members.map((m) => (
+          <div key={m.account} className="row">
+            <span className="person-mark">{m.name.slice(0, 1).toUpperCase()}</span>
+            <span style={{ fontWeight: 500 }}>{m.name}</span>
+            {m.account === team?.me && <span className="p-secondary">you</span>}
+            <span className="p-label">{m.account.slice(0, 8)}</span>
+            <span style={{ flex: 1 }} />
+            {owner ? (
+              removing === m.account ? (
+                <span className="person-confirm">
+                  <span className="p-secondary">New key; they keep what they read.</span>
+                  <Button variant="ghost" onClick={() => setRemoving(null)} disabled={busy === m.account}>
+                    Cancel
+                  </Button>
+                  <Button variant="danger" onClick={() => change(m, { remove: true })} disabled={busy === m.account}>
+                    {busy === m.account ? "Removing…" : `Remove ${m.name}`}
+                  </Button>
+                </span>
+              ) : (
+                <>
+                  <Segmented
+                    label={`${m.name}'s role`}
+                    value={m.role}
+                    options={[
+                      { value: "writer", label: "writer" },
+                      { value: "reader", label: "reader" },
+                    ]}
+                    disabled={busy === m.account}
+                    onChange={(role) => change(m, { role: role as Member["role"] })}
+                  />
+                  <button className="link danger-link" onClick={() => setRemoving(m.account)}>
+                    Remove…
+                  </button>
+                </>
+              )
+            ) : (
+              <span className={m.role === "writer" ? "kept-chip role-source" : "kept-chip"}>{m.role}</span>
+            )}
+          </div>
+        ))}
+      </div>
+      {error && <p className="p-secondary" style={{ color: "var(--danger)" }}>{error}</p>}
+      {removed && (
+        <p className="p-secondary people-note" style={{ color: "var(--warn)" }}>
+          {removed.name} is out, and the project has a new key.
+          {removed.readable.length > 0 && ` They could read ${removed.readable.join(", ")}: change ${removed.readable.length === 1 ? "it where it's" : "them where they're"} issued.`}
+        </p>
+      )}
+      {owner ? (
+        <div className="people-invite">
+          <SectionHeader index="+" tone="brand" title="Invite someone" />
+          <p className="p-secondary people-note">
+            In this project, run the command below. It shows a code for your teammate to enter with{" "}
+            <span className="p-mono">portal team accept</span> on their machine. Writers share edits with{" "}
+            <span className="p-mono">portal share</span>; readers only receive. They read the project from when they join, never its history or
+            your machines' own values.
+          </p>
+          <CommandBox command="portal team invite --role writer" />
+        </div>
+      ) : (
+        <p className="p-secondary people-note">
+          {team?.owner_name || "The owner"} manages who is in this project.
+          {team?.role === "writer" ? " Your edits reach your own machines at once, and the team when you share them." : " As a reader, your edits stay on your machines."}
+        </p>
+      )}
     </>
   );
 }

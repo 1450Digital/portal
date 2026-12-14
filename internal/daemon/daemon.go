@@ -264,7 +264,7 @@ func (d *Daemon) setLive(v bool) {
 func (d *Daemon) session(ctx context.Context, co *home.Checkout) (*engine.Session, error) {
 	// A checkout can change projects (`portal init --separate`, a new
 	// remote): a session on the old vault would write its state back.
-	if s := d.sessions[co.Root]; s != nil && s.Vault.ID == co.VaultID {
+	if s := d.sessions[co.Root]; s != nil && s.Shared.ID == co.VaultID {
 		return s, s.Reload()
 	}
 	s, err := d.e.OpenCheckout(ctx, co)
@@ -317,26 +317,29 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 	if errors.Is(err, engine.ErrDeleted) {
 		return d.deleted(co)
 	}
+	if errors.Is(err, engine.ErrOutOfTeam) {
+		return d.outOfTeam(co, err)
+	}
 	if err != nil {
 		st.Error = err.Error()
 		return st
 	}
 	defer func() {
-		if s.Vault.ProjectID != "" {
-			st.Project = s.Vault.ProjectID // renamed by a move, maybe on another machine
+		if s.Shared.ProjectID != "" {
+			st.Project = s.Shared.ProjectID // renamed by a move, maybe on another machine
 		}
 	}()
 	if d.e.Config.InjectOnly() {
 		err = s.Refresh(ctx) // keep the offline cache warm
 	} else {
 		var cs []engine.Change
-		if cs, err = s.AutoPull(ctx); err == nil && s.Vault.Deleted {
+		if cs, err = s.AutoPull(ctx); err == nil && s.Shared.Deleted {
 			return d.deleted(co) // deleted on another machine: don't push to it
 		} else if err == nil {
 			d.record(co.Root, cs)
 			// A machine that joined as a follower says so in the project's
 			// policy once, so the app shows it and an admin can change it.
-			if rerr := d.e.RecordRole(ctx, s.Vault); rerr != nil {
+			if rerr := d.e.RecordRole(ctx, s.Shared); rerr != nil {
 				d.Log.Warn("recording role", "root", co.Root, "err", rerr)
 			}
 			if s.Sends() {
@@ -350,7 +353,10 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 	if errors.Is(err, engine.ErrSwitched) {
 		return st // noticeCheckouts reopens it on the next tick
 	}
-	if s.Vault.Deleted {
+	if errors.Is(err, engine.ErrOutOfTeam) {
+		return d.outOfTeam(co, err)
+	}
+	if s.Shared.Deleted {
 		return d.deleted(co)
 	}
 	if err != nil {
@@ -377,6 +383,18 @@ func (d *Daemon) deleted(co *home.Checkout) Checkout {
 	delete(d.synced, co.Root)
 	d.record(co.Root, []engine.Change{{Action: "deleted", Detail: co.ProjectID + " was deleted from Portal; its files here stay as they are"}})
 	return Checkout{Root: co.Root, Project: co.ProjectID, Error: engine.ErrDeleted.Error()}
+}
+
+// outOfTeam forgets a checkout of a teammate's project this account was
+// taken out of. Its files stay.
+func (d *Daemon) outOfTeam(co *home.Checkout, err error) Checkout {
+	if ferr := d.e.ForgetCheckouts(co.VaultID); ferr != nil {
+		d.Log.Warn("forgetting a project we left", "root", co.Root, "err", ferr)
+	}
+	delete(d.sessions, co.Root)
+	delete(d.synced, co.Root)
+	d.record(co.Root, []engine.Change{{Action: "left", Detail: err.Error()}})
+	return Checkout{Root: co.Root, Project: co.ProjectID, Error: err.Error()}
 }
 
 // readSettings picks up settings changed from the command line while the

@@ -130,6 +130,29 @@ export interface Change {
 
 export type Side = "mine" | "theirs" | "own";
 
+export type Role = "owner" | "writer" | "reader";
+
+/** Another account a project is shared with (SYNC-RULES §4, T1). */
+export interface Member {
+  account: string;
+  name: string;
+  role: Exclude<Role, "owner">;
+}
+
+/** Who a project is shared with, and what this account hasn't shared. */
+export interface ProjectTeam {
+  owner: string;
+  owner_name: string;
+  /** This account owns it. */
+  mine: boolean;
+  role: Role;
+  /** This account's ID. */
+  me: string;
+  members: Member[];
+  /** Per file, keys this account's copy has that the team's doesn't ("" = whole file). */
+  unshared?: Record<string, string[]>;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -142,6 +165,7 @@ export interface Project {
   /** Machines that can read it. */
   access?: string[] | null;
   policy?: ProjectPolicy;
+  team?: ProjectTeam;
 }
 
 export interface ConflictRef {
@@ -290,6 +314,9 @@ export const api = {
     transport("POST", "/v1/keep", { root, path, keys, keep }) as Promise<Change>,
   /** Takes back one version of a file, keeping later changes. */
   undo: (vault_id: string, seq: number) => transport("POST", "/v1/undo", { vault_id, seq }) as Promise<Change>,
+  share: (vault_id: string, keys?: string[]) => transport("POST", "/v1/share", { vault_id, keys }) as Promise<Change[]>,
+  setMember: (vault_id: string, member: string, change: { role?: Member["role"]; remove?: boolean }) =>
+    transport("POST", "/v1/member", { vault_id, member, ...change }) as Promise<{ member: Member; readable?: string[] }>,
   beginPairing: (code: string) => transport("POST", "/v1/pairings", { code }) as Promise<PairingRequest>,
   decidePairing: (id: string, d: { approve: boolean; vaults?: string[] | null; mode?: string }) =>
     transport("POST", `/v1/pairings/${id}`, d) as Promise<PairingResult>,

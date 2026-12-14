@@ -86,6 +86,27 @@ func (d *Daemon) handler() http.Handler {
 		}
 		reply(w, c, err)
 	})
+	m.HandleFunc("POST /v1/share", func(w http.ResponseWriter, r *http.Request) {
+		var req ShareRequest
+		var cs []engine.Change
+		err := readJSON(r, &req)
+		if err == nil {
+			cs, err = d.Share(r.Context(), req)
+		}
+		if cs == nil {
+			cs = []engine.Change{}
+		}
+		reply(w, cs, err)
+	})
+	m.HandleFunc("POST /v1/member", func(w http.ResponseWriter, r *http.Request) {
+		var req MemberRequest
+		var res MemberResult
+		err := readJSON(r, &req)
+		if err == nil {
+			res, err = d.SetMember(r.Context(), req)
+		}
+		reply(w, res, err)
+	})
 	m.HandleFunc("POST /v1/undo", func(w http.ResponseWriter, r *http.Request) {
 		var req UndoRequest
 		var c engine.Change

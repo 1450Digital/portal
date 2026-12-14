@@ -82,6 +82,11 @@ type Config struct {
 	Roots []string `json:"roots,omitempty"`
 	// Vaults maps vault IDs to the project each belongs to.
 	Vaults map[string]string `json:"vaults,omitempty"`
+	// Owners maps a vault shared by another account to that account.
+	Owners map[string]string `json:"owners,omitempty"`
+	// Personal maps a team project's vault to this account's personal
+	// copy of it.
+	Personal map[string]string `json:"personal,omitempty"`
 	// Aliases maps a project's former IDs (its repo moved: `portal move`)
 	// to its vault, so clones with the old remote still find it.
 	Aliases map[string]string `json:"aliases,omitempty"`
@@ -197,10 +202,13 @@ type FileState struct {
 
 // Checkout is the sync state of one project checkout on this machine.
 type Checkout struct {
-	Root      string                `json:"root"`
-	ProjectID string                `json:"project_id"`
-	VaultID   string                `json:"vault_id"`
-	Files     map[string]*FileState `json:"files"`
+	Root      string `json:"root"`
+	ProjectID string `json:"project_id"`
+	VaultID   string `json:"vault_id"`
+	// Personal, on a team project, is the account's personal copy the
+	// checkout syncs with: Files are versions of that vault.
+	Personal string                `json:"personal,omitempty"`
+	Files    map[string]*FileState `json:"files"`
 	// Origin is how this checkout started: "added" (portal init or add, or
 	// an import in the app) or "filled" (the daemon found a new worktree or
 	// clone). A filled checkout receives but keeps its own edits until

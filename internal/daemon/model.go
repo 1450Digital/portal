@@ -39,16 +39,18 @@ type Cell struct {
 
 // Project is one vault.
 type Project struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	VaultID   string          `json:"vault_id"`
-	Files     []ProjectFile   `json:"files"`
-	Secrets   int             `json:"secrets"`
-	Sync      map[string]Cell `json:"sync"`   // by machine ID
-	Access    []string        `json:"access"` // machines that can read it
-	Policy    ProjectPolicy   `json:"policy"`
-	Checkouts []Checkout      `json:"checkouts"`
-	History   []Event         `json:"history"` // newest first
+	ID      string          `json:"id"`
+	Name    string          `json:"name"`
+	VaultID string          `json:"vault_id"`
+	Files   []ProjectFile   `json:"files"`
+	Secrets int             `json:"secrets"`
+	Sync    map[string]Cell `json:"sync"`   // by machine ID
+	Access  []string        `json:"access"` // machines that can read it
+	Policy  ProjectPolicy   `json:"policy"`
+	// Team is set for a project shared with other accounts (T1).
+	Team      *ProjectTeam `json:"team,omitempty"`
+	Checkouts []Checkout   `json:"checkouts"`
+	History   []Event      `json:"history"` // newest first
 }
 
 // ProjectPolicy is who does what in a project (SYNC-RULES.md §4.8, A1), by
@@ -80,6 +82,33 @@ func policyOf(e *engine.Engine, v *engine.Vault) ProjectPolicy {
 		out.Settlers = []string{}
 	}
 	return out
+}
+
+// ProjectTeam is who a project is shared with.
+type ProjectTeam struct {
+	Owner     string          `json:"owner"` // account ID
+	OwnerName string          `json:"owner_name"`
+	Mine      bool            `json:"mine"` // this account owns it
+	Role      string          `json:"role"` // this account's: owner, writer or reader
+	Me        string          `json:"me"`   // this account's ID
+	Members   []engine.Member `json:"members"`
+	// Unshared lists, per file, the keys this account's copy has that the
+	// team's doesn't ("" for a whole file): `portal share` sends them.
+	Unshared map[string][]string `json:"unshared,omitempty"`
+}
+
+func (d *Daemon) teamOf(ctx context.Context, v *engine.Vault) *ProjectTeam {
+	if !v.Team() && v.Mine() && len(v.Members()) == 0 && !v.EverShared() {
+		return nil
+	}
+	t := &ProjectTeam{Owner: v.OwnerAccount(), OwnerName: v.OwnerName(), Mine: v.Mine(), Role: v.MyRole(), Me: d.e.Config.AccountID, Members: v.Members()}
+	if t.Members == nil {
+		t.Members = []engine.Member{}
+	}
+	if u, err := d.e.Unshared(ctx, v); err == nil && len(u) > 0 {
+		t.Unshared = u
+	}
+	return t
 }
 
 // ProjectFile is one file in a project, at its latest version.
@@ -135,13 +164,13 @@ func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error)
 		}
 	}
 	for _, v := range vs {
-		p := Project{ID: v.ProjectID, Name: path.Base(v.ProjectID), VaultID: v.ID, Sync: map[string]Cell{}, Checkouts: byProject[v.ProjectID], Access: v.Access(), Policy: policyOf(d.e, v)}
+		p := Project{ID: v.ProjectID, Name: path.Base(v.ProjectID), VaultID: v.ID, Sync: map[string]Cell{}, Checkouts: byProject[v.ProjectID], Access: v.Access(), Policy: policyOf(d.e, v), Team: d.teamOf(ctx, v)}
 		if p.ID == "" {
 			p.Name = v.ID[:8]
 		}
 		for _, f := range v.Paths() {
 			l := v.Latest(f)
-			pf := ProjectFile{Path: f, Version: v.FileVersion(f, l.Seq), By: v.DeviceName(l.Author), At: l.At, Keys: v.Keys(f)}
+			pf := ProjectFile{Path: f, Version: v.FileVersion(f, l.Seq), By: v.Person(l.Author), At: l.At, Keys: v.Keys(f)}
 			p.Secrets += len(pf.Keys)
 			p.Files = append(p.Files, pf)
 		}

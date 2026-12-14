@@ -58,7 +58,7 @@ func (v *Vault) crossCheck(ctx context.Context) error {
 	refetched := false
 	for i := range rs {
 		r := &rs[i]
-		if vaultlog.VerifyReceipt(r, v.ID, v.e.Chain) != nil {
+		if vaultlog.VerifyReceipt(r, v.ID, v.e.chains()) != nil {
 			continue // unsigned junk proves nothing either way
 		}
 		claimed := max(r.Seq, v.seen[r.DeviceID])

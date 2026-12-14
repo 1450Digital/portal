@@ -171,6 +171,16 @@ func StartJoin(words [2]string, session []byte) (*Joiner, []byte, error) {
 // confirmation) and returns the encrypted request to send back. If the
 // codes differ, it fails here, before revealing anything.
 func (j *Joiner) HandleApprover(b1 []byte, req Request) ([]byte, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	return j.HandleApproverBody(b1, body)
+}
+
+// HandleApproverBody is HandleApprover with any message: what an invite
+// sends (invite.go).
+func (j *Joiner) HandleApproverBody(b1, body []byte) ([]byte, error) {
 	if len(b1) != 32+32 {
 		return nil, ErrMalformed
 	}
@@ -184,27 +194,32 @@ func (j *Joiner) HandleApprover(b1 []byte, req Request) ([]byte, error) {
 	if subtle.ConstantTimeCompare(b1[32:], j.keys.confirm) != 1 {
 		return nil, ErrWrongCode
 	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
 	return pcrypto.SealAEAD(j.keys.joiner, body, aad("a2", j.session))
 }
 
 // OpenReply decrypts the approver's verdict.
 func (j *Joiner) OpenReply(b2 []byte) (Reply, error) {
 	var r Reply
-	if j.keys == nil {
-		return r, errors.New("pairing: reply before handshake")
-	}
-	pt, err := pcrypto.OpenAEAD(j.keys.approver, b2, aad("b2", j.session))
+	pt, err := j.OpenReplyBody(b2)
 	if err != nil {
-		return r, ErrWrongCode
+		return r, err
 	}
 	if err := json.Unmarshal(pt, &r); err != nil {
 		return r, ErrMalformed
 	}
 	return r, nil
+}
+
+// OpenReplyBody decrypts the approver's answer.
+func (j *Joiner) OpenReplyBody(b2 []byte) ([]byte, error) {
+	if j.keys == nil {
+		return nil, errors.New("pairing: reply before handshake")
+	}
+	pt, err := pcrypto.OpenAEAD(j.keys.approver, b2, aad("b2", j.session))
+	if err != nil {
+		return nil, ErrWrongCode
+	}
+	return pt, nil
 }
 
 // Approver is the trusted machine's side.
@@ -230,9 +245,9 @@ func Approve(code Code, session, msgA []byte) (*Approver, []byte, error) {
 // joiner did not have the same code.
 func (a *Approver) OpenRequest(a2 []byte) (Request, error) {
 	var r Request
-	pt, err := pcrypto.OpenAEAD(a.keys.joiner, a2, aad("a2", a.session))
+	pt, err := a.OpenRequestBody(a2)
 	if err != nil {
-		return r, ErrWrongCode
+		return r, err
 	}
 	if err := json.Unmarshal(pt, &r); err != nil {
 		return r, ErrMalformed
@@ -246,11 +261,25 @@ func (a *Approver) OpenRequest(a2 []byte) (Request, error) {
 	return r, nil
 }
 
+// OpenRequestBody decrypts the joiner's message.
+func (a *Approver) OpenRequestBody(a2 []byte) ([]byte, error) {
+	pt, err := pcrypto.OpenAEAD(a.keys.joiner, a2, aad("a2", a.session))
+	if err != nil {
+		return nil, ErrWrongCode
+	}
+	return pt, nil
+}
+
 // SealReply encrypts the verdict for the joiner.
 func (a *Approver) SealReply(r Reply) ([]byte, error) {
 	body, err := json.Marshal(r)
 	if err != nil {
 		return nil, err
 	}
+	return a.SealReplyBody(body)
+}
+
+// SealReplyBody encrypts any answer for the joiner.
+func (a *Approver) SealReplyBody(body []byte) ([]byte, error) {
 	return pcrypto.SealAEAD(a.keys.approver, body, aad("b2", a.session))
 }

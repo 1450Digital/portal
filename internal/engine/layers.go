@@ -191,7 +191,7 @@ func (s *Session) Keep(ctx context.Context, path string, keys []string, values m
 		return Change{}, err
 	}
 	defer release()
-	if err := s.Vault.refresh(ctx); err != nil {
+	if err := s.refresh(ctx); err != nil {
 		return Change{}, err
 	}
 	in, err := s.inspect(path)
@@ -257,7 +257,7 @@ func (s *Session) Unkeep(ctx context.Context, path string, keys []string) (Chang
 		return Change{}, err
 	}
 	defer release()
-	if err := s.Vault.refresh(ctx); err != nil {
+	if err := s.refresh(ctx); err != nil {
 		return Change{}, err
 	}
 	l := s.Vault.layer(path)

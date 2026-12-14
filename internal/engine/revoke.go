@@ -20,6 +20,9 @@ import (
 // the epoch and handing out its key one atomic append (PROTOCOL.md §5.3).
 type rotatePayload struct {
 	Grants []vault.Grant `json:"grants"`
+	// Chains is the head of each account's chain the rotating machine had
+	// verified: where the epoch began, per account (PROTOCOL.md §5.7).
+	Chains map[string]uint64 `json:"chains,omitempty"`
 }
 
 // ErrSelf is returned when asked to remove the machine doing the removing.
@@ -38,13 +41,31 @@ func (v *Vault) EpochKeys() []*vault.Key {
 // NeedsRotation reports whether a device was revoked after the current epoch
 // began, so the key it may hold still encrypts new writes.
 func (v *Vault) NeedsRotation() bool {
-	return v.head.Seq > 0 && v.e.Chain.LastRevoke() > v.epochStart
+	if v.head.Seq == 0 {
+		return false
+	}
+	for _, st := range v.e.chains() {
+		if !slices.Contains(v.accounts(), st.AccountID) {
+			continue
+		}
+		start, ok := v.epochStarts[st.AccountID]
+		if !ok && st.AccountID == v.e.Config.AccountID {
+			start = v.epochStart
+		}
+		if st.LastRevoke() > start {
+			return true
+		}
+	}
+	return false
 }
 
 // RotateIfNeeded moves the vault to a fresh key if a device was revoked since
 // its epoch began. Any machine holding the vault does it; if two race, the
 // relay accepts one rotate and the other sees it's no longer needed.
 func (v *Vault) RotateIfNeeded(ctx context.Context) (bool, error) {
+	if !v.Mine() {
+		return false, nil // the owner's machines rotate a team project
+	}
 	return v.rotate(ctx, v.NeedsRotation, v.Access)
 }
 
@@ -64,7 +85,12 @@ func (v *Vault) rotate(ctx context.Context, need func() bool, to func() []string
 		if err != nil {
 			return false, err
 		}
-		var p rotatePayload
+		p := rotatePayload{Chains: map[string]uint64{}}
+		for _, st := range v.e.chains() {
+			if slices.Contains(v.accounts(), st.AccountID) {
+				p.Chains[st.AccountID] = st.Seq
+			}
+		}
 		for _, d := range v.e.devices(append(to(), v.e.Device.ID())) {
 			g, err := next.GrantTo(v.e.Device, d)
 			if err != nil {

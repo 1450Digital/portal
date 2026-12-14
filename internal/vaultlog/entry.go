@@ -81,6 +81,23 @@ type Head struct {
 	Hash     []byte // 32 zero bytes for an empty log
 	ChainSeq uint64
 	Epoch    uint64 // 0 for an empty log
+	// Account is the account of the last entry's author, if known.
+	Account string
+	// ChainSeqs is the newest chain_seq each author account has written at,
+	// when the whole log was verified. Rule 2 holds per account: each
+	// entry's chain_seq is on its author's own chain (PROTOCOL.md §5.7).
+	ChainSeqs map[string]uint64
+}
+
+// minChainSeq is the lowest chain_seq an entry by account may carry.
+func (h Head) minChainSeq(account string) uint64 {
+	if h.ChainSeqs != nil {
+		return h.ChainSeqs[account]
+	}
+	if h.Account == "" || h.Account == account {
+		return h.ChainSeq
+	}
+	return 0
 }
 
 // EmptyHead is the head of a log with no entries.
@@ -119,16 +136,21 @@ func Sign(author *pcrypto.DeviceKeys, vaultID string, head Head, chainSeq uint64
 	return e
 }
 
-// Verify checks e as the entry following head, against a verified device
-// chain (PROTOCOL.md §5.4). On success it returns the new head.
-func Verify(e *Entry, vaultID string, head Head, chain *devicechain.State) (Head, error) {
+// Verify checks e as the entry following head, against the verified device
+// chains of the accounts that may write the vault (PROTOCOL.md §5.4, §5.7).
+// On success it returns the new head.
+func Verify(e *Entry, vaultID string, head Head, chains devicechain.Chains) (Head, error) {
 	if e.VaultID != vaultID {
 		return Head{}, fmt.Errorf("%w: entry belongs to another vault", ErrLinkage)
 	}
 	if e.Seq != head.Seq+1 || len(e.Prev) != 32 || string(e.Prev) != string(head.Hash) {
 		return Head{}, ErrLinkage
 	}
-	if e.ChainSeq < head.ChainSeq || e.ChainSeq > chain.Seq {
+	chain, ok := chains.ChainOf(e.AuthorID)
+	if !ok {
+		return Head{}, ErrAuthor
+	}
+	if e.ChainSeq < head.minChainSeq(chain.AccountID) || e.ChainSeq > chain.Seq {
 		return Head{}, ErrChainSeq
 	}
 	author, ok := chain.ActiveAt(e.AuthorID, e.ChainSeq)
@@ -141,7 +163,14 @@ func Verify(e *Entry, vaultID string, head Head, chain *devicechain.State) (Head
 	if err := checkShape(e, head); err != nil {
 		return Head{}, err
 	}
-	return HeadOf(e), nil
+	next := HeadOf(e)
+	next.Account = chain.AccountID
+	next.ChainSeqs = map[string]uint64{}
+	for a, n := range head.ChainSeqs {
+		next.ChainSeqs[a] = n
+	}
+	next.ChainSeqs[chain.AccountID] = e.ChainSeq
+	return next, nil
 }
 
 func checkShape(e *Entry, head Head) error {
@@ -180,8 +209,9 @@ func checkShape(e *Entry, head Head) error {
 }
 
 // VerifyAll checks a whole log from the start and returns its head.
-func VerifyAll(entries []Entry, vaultID string, chain *devicechain.State) (Head, error) {
+func VerifyAll(entries []Entry, vaultID string, chain devicechain.Chains) (Head, error) {
 	h := EmptyHead()
+	h.ChainSeqs = map[string]uint64{}
 	for i := range entries {
 		var err error
 		if h, err = Verify(&entries[i], vaultID, h, chain); err != nil {

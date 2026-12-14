@@ -42,6 +42,9 @@ type projectMeta struct {
 	// Formerly lists the project's earlier IDs, newest last: its repo moved
 	// to a new remote (`portal move`). Clones with an old remote still match.
 	Formerly []string `json:"formerly,omitempty"`
+	// Shared is, for Kind "personal", the shared vault whose values this
+	// one keeps for its account (personal.go).
+	Shared string `json:"shared,omitempty"`
 }
 
 // Version is one decrypted log entry. Content lives in memory only.
@@ -53,6 +56,9 @@ type Version struct {
 	Author  string
 	At      time.Time
 	Base    uint64
+	// Ignored: written by a member with no right to change this path
+	// (team.go). It is in the log but changes nothing.
+	Ignored bool
 }
 
 // Vault is a verified, decrypted view of one vault's log.
@@ -60,8 +66,14 @@ type Vault struct {
 	ID        string
 	ProjectID string
 	Formerly  []string // the project's earlier IDs (see projectMeta)
-	Kind      string   // "" (a project) or "account"
+	Kind      string   // "" (a project), "account" or "personal"
 	Deleted   bool     // removed with `portal delete`
+	// Owner is the account the vault belongs to: this machine's, or a
+	// teammate's that shared the project (team.go).
+	Owner string
+	// Shared is, for a personal vault, the shared project vault it holds
+	// this account's own values for (personal.go).
+	Shared string
 	// Withheld lists machines that have seen more of this vault than the
 	// relay gave us. Empty when offline (nothing to compare against).
 	Withheld []Lag
@@ -74,11 +86,14 @@ type Vault struct {
 	entries  []vaultlog.Entry
 	head     vaultlog.Head
 	// epochStart is the chain seq at which the current epoch began: the first
-	// entry's, or the newest rotate's.
-	epochStart uint64
-	versions   []*Version // versions[i].Seq == i+1
-	latest     map[string]*Version
-	pol        policyState
+	// entry's, or the newest rotate's. epochStarts has it per account: the
+	// newest chain seq of each account the log had seen by then.
+	epochStart  uint64
+	epochStarts map[string]uint64
+	versions    []*Version // versions[i].Seq == i+1
+	latest      map[string]*Version
+	pol         policyState
+	mem         memberState
 }
 
 // Head returns the newest log seq.
@@ -122,14 +137,26 @@ func (v *Vault) Paths() []string {
 	return out
 }
 
+// before reports whether en is in an epoch older than the first this
+// machine holds a key for (team.go: members read from when they joined).
+func (v *Vault) before(en *vaultlog.Entry) bool {
+	first := uint64(0)
+	for e := range v.keys {
+		if first == 0 || e < first {
+			first = e
+		}
+	}
+	return first > 1 && en.Epoch < first
+}
+
 // DeviceName resolves an author ID for display.
 func (v *Vault) DeviceName(id string) string {
-	for _, d := range v.e.Chain.Devices() {
-		if d.ID == id {
+	if st, ok := v.e.chains().ChainOf(id); ok {
+		if d, _, ok := st.Ever(id); ok {
 			return d.Name
 		}
 	}
-	return id[:8]
+	return short(id)
 }
 
 func (v *Vault) currentKey() (*vault.Key, error) {
@@ -161,14 +188,31 @@ func (v *Vault) startEpoch(en *vaultlog.Entry) error {
 			if g.VaultID != v.ID || g.Epoch != en.Epoch || g.GranterID != en.AuthorID {
 				return fmt.Errorf("%w: entry %d: rotate grant doesn't match the entry", ErrLogInvalid, en.Seq)
 			}
-			k, err := vault.Accept(g, v.e.Device, v.e.Chain, 0)
+			k, err := vault.Accept(g, v.e.Device, v.e.chains(), 0)
 			if err != nil {
 				return fmt.Errorf("%w: entry %d: %v", ErrLogInvalid, en.Seq, err)
 			}
 			v.keys[en.Epoch] = k
 		}
 	}
-	if k := v.keys[en.Epoch]; k != nil && !k.GranterValidFor(v.e.Chain, en.ChainSeq) {
+	// Where each account's chain stood when the epoch began: what the log
+	// had seen, what the rotating machine had verified, and the entry's own.
+	starts := map[string]uint64{}
+	for a, n := range v.head.ChainSeqs {
+		starts[a] = n
+	}
+	if en.Op == vaultlog.OpRotate {
+		var p rotatePayload
+		_ = json.Unmarshal(en.Ciphertext, &p)
+		for a, n := range p.Chains {
+			starts[a] = max(starts[a], n)
+		}
+	}
+	if acct := v.e.accountOf(en.AuthorID); acct != "" {
+		starts[acct] = max(starts[acct], en.ChainSeq)
+	}
+	v.epochStarts = starts
+	if k := v.keys[en.Epoch]; k != nil && !k.GranterValidFor(v.e.chains(), func(a string) uint64 { return starts[a] }) {
 		delete(v.keys, en.Epoch)
 	}
 	v.epochStart = en.ChainSeq
@@ -185,7 +229,11 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 		// It is only a cache of what the relay holds: rebuild it.
 		cache = &home.VaultCache{}
 	}
+	if o := e.Config.Owners[id]; o != "" && e.Client.Owner(id) == e.Config.AccountID {
+		e.Client.SetOwner(id, o) // a teammate's, known before the relay lists it
+	}
 	grants, err := e.Client.Grants(ctx, id)
+	err = e.outOfTeam(id, err)
 	offline := false
 	if relayclient.IsUnreachable(err) && len(cache.Grants) > 0 {
 		e.Offline = cmpOr(e.Offline, err)
@@ -195,11 +243,25 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 		return nil, err
 	}
 	sort.Slice(grants, func(i, j int) bool { return grants[i].Epoch < grants[j].Epoch })
-	v := &Vault{ID: id, e: e, keys: map[uint64]*vault.Key{}, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+	owner := e.Client.Owner(id)
+	if !e.trustsOwner(owner) {
+		return nil, ErrNotTrusted
+	}
+	if owner != e.Config.AccountID {
+		if _, err := e.loadPeer(ctx, owner); err != nil {
+			return nil, err
+		}
+	}
+	v := &Vault{ID: id, Owner: owner, e: e, keys: map[uint64]*vault.Key{}, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
 	for _, g := range grants {
-		k, err := vault.Accept(g, e.Device, e.Chain, 0)
+		k, err := vault.Accept(g, e.Device, e.chains(), 0)
 		if err != nil {
 			return nil, fmt.Errorf("SECURITY: refusing a vault key for %s: %w", id, err)
+		}
+		// A key served on its own comes from this account's machines or
+		// the owner's; a teammate's machines hand keys out only in a rotate.
+		if a := k.GranterAccount(e.chains()); a != "" && a != e.Config.AccountID && a != owner {
+			continue
 		}
 		v.keys[g.Epoch] = k
 	}
@@ -208,10 +270,10 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 	}
 
 	for i := range cache.Entries {
-		if err := v.apply(&cache.Entries[i]); err != nil {
+		if err := v.applyOrLearn(ctx, &cache.Entries[i], offline); err != nil {
 			// The local cache no longer verifies (edited on disk, or written
 			// by an older build). Start over from the relay.
-			v = &Vault{ID: id, e: e, keys: v.keys, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+			v = &Vault{ID: id, Owner: owner, e: e, keys: v.keys, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
 			break
 		}
 	}
@@ -222,6 +284,9 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 			return nil, err
 		}
 		if err := v.crossCheck(ctx); err != nil {
+			return nil, err
+		}
+		if err := e.learnMembers(ctx, v, false); err != nil && !relayclient.IsUnreachable(err) {
 			return nil, err
 		}
 	}
@@ -239,7 +304,7 @@ func (v *Vault) fetch(ctx context.Context) error {
 			return err
 		}
 		for i := range page {
-			if err := v.apply(&page[i]); err != nil {
+			if err := v.applyOrLearn(ctx, &page[i], false); err != nil {
 				return err
 			}
 		}
@@ -250,10 +315,56 @@ func (v *Vault) fetch(ctx context.Context) error {
 }
 
 // apply verifies and decrypts one entry on top of the current head.
+// applyOrLearn applies an entry; if it is signed by a machine this one
+// doesn't know, or against a newer chain than it has seen, it first fetches
+// the chains of the accounts that use the vault (a teammate added a
+// machine, or joined) and tries again. Whether that account may write is
+// apply's question.
+func (v *Vault) applyOrLearn(ctx context.Context, en *vaultlog.Entry, offline bool) error {
+	err := v.apply(en)
+	if err == nil || offline || !(errors.Is(err, vaultlog.ErrAuthor) || errors.Is(err, vaultlog.ErrChainSeq)) {
+		return err
+	}
+	accounts, lerr := v.e.Client.Members(ctx, v.ID)
+	if lerr != nil {
+		return err
+	}
+	for _, a := range append(accounts, v.owner()) {
+		if a == v.e.Config.AccountID {
+			continue
+		}
+		if _, lerr := v.e.loadPeer(ctx, a); lerr != nil {
+			return lerr
+		}
+	}
+	return v.apply(en)
+}
+
 func (v *Vault) apply(en *vaultlog.Entry) error {
-	h, err := vaultlog.Verify(en, v.ID, v.head, v.e.Chain)
+	if v.before(en) {
+		// A member reads a team project from the epoch they joined it: what
+		// came before is sealed to keys they never got. The first entry
+		// they can read is signed by the owner and names the hash of
+		// everything before it, so these are only linked, not verified.
+		if en.Seq != v.head.Seq+1 || string(en.Prev) != string(v.head.Hash) {
+			return fmt.Errorf("%w: entry %d", ErrLogInvalid, en.Seq)
+		}
+		v.entries = append(v.entries, *en)
+		v.versions = append(v.versions, &Version{Seq: en.Seq, Op: en.Op, Author: en.AuthorID, At: time.Unix(en.IssuedAt, 0), Ignored: true})
+		v.head = vaultlog.HeadOf(en)
+		v.head.ChainSeqs = map[string]uint64{}
+		return nil
+	}
+	h, err := vaultlog.Verify(en, v.ID, v.head, v.e.chains())
 	if err != nil {
-		return fmt.Errorf("%w: entry %d: %v", ErrLogInvalid, en.Seq, err)
+		return fmt.Errorf("%w: entry %d: %w", ErrLogInvalid, en.Seq, err)
+	}
+	// Only the owner and the members at this point of the log write.
+	if en.Seq > 1 && !slices.Contains(v.accounts(), h.Account) {
+		return fmt.Errorf("%w: entry %d is by an account that isn't a member", ErrLogInvalid, en.Seq)
+	}
+	if (en.Seq == 1 || en.Op == vaultlog.OpRotate) && h.Account != v.owner() {
+		return fmt.Errorf("%w: entry %d: only the owner's machines start a vault or change its key", ErrLogInvalid, en.Seq)
 	}
 	ver := &Version{Seq: en.Seq, Op: en.Op, Author: en.AuthorID, At: time.Unix(en.IssuedAt, 0), Base: en.BaseVersion}
 	if en.Seq == 1 || en.Op == vaultlog.OpRotate {
@@ -269,16 +380,26 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 		if ver.Path, ver.Content, err = k.OpenFile(en.Seq, en.Ciphertext); err != nil {
 			return fmt.Errorf("%w: entry %d does not decrypt: %v", ErrLogInvalid, en.Seq, err)
 		}
+		if !v.counts(h.Account, ver.Author, ver.Path) {
+			ver.Ignored = true
+			v.entries = append(v.entries, *en)
+			v.versions = append(v.versions, ver)
+			v.head = h
+			return nil
+		}
 		v.latest[ver.Path] = ver
 		if ver.Path == policyPath {
-			v.pol.apply(ver)
+			v.pol.apply(ver, h.Account == v.owner())
+		}
+		if ver.Path == membersPath {
+			v.applyMembers(ver, h.Account)
 		}
 		if ver.Path == projectMetaPath && ver.Op == vaultlog.OpPut {
 			// The project's name, here rather than after opening so a
 			// refresh picks up a move made on another machine.
 			var m projectMeta
 			if json.Unmarshal(ver.Content, &m) == nil && (m.ProjectID != "" || m.Kind != "") {
-				v.ProjectID, v.Formerly, v.Kind, v.Deleted = m.ProjectID, m.Formerly, m.Kind, m.Deleted
+				v.ProjectID, v.Formerly, v.Kind, v.Deleted, v.Shared = m.ProjectID, m.Formerly, m.Kind, m.Deleted, m.Shared
 			}
 		}
 	}
@@ -430,6 +551,13 @@ func (v *Vault) Answers(projectID string) bool {
 // lookups (and offline ones) go straight to it.
 func (e *Engine) remember(v *Vault) error {
 	changed := false
+	if !v.Mine() && e.Config.Owners[v.ID] != v.Owner {
+		if e.Config.Owners == nil {
+			e.Config.Owners = map[string]string{}
+		}
+		e.Config.Owners[v.ID] = v.Owner
+		changed = true
+	}
 	if v.Deleted || v.Kind != "" {
 		if _, ok := e.Config.Vaults[v.ID]; ok {
 			delete(e.Config.Vaults, v.ID)
@@ -517,7 +645,7 @@ var ErrProjectExists = errors.New("already a separate project on Portal")
 func (e *Engine) MoveProject(ctx context.Context, s *Session, to string) error {
 	if other, err := e.FindVault(ctx, to); err != nil {
 		return err
-	} else if other != nil && other.ID != s.Vault.ID {
+	} else if other != nil && other.ID != s.Shared.ID {
 		return fmt.Errorf("%s is %w; its files and this checkout's stay apart", to, ErrProjectExists)
 	}
 	release, err := s.lock(ctx)
@@ -525,7 +653,7 @@ func (e *Engine) MoveProject(ctx context.Context, s *Session, to string) error {
 		return err
 	}
 	defer release()
-	v := s.Vault
+	v := s.Shared
 	for try := 0; ; try++ {
 		from := v.ProjectID
 		if from == "" {

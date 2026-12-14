@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -77,6 +78,40 @@ type Client struct {
 	dev     *pcrypto.DeviceKeys
 	account string
 	now     func() time.Time
+
+	mu     sync.Mutex
+	owners map[string]string // vault ID → owning account, for vaults shared with this one
+}
+
+// SetOwner records that a vault belongs to another account (a teammate's
+// project shared with this one), so requests for it go to that account's
+// path. Vaults does this for every vault it lists.
+func (c *Client) SetOwner(vaultID, owner string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.owners == nil {
+		c.owners = map[string]string{}
+	}
+	if owner == "" || owner == c.account {
+		delete(c.owners, vaultID)
+		return
+	}
+	c.owners[vaultID] = owner
+}
+
+// Owner returns the account a vault belongs to.
+func (c *Client) Owner(vaultID string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if o := c.owners[vaultID]; o != "" {
+		return o
+	}
+	return c.account
+}
+
+// vaultPath is the path of a vault's resource, under its owner's account.
+func (c *Client) vaultPath(vaultID, format string, args ...any) string {
+	return "/v1/accounts/" + url.PathEscape(c.Owner(vaultID)) + "/vaults/" + url.PathEscape(vaultID) + fmt.Sprintf(format, args...)
 }
 
 // New returns a client for the relay at baseURL.
@@ -157,26 +192,60 @@ func (c *Client) CreateVault(ctx context.Context, vaultID string) error {
 func (c *Client) Vaults(ctx context.Context) ([]relayproto.VaultInfo, error) {
 	var out relayproto.VaultsResponse
 	err := c.send(ctx, http.MethodGet, c.accountPath("/vaults"), nil, &out, nil, true)
+	for _, v := range out.Vaults {
+		c.SetOwner(v.VaultID, v.Owner)
+	}
 	return out.Vaults, err
+}
+
+// ChainOf fetches another account's device chain (unverified): one that
+// shares a vault with this one.
+func (c *Client) ChainOf(ctx context.Context, account string) ([]devicechain.Link, error) {
+	var out relayproto.ChainResponse
+	err := c.send(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(account)+"/chain", nil, &out, nil, true)
+	return out.Links, err
+}
+
+// CreateTicket asks the relay for a one-time invite ticket: it lets the one
+// teammate who gets it create an account here (PROTOCOL.md §8.3).
+func (c *Client) CreateTicket(ctx context.Context) (string, error) {
+	var out relayproto.TicketResponse
+	err := c.send(ctx, http.MethodPost, c.accountPath("/tickets"), struct{}{}, &out, nil, true)
+	return out.Ticket, err
+}
+
+// SetMembers sets which other accounts may use one of this account's vaults.
+func (c *Client) SetMembers(ctx context.Context, vaultID string, accounts []string) error {
+	if accounts == nil {
+		accounts = []string{}
+	}
+	return c.send(ctx, http.MethodPut, c.vaultPath(vaultID, "/members"), relayproto.MembersMessage{Accounts: accounts}, nil, nil, true)
+}
+
+// Members lists the other accounts that may use a vault, as the relay has it.
+func (c *Client) Members(ctx context.Context, vaultID string) ([]string, error) {
+	var out relayproto.MembersMessage
+	err := c.send(ctx, http.MethodGet, c.vaultPath(vaultID, "/members"), nil, &out, nil, true)
+	return out.Accounts, err
 }
 
 // PutGrants uploads signed grants for a vault.
 func (c *Client) PutGrants(ctx context.Context, vaultID string, grants []vault.Grant) error {
-	return c.send(ctx, http.MethodPut, c.accountPath("/vaults/%s/grants", url.PathEscape(vaultID)),
+	return c.send(ctx, http.MethodPut, c.vaultPath(vaultID, "/grants"),
 		relayproto.GrantsMessage{Grants: grants}, nil, nil, true)
 }
 
 // Grants fetches the grants addressed to this device for a vault (unverified).
 func (c *Client) Grants(ctx context.Context, vaultID string) ([]vault.Grant, error) {
 	var out relayproto.GrantsMessage
-	err := c.send(ctx, http.MethodGet, c.accountPath("/vaults/%s/grants", url.PathEscape(vaultID)), nil, &out, nil, true)
+	err := c.send(ctx, http.MethodGet, c.vaultPath(vaultID, "/grants"), nil, &out, nil, true)
 	return out.Grants, err
 }
 
 // Append appends a signed entry. On a sequence conflict the error satisfies
 // IsConflict: pull, merge, re-seal at the new seq and try again.
 func (c *Client) Append(ctx context.Context, e vaultlog.Entry) error {
-	return c.send(ctx, http.MethodPost, c.accountPath("/vaults/%s/log", url.PathEscape(e.VaultID)),
+	return c.send(ctx, http.MethodPost, c.vaultPath(e.VaultID, "/log"),
 		relayproto.AppendEntryRequest{Entry: e}, nil, nil, true)
 }
 
@@ -188,7 +257,7 @@ func (c *Client) Log(ctx context.Context, vaultID string, after uint64, limit in
 		q.Set("limit", strconv.Itoa(limit))
 	}
 	var out relayproto.LogResponse
-	err := c.send(ctx, http.MethodGet, c.accountPath("/vaults/%s/log", url.PathEscape(vaultID))+"?"+q.Encode(), nil, &out, nil, true)
+	err := c.send(ctx, http.MethodGet, c.vaultPath(vaultID, "/log")+"?"+q.Encode(), nil, &out, nil, true)
 	return out.Entries, err
 }
 
@@ -282,13 +351,13 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any, ext
 
 // PutReceipt publishes this device's head receipt for a vault.
 func (c *Client) PutReceipt(ctx context.Context, r vaultlog.Receipt) error {
-	return c.send(ctx, http.MethodPut, c.accountPath("/vaults/%s/receipts", r.VaultID), r, nil, nil, true)
+	return c.send(ctx, http.MethodPut, c.vaultPath(r.VaultID, "/receipts"), r, nil, nil, true)
 }
 
 // Receipts lists every device's latest head receipt for a vault.
 func (c *Client) Receipts(ctx context.Context, vaultID string) ([]vaultlog.Receipt, error) {
 	var out relayproto.ReceiptsMessage
-	err := c.send(ctx, http.MethodGet, c.accountPath("/vaults/%s/receipts", vaultID), nil, &out, nil, true)
+	err := c.send(ctx, http.MethodGet, c.vaultPath(vaultID, "/receipts"), nil, &out, nil, true)
 	return out.Receipts, err
 }
 

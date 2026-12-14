@@ -374,9 +374,10 @@ func TestRequestAuthentication(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// A valid device of account B tries to read account A's vault log.
+		// A valid device of account B tries to read account A's vault log:
+		// B is no member of it, so it doesn't exist as far as B can tell.
 		req := rawRequest(t, f.url, other.keys, otherAccount, "GET", "/v1/accounts/"+account+"/vaults/"+f.vaultID+"/log", nil, time.Now(), relayproto.NewNonce())
-		if s := status(t, req); s != 403 {
+		if s := status(t, req); s != 404 {
 			t.Fatalf("got %d", s)
 		}
 		// And can't see it through its own account either.

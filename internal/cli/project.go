@@ -266,7 +266,9 @@ func newStatusCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "%s  %s\n\n", s.Project.Name(), s.Project.ID)
+			fmt.Fprintf(out, "%s  %s\n", s.Project.Name(), s.Project.ID)
+			printTeamLine(out, s)
+			fmt.Fprintln(out)
 			if len(files) == 0 {
 				fmt.Fprintln(out, "No files yet. Add some with `portal add <file>`.")
 				return nil
@@ -286,6 +288,10 @@ func newStatusCommand() *cobra.Command {
 				defer fmt.Fprintln(out, "\nInject-only machine: files stay off disk. `portal run -- <command>` injects them.")
 			case !s.Sends() && unsent:
 				defer fmt.Fprintf(out, "\nEdits here stay here (%s) until you run `portal push`.\n", keepsWhy(s))
+			case s.Team() && s.Shared.Team() && s.Shared.MayShare():
+				if n := unsharedCount(s); n > 0 {
+					defer fmt.Fprintf(out, "\n%s.\n", unsharedNote(n))
+				}
 			}
 			return tw.Flush()
 		},
@@ -523,7 +529,7 @@ the current environment.`,
 // keepsWhy says why a checkout keeps its edits instead of sending them.
 func keepsWhy(s *engine.Session) string {
 	switch {
-	case s.Engine().Follows(s.Vault):
+	case s.Engine().Follows(s.Shared):
 		return "this machine is a follower in this project"
 	case s.Origin() == home.OriginFilled:
 		return "Portal filled in this checkout; `portal init` here makes it send"

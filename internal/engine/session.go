@@ -36,7 +36,11 @@ func (e notShared) Is(target error) bool { return target == ErrNotInitialized }
 type Session struct {
 	e       *Engine
 	Project *project.Project
-	Vault   *Vault
+	// Vault is what the checkout syncs with: the project's vault, or on a
+	// team project this account's personal copy of it (personal.go).
+	Vault *Vault
+	// Shared is the project's vault.
+	Shared *Vault
 	// Remote, if set, is the project the checkout's git remote now names:
 	// the repo moved and `portal move` hasn't followed it yet. The session
 	// keeps using the project this checkout was synced with.
@@ -74,7 +78,7 @@ func (e *Engine) OpenCheckout(ctx context.Context, co *home.Checkout) (*Session,
 	if v.Deleted {
 		return nil, ErrDeleted
 	}
-	return e.session(&project.Project{ID: co.ProjectID, Root: co.Root}, v)
+	return e.session(ctx, &project.Project{ID: co.ProjectID, Root: co.Root}, v)
 }
 
 // KnowsProject reports whether any vault this machine can read belongs to
@@ -100,7 +104,7 @@ func (e *Engine) OpenProject(ctx context.Context, p *project.Project) (*Session,
 			// Found by a former name: the repo moved, this clone's remote didn't.
 			p = &project.Project{ID: v.ProjectID, Root: p.Root}
 		}
-		return e.session(p, v)
+		return e.session(ctx, p, v)
 	}
 	s, err := e.movedCheckout(ctx, p)
 	if s == nil && err == nil {
@@ -117,7 +121,11 @@ func (e *Engine) notFound(ctx context.Context, projectID string) error {
 		if pid != projectID {
 			continue
 		}
-		if _, err := e.OpenVault(ctx, id); errors.Is(err, ErrNoAccess) {
+		_, err := e.OpenVault(ctx, id)
+		if errors.Is(err, ErrOutOfTeam) {
+			return err
+		}
+		if errors.Is(err, ErrNoAccess) {
 			return notShared(fmt.Sprintf("this machine can no longer read %s on Portal. To give it back, run `portal access add %s` in the project on a machine that has it", projectID, me))
 		}
 	}
@@ -149,7 +157,7 @@ func (e *Engine) movedCheckout(ctx context.Context, p *project.Project) (*Sessio
 	if id == "" {
 		id = co.ProjectID
 	}
-	s, err := e.session(&project.Project{ID: id, Root: p.Root}, v)
+	s, err := e.session(ctx, &project.Project{ID: id, Root: p.Root}, v)
 	if s != nil {
 		s.Remote = p.ID
 	}
@@ -189,13 +197,13 @@ func (e *Engine) initProject(ctx context.Context, p *project.Project, separate b
 			return nil, false, err
 		}
 	}
-	if s, err = e.session(p, v); s != nil {
+	if s, err = e.session(ctx, p, v); s != nil {
 		s.origin = home.OriginAdded // you added it: it sends its edits
 	}
 	return s, created, err
 }
 
-func (e *Engine) session(p *project.Project, v *Vault) (*Session, error) {
+func (e *Engine) session(ctx context.Context, p *project.Project, v *Vault) (*Session, error) {
 	co, err := e.Home.LoadCheckout(p.Root)
 	if err != nil {
 		return nil, err
@@ -207,12 +215,16 @@ func (e *Engine) session(p *project.Project, v *Vault) (*Session, error) {
 		}
 		co = &home.Checkout{Root: p.Root, ProjectID: p.ID, VaultID: v.ID, Files: map[string]*home.FileState{}}
 	}
-	return &Session{e: e, Project: p, Vault: v, co: co, replaces: replaces}, nil
+	s := &Session{e: e, Project: p, Vault: v, Shared: v, co: co, replaces: replaces}
+	if err := s.enterTeam(ctx); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func (s *Session) save() error {
-	if s.Vault.ProjectID != "" {
-		s.co.ProjectID = s.Vault.ProjectID // follows a move made elsewhere
+	if s.Shared.ProjectID != "" {
+		s.co.ProjectID = s.Shared.ProjectID // follows a move made elsewhere
 	}
 	if s.origin != "" {
 		s.co.Origin, s.origin = s.origin, ""
@@ -297,6 +309,10 @@ func (s *Session) inspect(path string) (*inspection, error) {
 	}
 	if in.latest != nil {
 		in.Remote, in.By = in.latest.Seq, s.Vault.DeviceName(in.latest.Author)
+		// On a team project the copy has the team's version: say whose.
+		if sl := s.Shared.Latest(path); s.Team() && sl != nil && bytes.Equal(contentOf(sl), contentOf(in.latest)) {
+			in.By = s.Shared.Person(sl.Author)
+		}
 	}
 	if project.IsEnvFormat(path) {
 		in.layer = s.Vault.layer(path)
@@ -496,7 +512,7 @@ func (s *Session) lock(ctx context.Context) (func(), error) {
 	}
 	switch {
 	case co == nil:
-	case co.VaultID == s.Vault.ID:
+	case co.VaultID == s.Shared.ID:
 		s.co, s.replaces = co, ""
 	case co.VaultID != s.replaces:
 		release()
@@ -517,7 +533,7 @@ func (s *Session) AutoPull(ctx context.Context) ([]Change, error) { return s.pul
 // changed. Cheap: no network.
 func (s *Session) Reload() error {
 	co, err := s.e.Home.LoadCheckout(s.Project.Root)
-	if err == nil && co != nil && co.VaultID == s.Vault.ID {
+	if err == nil && co != nil && co.VaultID == s.Shared.ID {
 		s.co = co
 	}
 	return err
@@ -530,7 +546,7 @@ func (s *Session) Engine() *Engine { return s.e }
 func (s *Session) Track() error { return s.save() }
 
 // Refresh fetches new log entries and cross-checks receipts.
-func (s *Session) Refresh(ctx context.Context) error { return s.Vault.refresh(ctx) }
+func (s *Session) Refresh(ctx context.Context) error { return s.refresh(ctx) }
 
 func (s *Session) pull(ctx context.Context, unattended bool) ([]Change, error) {
 	if s.e.Config.InjectOnly() {
@@ -541,7 +557,7 @@ func (s *Session) pull(ctx context.Context, unattended bool) ([]Change, error) {
 		return nil, err
 	}
 	defer release()
-	if err := s.Vault.refresh(ctx); err != nil {
+	if err := s.refresh(ctx); err != nil {
 		return nil, err
 	}
 	var out []Change
@@ -650,7 +666,7 @@ func (s *Session) pullDiverged(ctx context.Context, in *inspection) (*Change, er
 		merged, cs := envfile.MergeWhole(in.base, in.disk, l.Content, nil)
 		switch {
 		case cs == nil:
-		case s.e.Follows(s.Vault):
+		case s.e.Follows(s.Shared):
 			// A follower never stops on a conflict: it takes the new
 			// version and keeps its own copy aside.
 			saved, err := s.setAside(in)
@@ -687,7 +703,7 @@ func (s *Session) pullDiverged(ctx context.Context, in *inspection) (*Change, er
 	merged, _ := envfile.Merge(base, in.disk, theirs, func(k string) envfile.Side {
 		switch {
 		case own[k]:
-		case s.e.Follows(s.Vault):
+		case s.e.Follows(s.Shared):
 			adopt = append(adopt, k)
 		default:
 			clash = append(clash, k)
@@ -755,7 +771,7 @@ func (s *Session) Push(ctx context.Context) ([]Change, error) {
 		return nil, err
 	}
 	defer release()
-	if err := s.Vault.refresh(ctx); err != nil {
+	if err := s.refresh(ctx); err != nil {
 		return nil, err
 	}
 	var out []Change
@@ -944,7 +960,7 @@ func (s *Session) Resolve(ctx context.Context, path string, pick envfile.Resolve
 	}
 	// A machine that may not settle can take the shared value or keep its
 	// own here, but not push its own over the shared one (§4.8).
-	settles := s.e.MaySettle(s.Vault)
+	settles := s.e.MaySettle(s.Shared)
 	refused := false
 	if !settles {
 		orig := pick
@@ -1223,7 +1239,7 @@ func (s *Session) remove(in *inspection) error {
 // on a source machine, in a checkout that was added rather than filled in
 // (SYNC-RULES.md R1, R2). Elsewhere edits stay here until `portal push`.
 func (s *Session) Sends() bool {
-	if s.e.Follows(s.Vault) {
+	if s.e.Follows(s.Shared) {
 		return false
 	}
 	origin := s.co.Origin

@@ -490,3 +490,75 @@ func (d *Daemon) Import(ctx context.Context, files []ImportFile) ([]engine.Chang
 	})
 	return out, err
 }
+
+// ShareRequest sends this account's own values in a team project to the
+// team: every unshared key, or only Keys (keys or file paths).
+type ShareRequest struct {
+	VaultID string   `json:"vault_id"`
+	Keys    []string `json:"keys,omitempty"`
+}
+
+// Share applies a ShareRequest from one of the project's checkouts here, so
+// edits on disk go with it.
+func (d *Daemon) Share(ctx context.Context, r ShareRequest) ([]engine.Change, error) {
+	var cs []engine.Change
+	err := d.do(ctx, func(ctx context.Context) error {
+		cos, err := d.e.Home.Checkouts()
+		if err != nil {
+			return err
+		}
+		for _, co := range cos {
+			if co.VaultID != r.VaultID {
+				continue
+			}
+			s, err := d.checkoutSession(ctx, co.Root)
+			if err != nil {
+				return err
+			}
+			if cs, err = s.Share(ctx, r.Keys); err == nil {
+				d.record(co.Root, cs)
+				d.Kick()
+			}
+			return err
+		}
+		return errors.New("this project has no checkout on this machine: share from one that has it")
+	})
+	return cs, err
+}
+
+// MemberRequest changes a member of a team project: their role, or with
+// Remove, takes them out.
+type MemberRequest struct {
+	VaultID string `json:"vault_id"`
+	Member  string `json:"member"` // account ID or name
+	Role    string `json:"role,omitempty"`
+	Remove  bool   `json:"remove,omitempty"`
+}
+
+// MemberResult says what changed; Readable lists what a removed member
+// could read.
+type MemberResult struct {
+	Member   engine.Member `json:"member"`
+	Readable []string      `json:"readable,omitempty"`
+}
+
+// SetMember applies a MemberRequest.
+func (d *Daemon) SetMember(ctx context.Context, r MemberRequest) (MemberResult, error) {
+	var res MemberResult
+	err := d.do(ctx, func(ctx context.Context) error {
+		v, err := d.e.OpenVault(ctx, r.VaultID)
+		if err != nil {
+			return err
+		}
+		if r.Remove {
+			res.Member, res.Readable, err = d.e.RemoveMember(ctx, v, r.Member)
+		} else {
+			res.Member, err = d.e.SetRole(ctx, v, r.Member, r.Role)
+		}
+		if err == nil {
+			d.Kick()
+		}
+		return err
+	})
+	return res, err
+}

@@ -237,3 +237,11 @@ func Differ(a, b []byte, keys []string) []string {
 	}
 	return out
 }
+
+// Changed lists the keys whose value (or presence) differs between a and b.
+func Changed(a, b []byte) []string {
+	da, db := Parse(a), Parse(b)
+	out := Differ(a, b, unionKeys(da, db))
+	sort.Strings(out)
+	return out
+}
