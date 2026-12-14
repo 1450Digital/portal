@@ -1,6 +1,6 @@
 # Portal — Sync rules and teams
 
-Status: proposal, 2026-12-13. **S1 built 2026-12-14** (R1, R2, R3, R5 for one person's machines; see "As built in S1" under each rule). **S2 built 2026-12-14** (machine values, keep and unkeep, three-way resolve, undo, the activity feed; see "As built in S2"). The decisions in §7 were taken with the recommended answers. Builds on [ARCHITECTURE.md](ARCHITECTURE.md) §6–7 and [PROTOCOL.md](PROTOCOL.md) §5.
+Status: proposal, 2026-12-13. **S1 built 2026-12-14** (R1, R2, R3, R5 for one person's machines; see "As built in S1" under each rule). **S2 built 2026-12-14** (machine values, keep and unkeep, three-way resolve, undo, the activity feed; see "As built in S2"). **A1 built 2026-12-14** (project rules: followers and who settles; see "As built in A1" in §4.8). The decisions in §7 were taken with the recommended answers. Builds on [ARCHITECTURE.md](ARCHITECTURE.md) §6–7 and [PROTOCOL.md](PROTOCOL.md) §5.
 
 This doc sets the rules for when a secret changed on one machine reaches the others, what happens when two changes meet, and how the same rules carry over to a team.
 
@@ -184,6 +184,14 @@ These come from the product owner and shape S2 and the team work. They aren't de
    - Today a machine's role is a local setting (`portal device role`, S1). It should move into the project's signed access record (`.portal/access.json`, next to the list of readers), so it can be set per project from any admin machine or from the app, and can't be changed by the machine it applies to.
 3. **The admin decides who can settle conflicts.** Settling a conflict on shared values is a permission per project and environment: by default admins and writers, and for production admins only. Anyone else can take the shared value or keep their own personal or machine value, but can't push theirs over it.
 
+*As built in A1* (one account, before teams):
+- **Where:** each project's rules are a file in its vault, `.portal/policy.json`: the machines that follow and the machines that may settle conflicts with their own value (none listed: every machine that sends). Every write is signed, and every machine replays the versions the same way. Readers are the access list from M8, unchanged.
+- **Who is an admin:** with one account there are no members yet, so a project's admins are its machines that aren't followers. A version of the rules counts only if its writer was an admin under the version before, or if it only makes its writer a follower (anyone may step down, nobody may step up). Any other version is ignored by every machine, the writer's own included, and shown as an ignored change in the history and on the Machines tab. The last machine that sends can't become a follower.
+- **What an admin does:** `portal device role vps follower` (every project, from any machine that sends; `--project` for one), or *sends / follows* per project in the app's machine dialog; `portal access settle laptop` or *only chosen* on the project's Machines tab. A follower's Portal refuses to change the rules, give or take access, delete the project or choose which machines get new projects.
+- **The machine's own setting** (`portal join --follower`, S1) now only seeds the rules: a follower writes itself into each project's rules the first time its daemon syncs it, and from then on the rules decide. `portal device role source` on a machine an admin made a follower is refused. A project a machine gets later (new, or given to it) makes it a follower there if it follows in any other project.
+- **Who settles:** a machine that may not settle can take the shared value, or keep its own as a machine value (`portal resolve --each`), but `--mine` is refused and the app greys out its own side. On a follower, a clash becomes its own value anyway (S2).
+- **What this doesn't stop:** every machine of one account holds the project's key and the account's device chain. A machine running a changed build can still write files, grant the key to another device or revoke devices; honest machines ignore its rules changes, but not those. Binding another *person* is T1's job: member roles signed in the vault, and chain links only an admin member may add. Per-environment rules wait for E1.
+
 ---
 
 ## 5. What changes in code
@@ -208,7 +216,7 @@ These come from the product owner and shape S2 and the team work. They aren't de
 | **S1** | Solo rules: R1 roles, R2 worktree hold, R3 per-key conflicts, R5 auto-settle | A VPS never freezes on a conflict; an agent's edit in a worktree stays there until pushed (end-to-end test with two source machines and one follower) |
 | **S2** ✓ | Layers: machine values, `keep` / `unkeep`, three-way resolve, `undo`, activity feed (personal layer moved to T1) | Two laptops run the same project on different `PORT`s with no conflict (`TestTwoMachinesTwoPorts`, with live daemons) |
 | **E1** | Environments: per-environment vaults, branch → environment mapping, the daemon switching values when the branch changes | A worktree on `main` gets production values and a feature branch gets development ones, with no command run |
-| **A1** | Admin-set policy in each project's signed access record: readers, followers, who settles conflicts (§4.8). The app shows and edits it | A follower set from the laptop takes effect on the VPS, and the VPS can't undo it |
+| **A1** ✓ | Admin-set policy in each project's signed access record: readers, followers, who settles conflicts (§4.8). The app shows and edits it | A follower set from the laptop takes effect on the VPS, and the VPS can't undo it (`TestFollowerSetFromTheLaptop`, with live daemons) |
 | **T1** | Teams core: members, roles, invite/accept, share, personal layer on team projects, attribution, remove + rotate | Two accounts share a project; a writer's edit reaches the other only after `share`; removing the member rotates the key |
 | **T2** | Restricted files, ask-for-access, service devices, Team screen in the app | `.env.production` is readable only by admins |
 

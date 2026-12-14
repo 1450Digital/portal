@@ -185,6 +185,9 @@ func (e *Engine) initProject(ctx context.Context, p *project.Project, separate b
 			return nil, false, err
 		}
 		created = true
+		if err := e.inheritFollowers(ctx, v, ""); err != nil {
+			return nil, false, err
+		}
 	}
 	if s, err = e.session(p, v); s != nil {
 		s.origin = home.OriginAdded // you added it: it sends its edits
@@ -647,7 +650,7 @@ func (s *Session) pullDiverged(ctx context.Context, in *inspection) (*Change, er
 		merged, cs := envfile.MergeWhole(in.base, in.disk, l.Content, nil)
 		switch {
 		case cs == nil:
-		case s.e.Config.Follower():
+		case s.e.Follows(s.Vault):
 			// A follower never stops on a conflict: it takes the new
 			// version and keeps its own copy aside.
 			saved, err := s.setAside(in)
@@ -684,7 +687,7 @@ func (s *Session) pullDiverged(ctx context.Context, in *inspection) (*Change, er
 	merged, _ := envfile.Merge(base, in.disk, theirs, func(k string) envfile.Side {
 		switch {
 		case own[k]:
-		case s.e.Config.Follower():
+		case s.e.Follows(s.Vault):
 			adopt = append(adopt, k)
 		default:
 			clash = append(clash, k)
@@ -939,7 +942,28 @@ func (s *Session) Resolve(ctx context.Context, path string, pick envfile.Resolve
 	if in == nil || in.State != Conflict {
 		return Change{}, fmt.Errorf("%s has no conflict to resolve", path)
 	}
+	// A machine that may not settle can take the shared value or keep its
+	// own here, but not push its own over the shared one (§4.8).
+	settles := s.e.MaySettle(s.Vault)
+	refused := false
+	if !settles {
+		orig := pick
+		pick = func(k string) envfile.Side {
+			side := orig(k)
+			if side == envfile.Mine {
+				refused = true
+				return envfile.Unresolved
+			}
+			return side
+		}
+	}
 	if in.Held {
+		for _, k := range in.held {
+			pick(k)
+		}
+		if refused {
+			return Change{}, ErrSettle
+		}
 		return s.resolveHeld(ctx, in, pick)
 	}
 	theirs := s.Vault.At(in.st.Conflict)
@@ -949,6 +973,9 @@ func (s *Session) Resolve(ctx context.Context, path string, pick envfile.Resolve
 		}
 		return envfile.Unresolved // only held .env keys can be kept apart
 	})
+	if refused {
+		return Change{}, ErrSettle
+	}
 	if cs != nil {
 		return Change{Path: path, Action: "conflict", Keys: envfile.ConflictKeys(cs)},
 			fmt.Errorf("%s: still unresolved: %s", path, strings.Join(envfile.ConflictKeys(cs), ", "))
@@ -1196,7 +1223,7 @@ func (s *Session) remove(in *inspection) error {
 // on a source machine, in a checkout that was added rather than filled in
 // (SYNC-RULES.md R1, R2). Elsewhere edits stay here until `portal push`.
 func (s *Session) Sends() bool {
-	if s.e.Config.Follower() {
+	if s.e.Follows(s.Vault) {
 		return false
 	}
 	origin := s.co.Origin

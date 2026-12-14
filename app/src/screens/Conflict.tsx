@@ -87,8 +87,9 @@ export function ConflictDialog({ conflict, close }: { conflict: ConflictRef; clo
                     on={picks[k.key] === "mine"}
                     onPick={() => setPicks((p) => ({ ...p, [k.key]: "mine" }))}
                     name={view.me}
-                    note="this machine · on disk"
+                    note={view.settles === false ? "can't settle here" : "this machine · on disk"}
                     value={k.mine}
+                    disabled={view.settles === false}
                   />
                   <SideCard
                     on={picks[k.key] === "theirs"}
@@ -126,7 +127,9 @@ export function ConflictDialog({ conflict, close }: { conflict: ConflictRef; clo
       </div>
 
       <div className="modal-foot">
-        <span className="p-label">both versions stay in the vault's history</span>
+        <span className="p-label">
+          {view?.settles === false ? "this machine may not settle with its own value" : "both versions stay in the vault's history"}
+        </span>
         <span style={{ flex: 1 }} />
         <Button variant="ghost" onClick={close}>
           Decide later
@@ -155,9 +158,16 @@ function EachCard({ on, onPick, me, them, suggested }: { on: boolean; onPick: ()
   );
 }
 
-function SideCard({ on, onPick, name, note, value }: { on: boolean; onPick: () => void; name: string; note: string; value: string }) {
+function SideCard({ on, onPick, name, note, value, disabled }: { on: boolean; onPick: () => void; name: string; note: string; value: string; disabled?: boolean }) {
   return (
-    <button role="radio" aria-checked={on} className={on ? "side side-on" : "side"} onClick={onPick}>
+    <button
+      role="radio"
+      aria-checked={on}
+      className={on ? "side side-on" : "side"}
+      onClick={onPick}
+      disabled={disabled}
+      title={disabled ? "An admin chose who settles this project's conflicts with their own value, and this machine isn't one" : undefined}
+    >
       <span className="side-head">
         <span className={on ? "radio radio-on" : "radio"} />
         <span style={{ fontWeight: 500 }}>{name}</span>

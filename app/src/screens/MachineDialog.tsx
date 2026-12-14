@@ -2,12 +2,14 @@ import { Laptop, Server } from "lucide-react";
 import { useState } from "react";
 import { Button, StatusSquare } from "@portal/ui";
 import { type Machine, type Model, type Project, type Status, ago, api, machineOnline, plural } from "../api";
-import { Checkbox, ErrorLine, Esc, Modal } from "./common";
+import { Checkbox, ErrorLine, Esc, Modal, Segmented } from "./common";
 
 /**
- * One machine: which projects it reads, whether it gets new ones, and how it
- * syncs. Taking a project away changes that project's key, so it is asked
- * for in two steps; giving one is immediate.
+ * One machine: which projects it reads, whether it gets new ones, and in
+ * each whether it sends its edits or follows. Taking a project away changes
+ * that project's key, so it is asked for in two steps; giving one is
+ * immediate. Only a machine that sends in a project can change its rules
+ * (SYNC-RULES §4.8): a follower can't make itself a source again.
  */
 export function MachineDialog({
   machine: m,
@@ -29,10 +31,18 @@ export function MachineDialog({
   // What was asked for, shown until the next model arrives.
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [news, setNews] = useState<boolean | undefined>(undefined);
+  const [roles, setRoles] = useState<Record<string, boolean>>({});
 
   const reads = (p: Project) => pending[p.vault_id] ?? (p.access ?? []).includes(m.id);
+  const follows = (p: Project) => roles[p.vault_id] ?? (p.policy?.followers ?? []).includes(m.id);
   const getsNew = news ?? m.new_projects ?? true;
-  const readCount = projects.filter(reads).length;
+  const read = projects.filter(reads);
+  const readCount = read.length;
+  const following = read.filter(follows);
+  // Projects where the machine you're on can change this machine's role. A
+  // follower may step down but never up.
+  const canSet = (p: Project, follower: boolean) => !!p.policy?.admin || (m.self && follower);
+  const blockedBy = read.find((p) => follows(p) && !canSet(p, false))?.policy?.set_by;
 
   const run = async (key: string, fn: () => Promise<unknown>, after: () => void) => {
     setBusy(key);
@@ -56,7 +66,16 @@ export function MachineDialog({
     run(p.vault_id, () => api.setAccess(p.vault_id, m.id, give), () => setPending((x) => ({ ...x, [p.vault_id]: give })));
   };
 
-  const role = m.self ? status.role : undefined;
+  const setRole = async (ps: Project[], follower: boolean) => {
+    const todo = ps.filter((p) => follows(p) !== follower && canSet(p, follower));
+    await run(`role-${follower}`, async () => {
+      for (const p of todo) {
+        await api.setFollower(p.vault_id, m.id, follower);
+        setRoles((x) => ({ ...x, [p.vault_id]: follower }));
+      }
+    }, () => {});
+  };
+  const injectOnly = m.self && status.mode === "inject";
 
   return (
     <Modal width={600} onClose={close}>
@@ -76,21 +95,45 @@ export function MachineDialog({
       </div>
 
       <div className="modal-body">
-        {role && (
+        {readCount > 0 && !injectOnly && (
           <div className="machine-fact">
             <span className="p-label">sends its edits</span>
-            <span>
-              {role === "follower" ? (
-                <>
-                  <span style={{ fontWeight: 500 }}>No, it's a follower.</span>{" "}
-                  <span className="p-secondary">It receives every change and keeps its own edits until <span className="p-mono">portal push</span>.</span>
-                </>
-              ) : (
-                <>
-                  <span style={{ fontWeight: 500 }}>Yes, as soon as they're saved.</span>{" "}
-                  <span className="p-secondary">Worktrees Portal fills in keep theirs until pushed.</span>
-                </>
-              )}
+            <span style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <span>
+                {following.length === 0 ? (
+                  <>
+                    <span style={{ fontWeight: 500 }}>Yes, as soon as they're saved.</span>{" "}
+                    <span className="p-secondary">Worktrees Portal fills in keep theirs until pushed.</span>
+                  </>
+                ) : following.length === readCount ? (
+                  <>
+                    <span style={{ fontWeight: 500 }}>No, it's a follower.</span>{" "}
+                    <span className="p-secondary">It receives every change and keeps its own edits until <span className="p-mono">portal push</span>.</span>
+                  </>
+                ) : (
+                  <>
+                    <span style={{ fontWeight: 500 }}>
+                      Follows in {following.length} of {plural(readCount, "project")}.
+                    </span>{" "}
+                    <span className="p-secondary">Set for each project below.</span>
+                  </>
+                )}
+              </span>
+              <span className="machine-actions">
+                {following.length < readCount && read.some((p) => canSet(p, true)) && (
+                  <Button variant="ghost" onClick={() => setRole(read, true)} disabled={busy !== null}>
+                    {busy === "role-true" ? "Changing…" : "Make it a follower"}
+                  </Button>
+                )}
+                {following.length > 0 && following.some((p) => canSet(p, false)) && (
+                  <Button variant="ghost" onClick={() => setRole(read, false)} disabled={busy !== null}>
+                    {busy === "role-false" ? "Changing…" : "Make it a source"}
+                  </Button>
+                )}
+                {blockedBy && m.self && (
+                  <span className="p-secondary">{blockedBy} made this machine a follower: only a machine that sends can change that.</span>
+                )}
+              </span>
             </span>
           </div>
         )}
@@ -134,6 +177,19 @@ export function MachineDialog({
                       </span>
                     )}
                   </span>
+                  {on && !asking && !injectOnly && (
+                    <Segmented
+                      label={`${m.name} in ${p.name}`}
+                      value={follows(p) ? "follows" : "sends"}
+                      options={[
+                        { value: "sends", label: "sends" },
+                        { value: "follows", label: "follows" },
+                      ]}
+                      disabled={busy !== null || !canSet(p, !follows(p))}
+                      title={!canSet(p, !follows(p)) ? "Only a machine that sends in this project can change this" : undefined}
+                      onChange={(v) => setRole([p], v === "follows")}
+                    />
+                  )}
                   {asking ? (
                     <span style={{ display: "flex", gap: 8 }}>
                       <Button variant="ghost" onClick={() => setConfirm(null)}>Keep</Button>

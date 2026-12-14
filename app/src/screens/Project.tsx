@@ -4,7 +4,7 @@ import { Button, Chip, Mosaic, SectionHeader, StatusSquare, type Tone } from "@p
 import type { Overlay } from "../App";
 import { type FileState, type KeyInfo, machinesOf, type Model, type Project, type Status, ago, api, plural, shortPath } from "../api";
 import { ActivityList } from "./Fleet";
-import { CommandBox, Topbar } from "./common";
+import { CommandBox, Segmented, Topbar } from "./common";
 
 type Tab = "secrets" | "files" | "machines" | "history";
 
@@ -46,6 +46,24 @@ export function ProjectView({
   const access = p.access ?? [];
   // The checkout on this machine a key is kept in: the first with the file.
   const keepRoot = current && !inject ? checkouts.find((c) => (c.files ?? []).some((f) => f.path === current.path))?.root : undefined;
+  const pol = p.policy;
+  const followers = pol?.followers ?? [];
+  const settlers = pol?.settlers ?? [];
+  const sources = machines.filter((m) => (access.length === 0 || access.includes(m.id)) && !followers.includes(m.id) && !m.kit);
+  const [ruleBusy, setRuleBusy] = useState(false);
+  const [ruleError, setRuleError] = useState<string | null>(null);
+  const setSettlers = async (ids: string[]) => {
+    setRuleBusy(true);
+    setRuleError(null);
+    try {
+      await api.setSettlers(p.vault_id, ids);
+      refresh();
+    } catch (e) {
+      setRuleError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setRuleBusy(false);
+    }
+  };
   const [keeping, setKeeping] = useState<string | null>(null);
   const [keepError, setKeepError] = useState<string | null>(null);
   const toggleKeep = async (k: KeyInfo, keep: boolean) => {
@@ -219,6 +237,59 @@ export function ProjectView({
             )}
 
             {tab === "machines" && (
+              <>
+              <div className="rules">
+                <div className="rules-row">
+                  <span className="p-label">settles conflicts</span>
+                  <Segmented
+                    label="Who settles conflicts with their own value"
+                    value={settlers.length === 0 ? "all" : "chosen"}
+                    options={[
+                      { value: "all", label: "every source" },
+                      { value: "chosen", label: "only chosen" },
+                    ]}
+                    disabled={!pol?.admin || ruleBusy}
+                    title={!pol?.admin ? "This machine follows here, so it can't change who settles" : undefined}
+                    onChange={(v) => setSettlers(v === "all" ? [] : [(sources.find((m) => m.self) ?? sources[0])?.id].filter((x): x is string => !!x))}
+                  />
+                  <span className="p-secondary rules-note">
+                    {settlers.length === 0
+                      ? "Any machine that sends can settle a conflict with its own value."
+                      : "Others take the shared value, or keep theirs on that machine."}
+                  </span>
+                </div>
+                {settlers.length > 0 && (
+                  <div className="rules-row">
+                    <span className="p-label" />
+                    <span className="kept-cell">
+                      {sources.map((m) => {
+                        const on = settlers.includes(m.id);
+                        return (
+                          <button
+                            key={m.id}
+                            className={on ? "kept-chip kept-chip-here chip-button" : "kept-chip chip-button"}
+                            aria-pressed={on}
+                            disabled={!pol?.admin || ruleBusy || (on && settlers.length === 1)}
+                            onClick={() => setSettlers(on ? settlers.filter((x) => x !== m.id) : [...settlers, m.id])}
+                          >
+                            {m.name}
+                          </button>
+                        );
+                      })}
+                    </span>
+                  </div>
+                )}
+                <p className="p-label rules-foot">
+                  {pol?.set_by ? `rules set by ${pol.set_by}${pol.set_at ? ` · ${ago(pol.set_at)} ago` : ""}` : "default rules"}
+                  {!pol?.admin && " · this machine follows here, so it can't change them"}
+                </p>
+                {(pol?.ignored ?? 0) > 0 && (
+                  <p className="p-secondary" style={{ color: "var(--danger)" }}>
+                    Ignored {plural(pol!.ignored!, "change")} a follower made to these rules without the right to. See History.
+                  </p>
+                )}
+                {ruleError && <p className="p-secondary" style={{ color: "var(--danger)" }}>{ruleError}</p>}
+              </div>
               <div className="rows">
                 {machines.map((m) => {
                   const reads = access.length === 0 || access.includes(m.id);
@@ -229,6 +300,10 @@ export function ProjectView({
                       <StatusSquare tone={tone} />
                       <span style={{ fontWeight: 500, color: reads ? "var(--text)" : "var(--text-4)" }}>{m.name}</span>
                       {m.self && <span className="p-secondary">this machine</span>}
+                      {reads && !m.kit && (
+                        <span className={followers.includes(m.id) ? "kept-chip" : "kept-chip role-source"}>{followers.includes(m.id) ? "follows" : "sends"}</span>
+                      )}
+                      {reads && settlers.includes(m.id) && <span className="kept-chip kept-chip-here">settles</span>}
                       <span style={{ flex: 1 }} />
                       <span className="p-label" style={reads && c.state === "behind" ? { color: "var(--warn)" } : reads && c.state === "conflict" ? { color: "var(--danger)" } : undefined}>
                         {!reads ? "no access" : c.state === "behind" ? `${c.behind} behind` : c.state === "none" ? "reads it · no checkout" : c.state}
@@ -238,6 +313,7 @@ export function ProjectView({
                   );
                 })}
               </div>
+              </>
             )}
 
             {tab === "history" && <ActivityList items={p.history ?? []} showProject={false} undone={refresh} />}

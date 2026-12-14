@@ -24,6 +24,9 @@ type ConflictView struct {
 	// Held: the keys keep this machine's value while the rest syncs, and
 	// can be settled by letting each machine keep its own (side "own").
 	Held bool `json:"held,omitempty"`
+	// Settles: this machine may settle with its own value (§4.8). If not,
+	// it can take theirs, or (held keys) keep its own here.
+	Settles bool `json:"settles"`
 }
 
 // ConflictKey is one key both sides changed. Values are masked; Absent
@@ -84,6 +87,7 @@ func (s *Session) ConflictView(path string) (*ConflictView, error) {
 	cv := &ConflictView{
 		Root: s.Project.Root, Path: path, Project: s.Project.ID,
 		Me: s.e.Device.Public().Name, Them: s.Vault.DeviceName(theirs.Author), ThemAt: theirs.At,
+		Settles: s.e.MaySettle(s.Vault),
 	}
 	if b := s.Vault.At(in.st.Seq); b != nil {
 		cv.BaseAt = b.At
@@ -144,7 +148,7 @@ func (s *Session) ConflictView(path string) (*ConflictView, error) {
 // heldView explains held keys. The rest of the file is synced, so there is
 // nothing merged to list.
 func (s *Session) heldView(in *inspection) *ConflictView {
-	cv := &ConflictView{Root: s.Project.Root, Path: in.Path, Project: s.Project.ID, Me: s.e.Device.Public().Name, Held: true}
+	cv := &ConflictView{Root: s.Project.Root, Path: in.Path, Project: s.Project.ID, Me: s.e.Device.Public().Name, Held: true, Settles: s.e.MaySettle(s.Vault)}
 	if v := s.Vault.At(in.st.Seq); v != nil {
 		cv.Them, cv.ThemAt = s.Vault.DeviceName(v.Author), v.At
 	}

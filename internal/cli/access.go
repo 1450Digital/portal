@@ -18,18 +18,24 @@ import (
 func newAccessCommand() *cobra.Command {
 	var name string
 	cmd := &cobra.Command{
-		Use:   "access [add|remove <machine>]",
-		Short: "See or change which machines can read this project",
+		Use:   "access [add|remove <machine>] [settle all|<machine>...]",
+		Short: "See or change which machines can read this project, and who settles its conflicts",
 		Long: `List the machines that can read this project, or change them:
 
-  portal access                  who can read it
+  portal access                  who can read it, sends, and settles conflicts
   portal access add vps          give a machine this project, history included
   portal access remove vps       take it away
+  portal access settle laptop    only the laptop settles conflicts with its own value
+  portal access settle all       every machine that sends does (the default)
+
+A machine that may not settle can still take the shared value, or keep its
+own on that machine only. Followers never settle. Only a machine that sends
+can change any of this (` + "`portal device role`" + `).
 
 A machine you remove keeps what it could already read, but sees nothing
 written from now on: the project moves to a new key it doesn't get. Change
 secrets it has seen where they come from.`,
-		Args: cobra.RangeArgs(0, 2),
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, out := cmd.Context(), cmd.OutOrStdout()
 			s, err := openSession(ctx, name)
@@ -38,23 +44,69 @@ secrets it has seen where they come from.`,
 			}
 			e := s.Engine()
 			if len(args) == 0 {
-				has := s.Vault.Access()
+				has, pol := s.Vault.Access(), s.Vault.Policy()
 				tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 				for _, d := range e.Chain.Devices() {
-					mark, note := "–", ""
-					if slices.Contains(has, d.ID) {
+					mark, role, note := "–", "", ""
+					reads := slices.Contains(has, d.ID)
+					if reads {
 						mark = "✓"
 					}
 					switch {
-					case d.ID == e.Device.ID():
-						note = "this machine"
 					case engine.IsRecoveryKit(d):
 						note = "recovery kit"
+					case !reads:
+					case pol.Follower(d.ID) || (d.ID == e.Device.ID() && e.Follows(s.Vault)):
+						role = "follower"
+					case pol.MaySettle(d.ID):
+						role = "source · settles"
+					default:
+						role = "source"
 					}
-					fmt.Fprintf(tw, "  %s %s\t%s\t%s\n", mark, d.Name, d.ID[:8], note)
+					if d.ID == e.Device.ID() {
+						note = strings.TrimPrefix(note+" · this machine", " · ")
+					}
+					fmt.Fprintf(tw, "  %s %s\t%s\t%s\t%s\n", mark, d.Name, d.ID[:8], role, note)
 				}
 				fmt.Fprintf(out, "%s can be read by:\n", s.Project.Name())
-				return tw.Flush()
+				if err := tw.Flush(); err != nil {
+					return err
+				}
+				if by, at := s.Vault.PolicySetBy(); by != "" {
+					fmt.Fprintf(out, "Rules last set by %s, %s.\n", s.Vault.DeviceName(by), at.Local().Format("2 Jan 15:04"))
+				}
+				if n := len(s.Vault.IgnoredPolicy()); n > 0 {
+					fmt.Fprintf(out, "Ignored %d change(s) a follower made to them without the right to.\n", n)
+				}
+				return nil
+			}
+			if args[0] == "settle" {
+				var ids []string
+				if !(len(args) == 2 && args[1] == "all") {
+					if len(args) < 2 {
+						return errors.New("say which machines settle conflicts, or `all`")
+					}
+					for _, a := range args[1:] {
+						d, err := e.FindDevice(a)
+						if err != nil {
+							return err
+						}
+						ids = append(ids, d.ID)
+					}
+				}
+				if err := e.SetSettlers(ctx, s.Vault, ids); err != nil {
+					return err
+				}
+				if len(ids) == 0 {
+					fmt.Fprintf(out, "✓ Every machine that sends can settle %s's conflicts.\n", s.Project.Name())
+				} else {
+					verb := "settle"
+					if len(ids) == 1 {
+						verb = "settles"
+					}
+					fmt.Fprintf(out, "✓ Only %s %s %s's conflicts with their own value.\n", strings.Join(args[1:], ", "), verb, s.Project.Name())
+				}
+				return nil
 			}
 			if len(args) != 2 || (args[0] != "add" && args[0] != "remove") {
 				return errors.New("use `portal access add <machine>` or `portal access remove <machine>`")
@@ -166,57 +218,143 @@ stays on the relay, unreadable to it.`,
 }
 
 func newRoleCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:   "role [source|follower]",
-		Short: "Show or set whether this machine sends its edits on its own",
+	var only string
+	cmd := &cobra.Command{
+		Use:   "role [machine] [source|follower]",
+		Short: "Show or set which machines send their edits on their own",
 		Long: `A source machine (a laptop) sends its edits to your other machines as soon
 as you save. A follower (a VPS, an agent box) receives every change but
 keeps its own edits until you run ` + "`portal push`" + ` there, and never stops
 syncing because of a conflict.
 
-  portal device role              this machine's role
-  portal device role follower
+  portal device role                  this machine's role in each project
+  portal device role vps              the vps's
+  portal device role vps follower     make the vps a follower in every project
+  portal device role follower         make this machine one (any machine may)
 
-Run it on the machine itself. Worktrees and clones the daemon fills in keep
+The role is part of each project's rules, signed by the machine that set
+it. Only a machine that sends can change them: a follower can't make itself
+a source again, or change who reads a project. Projects a follower gets
+later make it a follower too. Worktrees and clones the daemon fills in keep
 their edits on any machine; ` + "`portal init`" + ` in one makes it send.`,
-		Args:      cobra.MaximumNArgs(1),
-		ValidArgs: []string{home.RoleSource, home.RoleFollower},
+		Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			out := cmd.OutOrStdout()
-			h, err := home.Open()
+			ctx, out := cmd.Context(), cmd.OutOrStdout()
+			e, err := loadEngine(ctx)
 			if err != nil {
 				return err
 			}
-			cfg, err := h.LoadConfig()
+			target, role := e.Device.Public(), ""
+			isRole := func(s string) bool { return s == home.RoleSource || s == home.RoleFollower }
+			switch {
+			case len(args) == 1 && isRole(args[0]):
+				role = args[0]
+			case len(args) >= 1:
+				if target, err = e.FindDevice(args[0]); err != nil {
+					return err
+				}
+				if len(args) == 2 {
+					if !isRole(args[1]) {
+						return fmt.Errorf("a role is source or follower, not %q", args[1])
+					}
+					role = args[1]
+				}
+			}
+			self := target.ID == e.Device.ID()
+			if engine.IsRecoveryKit(target) {
+				return errors.New("the recovery kit has no files: it neither sends nor follows")
+			}
+			if self && role == home.RoleSource && e.Config.InjectOnly() {
+				return errors.New("this machine is inject-only: it has no files to send edits from")
+			}
+			all, err := e.ReadableVaults(ctx)
 			if err != nil {
 				return err
 			}
-			if len(args) == 1 {
-				switch args[0] {
-				case home.RoleSource, home.RoleFollower:
-				default:
-					return fmt.Errorf("a role is source or follower, not %q", args[0])
+			var vs []*engine.Vault
+			for _, v := range all {
+				if v.Kind == "" && !v.Deleted && slices.Contains(v.Access(), target.ID) && (only == "" || v.ProjectID == only || path.Base(v.ProjectID) == only) {
+					vs = append(vs, v)
 				}
-				if args[0] == home.RoleSource && cfg.InjectOnly() {
-					return errors.New("this machine is inject-only: it has no files to send edits from")
+			}
+			if only != "" && len(vs) == 0 {
+				return fmt.Errorf("%s doesn't read a project called %s", target.Name, only)
+			}
+
+			if role == "" {
+				if self && e.Config.InjectOnly() {
+					fmt.Fprintln(out, "This machine is inject-only: no files on disk, so nothing to send.")
+					return nil
 				}
-				cfg.Role = args[0]
+				if len(vs) == 0 {
+					fmt.Fprintf(out, "%s reads no projects yet.\n", target.Name)
+					return nil
+				}
+				tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+				for _, v := range vs {
+					r, note := home.RoleSource, ""
+					if p := v.Policy(); p.Follower(target.ID) || (self && e.Follows(v)) {
+						r = home.RoleFollower
+					}
+					if by, at := v.PolicySetBy(); by != "" {
+						note = fmt.Sprintf("set by %s, %s", v.DeviceName(by), at.Local().Format("2 Jan 15:04"))
+					} else if self && r == home.RoleFollower {
+						note = "joined as a follower"
+					}
+					fmt.Fprintf(tw, "  %s\t%s\t%s\n", path.Base(v.ProjectID), r, note)
+				}
+				fmt.Fprintf(out, "%s in each project it reads:\n", target.Name)
+				return tw.Flush()
+			}
+
+			follower := role == home.RoleFollower
+			if self && !follower {
+				// A follower never steps up by itself (SYNC-RULES §4.8).
+				var where []string
+				for _, v := range vs {
+					if e.Follows(v) {
+						where = append(where, path.Base(v.ProjectID))
+					}
+				}
+				if len(where) > 0 {
+					return fmt.Errorf("this machine follows in %s, and a follower can't make itself a source: run `portal device role %s source` on a machine that sends, or use the app there", strings.Join(where, ", "), target.Name)
+				}
+			}
+			failed := 0
+			for _, v := range vs {
+				if err := e.SetFollower(ctx, v, target.ID, follower); err != nil {
+					fmt.Fprintf(out, "  ✗ %s: %v\n", path.Base(v.ProjectID), err)
+					failed++
+					continue
+				}
+				fmt.Fprintf(out, "  ✓ %s\n", path.Base(v.ProjectID))
+			}
+			if self && only == "" {
+				// The default for projects whose rules never named it.
+				h, err := home.Open()
+				if err != nil {
+					return err
+				}
+				cfg, err := h.LoadConfig()
+				if err != nil {
+					return err
+				}
+				cfg.Role = role
 				if err := h.SaveConfig(cfg); err != nil {
 					return err
 				}
 			}
-			fmt.Fprintln(out, describeRole(cfg))
+			if failed > 0 {
+				return fmt.Errorf("%s is not a %s in %d project(s)", target.Name, role, failed)
+			}
+			if follower {
+				fmt.Fprintf(out, "%s is a follower: it receives every change and keeps its own edits until `portal push`.\n", target.Name)
+			} else {
+				fmt.Fprintf(out, "%s is a source: its edits go to your other machines as soon as they're saved.\n", target.Name)
+			}
 			return nil
 		},
 	}
-}
-
-func describeRole(cfg *home.Config) string {
-	switch {
-	case cfg.InjectOnly():
-		return "This machine is inject-only: no files on disk, so nothing to send."
-	case cfg.Follower():
-		return "This machine is a follower: it receives every change and keeps its own edits until `portal push`."
-	}
-	return "This machine is a source: its edits go to your other machines as soon as they're saved."
+	cmd.Flags().StringVar(&only, "project", "", "only this project")
+	return cmd
 }

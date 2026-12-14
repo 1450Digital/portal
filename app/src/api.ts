@@ -92,8 +92,32 @@ export interface FileChange {
   changed?: string[];
   removed?: string[];
   machine?: string; // set: a change to this machine's own values (added = started keeping, removed = gave back)
+  /** Set: a change to who does what in the project (path is empty). */
+  policy?: PolicyChange;
   project: string;
   vault_id: string;
+}
+
+/** One version of a project's rules, by machine name. */
+export interface PolicyChange {
+  followers?: string[];
+  sources?: string[];
+  settlers?: string[];
+  settlers_changed?: boolean;
+  /** Written by a follower without the right to: it changed nothing. */
+  ignored?: boolean;
+}
+
+/** Who does what in a project, by machine ID (SYNC-RULES §4.8). */
+export interface ProjectPolicy {
+  followers: string[];
+  /** Empty: every machine that isn't a follower. */
+  settlers: string[];
+  /** This machine may change it. */
+  admin: boolean;
+  set_by?: string;
+  set_at?: string;
+  ignored?: number;
 }
 
 /** Something a sync, keep, resolve or undo did. */
@@ -117,6 +141,7 @@ export interface Project {
   history: FileChange[] | null;
   /** Machines that can read it. */
   access?: string[] | null;
+  policy?: ProjectPolicy;
 }
 
 export interface ConflictRef {
@@ -147,6 +172,8 @@ export interface ConflictView {
   merged: { key: string; how: "added" | "changed" | "removed"; from: string }[] | null;
   unchanged: number;
   held?: boolean; // can be settled by each machine keeping its own value
+  /** This machine may settle with its own value. */
+  settles?: boolean;
 }
 
 export interface PairingRequest {
@@ -271,6 +298,8 @@ export const api = {
   import: (files: { root: string; path: string }[]) => transport("POST", "/v1/import", { files }),
   /** Gives a machine a project, or takes it away (the project's key changes). */
   setAccess: (vault_id: string, device: string, give: boolean) => transport("POST", "/v1/access", { vault_id, device, give }),
+  setFollower: (vault_id: string, device: string, follower: boolean) => transport("POST", "/v1/policy", { vault_id, device, follower }),
+  setSettlers: (vault_id: string, settlers: string[]) => transport("POST", "/v1/policy", { vault_id, settlers }),
   setNewProjects: (device: string, on: boolean) =>
     transport("POST", `/v1/devices/${encodeURIComponent(device)}/new-projects`, { on }),
   deleteProject: (vault_id: string) => transport("POST", `/v1/projects/${encodeURIComponent(vault_id)}/delete`),

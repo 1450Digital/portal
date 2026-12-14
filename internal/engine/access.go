@@ -143,6 +143,9 @@ func (e *Engine) GiveAccess(ctx context.Context, v *Vault, d pcrypto.DevicePubli
 	if _, ok := e.Chain.Device(d.ID); !ok {
 		return fmt.Errorf("no active machine with id %s", d.ID)
 	}
+	if err := e.mayAdmin(v); err != nil {
+		return err
+	}
 	var gs []vault.Grant
 	for _, k := range v.EpochKeys() {
 		g, err := k.GrantTo(e.Device, d)
@@ -157,7 +160,10 @@ func (e *Engine) GiveAccess(ctx context.Context, v *Vault, d pcrypto.DevicePubli
 	if err := e.Client.PutGrants(ctx, v.ID, gs); err != nil {
 		return err
 	}
-	return v.setAccess(ctx, func(cur []string) []string { return append(cur, d.ID) })
+	if err := v.setAccess(ctx, func(cur []string) []string { return append(cur, d.ID) }); err != nil {
+		return err
+	}
+	return e.inheritFollowers(ctx, v, d.ID)
 }
 
 // RemoveAccess moves the vault to a new key that d doesn't get. d keeps what
@@ -168,6 +174,9 @@ func (e *Engine) RemoveAccess(ctx context.Context, v *Vault, d pcrypto.DevicePub
 	}
 	if IsRecoveryKit(d) {
 		return errors.New("the recovery kit holds every project, so it can bring them all back: replace it with `portal recovery-kit new` instead")
+	}
+	if err := e.mayAdmin(v); err != nil {
+		return err
 	}
 	_, err := v.rotate(ctx,
 		func() bool { return slices.Contains(v.Access(), d.ID) },
@@ -273,6 +282,8 @@ func (e *Engine) SetGetsNewProjects(ctx context.Context, d pcrypto.DevicePublic,
 		return err
 	case limited:
 		return ErrLimited
+	case e.Config.Follower():
+		return errors.New("this machine is a follower, so it can't choose which machines get new projects: do it from a machine that sends")
 	case av == nil && on:
 		return nil // no account vault yet: every machine gets new projects
 	case av == nil:

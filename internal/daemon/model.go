@@ -46,8 +46,40 @@ type Project struct {
 	Secrets   int             `json:"secrets"`
 	Sync      map[string]Cell `json:"sync"`   // by machine ID
 	Access    []string        `json:"access"` // machines that can read it
+	Policy    ProjectPolicy   `json:"policy"`
 	Checkouts []Checkout      `json:"checkouts"`
 	History   []Event         `json:"history"` // newest first
+}
+
+// ProjectPolicy is who does what in a project (SYNC-RULES.md §4.8, A1), by
+// machine ID.
+type ProjectPolicy struct {
+	Followers []string `json:"followers"`
+	Settlers  []string `json:"settlers"` // empty: every machine that isn't a follower
+	// Admin: this machine may change the policy and who reads the project.
+	Admin bool      `json:"admin"`
+	SetBy string    `json:"set_by,omitempty"` // machine name
+	SetAt time.Time `json:"set_at,omitzero"`
+	// Ignored counts changes followers wrote without the right to.
+	Ignored int `json:"ignored,omitempty"`
+}
+
+func policyOf(e *engine.Engine, v *engine.Vault) ProjectPolicy {
+	p := v.Policy()
+	out := ProjectPolicy{Followers: p.Followers, Settlers: p.Settlers, Admin: !e.Follows(v), Ignored: len(v.IgnoredPolicy())}
+	if e.Follows(v) && !p.Follower(e.Device.ID()) {
+		out.Followers = append(out.Followers, e.Device.ID()) // its own setting, not recorded yet
+	}
+	if by, at := v.PolicySetBy(); by != "" {
+		out.SetBy, out.SetAt = v.DeviceName(by), at
+	}
+	if out.Followers == nil {
+		out.Followers = []string{}
+	}
+	if out.Settlers == nil {
+		out.Settlers = []string{}
+	}
+	return out
 }
 
 // ProjectFile is one file in a project, at its latest version.
@@ -103,7 +135,7 @@ func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error)
 		}
 	}
 	for _, v := range vs {
-		p := Project{ID: v.ProjectID, Name: path.Base(v.ProjectID), VaultID: v.ID, Sync: map[string]Cell{}, Checkouts: byProject[v.ProjectID], Access: v.Access()}
+		p := Project{ID: v.ProjectID, Name: path.Base(v.ProjectID), VaultID: v.ID, Sync: map[string]Cell{}, Checkouts: byProject[v.ProjectID], Access: v.Access(), Policy: policyOf(d.e, v)}
 		if p.ID == "" {
 			p.Name = v.ID[:8]
 		}

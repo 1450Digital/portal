@@ -187,6 +187,15 @@ export function changeTone(c: FileChange): Tone {
 }
 
 export function describe(c: FileChange): { subject: string; verb: string } {
+  if (c.policy) {
+    const p = c.policy;
+    const parts: string[] = [];
+    if (p.followers?.length) parts.push(`${p.followers.join(", ")} made ${p.followers.length === 1 ? "a follower" : "followers"}`);
+    if (p.sources?.length) parts.push(`${p.sources.join(", ")} made ${p.sources.length === 1 ? "a source" : "sources"}`);
+    if (p.settlers_changed) parts.push(p.settlers?.length ? `only ${p.settlers.join(", ")} ${p.settlers.length === 1 ? "settles" : "settle"} conflicts` : "every source settles conflicts");
+    const what = parts.join("; ") || "rules unchanged";
+    return p.ignored ? { subject: "rules", verb: `ignored: a follower can't change them (${what})` } : { subject: "rules", verb: what };
+  }
   if (c.machine) {
     const keys = changeKeys(c);
     const subject = keys.length === 1 ? keys[0] : `${keys[0]} +${keys.length - 1}`;
@@ -231,14 +240,14 @@ export function ActivityList({ items, showProject = true, undone }: { items: Fil
           <div key={id} className="activity-item">
             <div className="row activity-row">
               <span className="p-label row-time">{ago(c.at)}</span>
-              <StatusSquare tone={c.machine ? "brand" : changeTone(c)} />
+              <StatusSquare tone={c.policy ? (c.policy.ignored ? "danger" : "empty") : c.machine ? "brand" : changeTone(c)} />
               <span className="p-mono">{d.subject}</span>
               <span className="p-secondary">
                 {d.verb}
                 {showProject && <> · {c.project}</>}
               </span>
               <span style={{ flex: 1 }} />
-              {!c.machine && (
+              {!c.machine && !c.policy && (
                 <button className="link activity-undo" onClick={() => undo(c, id)} disabled={busy !== null} title="Take this change back, keeping later ones">
                   {busy === id ? "Undoing…" : "Undo"}
                 </button>

@@ -334,6 +334,11 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 			return d.deleted(co) // deleted on another machine: don't push to it
 		} else if err == nil {
 			d.record(co.Root, cs)
+			// A machine that joined as a follower says so in the project's
+			// policy once, so the app shows it and an admin can change it.
+			if rerr := d.e.RecordRole(ctx, s.Vault); rerr != nil {
+				d.Log.Warn("recording role", "root", co.Root, "err", rerr)
+			}
 			if s.Sends() {
 				cs, err = s.Push(ctx)
 				d.record(co.Root, cs)

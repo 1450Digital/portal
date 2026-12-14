@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -62,6 +64,47 @@ type FileChange struct {
 	// Added are keys it started keeping, Removed keys it gave back to the
 	// shared value, Changed its own values it changed. Path is the file.
 	Machine string `json:"machine,omitempty"`
+	// Policy, if set, is a change to who does what in the project (A1).
+	// Path is empty.
+	Policy *PolicyChange `json:"policy,omitempty"`
+}
+
+// PolicyChange describes one version of a project's policy, by machine name.
+type PolicyChange struct {
+	Followers []string `json:"followers,omitempty"` // made followers
+	Sources   []string `json:"sources,omitempty"`   // made sources
+	// Settlers is who may now settle conflicts with their own value, if
+	// that changed (SettlersChanged); empty means every source.
+	Settlers        []string `json:"settlers,omitempty"`
+	SettlersChanged bool     `json:"settlers_changed,omitempty"`
+	// Ignored: written by a follower with no right to; it changed nothing.
+	Ignored bool `json:"ignored,omitempty"`
+}
+
+func (v *Vault) policyChange(before, after Policy, ignored bool) *PolicyChange {
+	names := func(ids []string) []string {
+		var out []string
+		for _, id := range ids {
+			out = append(out, v.DeviceName(id))
+		}
+		return out
+	}
+	c := &PolicyChange{Ignored: ignored}
+	for _, id := range after.Followers {
+		if !before.Follower(id) {
+			c.Followers = append(c.Followers, id)
+		}
+	}
+	for _, id := range before.Followers {
+		if !after.Follower(id) {
+			c.Sources = append(c.Sources, id)
+		}
+	}
+	c.Followers, c.Sources = names(c.Followers), names(c.Sources)
+	if !slices.Equal(sorted(before.Settlers), sorted(after.Settlers)) {
+		c.SettlersChanged, c.Settlers = true, names(after.Settlers)
+	}
+	return c
 }
 
 // KeyInfo is one key of an env file as it stands, with its value masked.
@@ -79,7 +122,21 @@ type KeyInfo struct {
 func (v *Vault) History() []FileChange {
 	prev := map[string]map[string]string{}
 	var out []FileChange
+	var pol policyState
 	for _, ver := range v.versions {
+		if ver.Path == policyPath && ver.Op != vaultlog.OpRotate {
+			before, n := pol.p, len(pol.ignored)
+			pol.apply(ver)
+			after := pol.p
+			if ignored := len(pol.ignored) > n; ignored {
+				after = Policy{}
+				json.Unmarshal(ver.Content, &after)
+				out = append(out, FileChange{Seq: ver.Seq, Op: string(ver.Op), By: v.DeviceName(ver.Author), At: ver.At, Policy: v.policyChange(before, after, true)})
+				continue
+			}
+			out = append(out, FileChange{Seq: ver.Seq, Op: string(ver.Op), By: v.DeviceName(ver.Author), At: ver.At, Policy: v.policyChange(before, after, false)})
+			continue
+		}
 		path, machine := ver.Path, ""
 		if dev, file, ok := splitMachinePath(ver.Path); ok && dev == ver.Author {
 			path, machine = file, v.DeviceName(dev)

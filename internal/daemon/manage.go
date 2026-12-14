@@ -41,6 +41,41 @@ func (d *Daemon) SetAccess(ctx context.Context, r AccessRequest) error {
 	})
 }
 
+// PolicyRequest changes who does what in a project: makes Device a follower
+// or a source, or (Settlers set) chooses who settles conflicts.
+type PolicyRequest struct {
+	VaultID  string    `json:"vault_id"`
+	Device   string    `json:"device,omitempty"`
+	Follower bool      `json:"follower,omitempty"`
+	Settlers *[]string `json:"settlers,omitempty"` // machine IDs; empty: every source
+}
+
+// SetPolicy applies a PolicyRequest.
+func (d *Daemon) SetPolicy(ctx context.Context, r PolicyRequest) error {
+	return d.do(ctx, func(ctx context.Context) error {
+		v, err := d.e.OpenVault(ctx, r.VaultID)
+		if err != nil {
+			return err
+		}
+		switch {
+		case r.Settlers != nil:
+			err = d.e.SetSettlers(ctx, v, *r.Settlers)
+		case r.Device != "":
+			dev, ferr := d.e.FindDevice(r.Device)
+			if ferr != nil {
+				return ferr
+			}
+			err = d.e.SetFollower(ctx, v, dev.ID, r.Follower)
+		default:
+			err = errors.New("say which machine, or who settles")
+		}
+		if err == nil {
+			d.Kick()
+		}
+		return err
+	})
+}
+
 // SetNewProjects chooses whether a machine gets every new project.
 func (d *Daemon) SetNewProjects(ctx context.Context, device string, on bool) error {
 	return d.do(ctx, func(ctx context.Context) error {

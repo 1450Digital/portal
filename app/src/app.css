@@ -1257,3 +1257,80 @@ button {
 .activity-note-error {
   color: var(--danger);
 }
+
+/* ---- A1: who does what ---- */
+
+.segmented[aria-disabled="true"] {
+  opacity: 0.45;
+}
+
+.segment:disabled {
+  cursor: default;
+}
+
+.machine-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.machine-actions:empty {
+  display: none;
+}
+
+.rules {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 0 18px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.rules-row {
+  display: grid;
+  grid-template-columns: 130px auto 1fr;
+  align-items: center;
+  gap: 12px;
+}
+
+.rules-row .kept-cell {
+  grid-column: 2 / 4;
+}
+
+.rules-note {
+  white-space: normal;
+}
+
+.rules-foot {
+  color: var(--text-5);
+}
+
+.chip-button {
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.chip-button:hover:not(:disabled) {
+  border-color: var(--text-4);
+  color: var(--text);
+}
+
+.chip-button:disabled {
+  cursor: default;
+}
+
+.role-source {
+  color: var(--text-2);
+}
+
+.side:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.side:disabled:hover {
+  border-color: var(--line-strong);
+}

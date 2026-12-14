@@ -523,8 +523,8 @@ the current environment.`,
 // keepsWhy says why a checkout keeps its edits instead of sending them.
 func keepsWhy(s *engine.Session) string {
 	switch {
-	case s.Engine().Config.Follower():
-		return "this machine is a follower"
+	case s.Engine().Follows(s.Vault):
+		return "this machine is a follower in this project"
 	case s.Origin() == home.OriginFilled:
 		return "Portal filled in this checkout; `portal init` here makes it send"
 	}

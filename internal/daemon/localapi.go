@@ -123,6 +123,14 @@ func (d *Daemon) handler() http.Handler {
 		}
 		reply(w, map[string]bool{"ok": err == nil}, err)
 	})
+	m.HandleFunc("POST /v1/policy", func(w http.ResponseWriter, r *http.Request) {
+		var req PolicyRequest
+		err := readJSON(r, &req)
+		if err == nil {
+			err = d.SetPolicy(r.Context(), req)
+		}
+		reply(w, map[string]bool{"ok": err == nil}, err)
+	})
 	m.HandleFunc("POST /v1/devices/{id}/new-projects", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			On bool `json:"on"`

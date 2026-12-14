@@ -78,6 +78,7 @@ type Vault struct {
 	epochStart uint64
 	versions   []*Version // versions[i].Seq == i+1
 	latest     map[string]*Version
+	pol        policyState
 }
 
 // Head returns the newest log seq.
@@ -269,6 +270,9 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 			return fmt.Errorf("%w: entry %d does not decrypt: %v", ErrLogInvalid, en.Seq, err)
 		}
 		v.latest[ver.Path] = ver
+		if ver.Path == policyPath {
+			v.pol.apply(ver)
+		}
 		if ver.Path == projectMetaPath && ver.Op == vaultlog.OpPut {
 			// The project's name, here rather than after opening so a
 			// refresh picks up a move made on another machine.
@@ -461,6 +465,9 @@ var ErrDeleted = errors.New("this project was deleted from Portal")
 func (e *Engine) DeleteProject(ctx context.Context, v *Vault) error {
 	if v.Kind != "" {
 		return errors.New("not a project")
+	}
+	if err := e.mayAdmin(v); err != nil {
+		return err
 	}
 	for try := 0; !v.Deleted; try++ {
 		var base uint64
