@@ -102,15 +102,15 @@ func TestSourcesAndFollower(t *testing.T) {
 	})
 
 	// The laptop changes PORT too, and another key. The follower doesn't
-	// freeze: it takes the other key, and keeps its PORT, held.
+	// freeze: it takes the other key, and keeps its PORT as its own (S2).
 	env3 := strings.Replace(strings.Replace(env2, "PORT=3000", "PORT=4000", 1), "sk_test_2", "sk_test_3", 1)
 	os.WriteFile(laptopEnv, []byte(env3), 0o600)
 	eventually(t, "the laptop's edit on the desk", fileIs(deskEnv, env3))
 	eventually(t, "the follower to take the rest and keep its PORT",
 		fileIs(vpsEnv, strings.Replace(vpsEdit, "sk_test_2", "sk_test_3", 1)))
-	eventually(t, "the follower to report PORT held", func() bool {
+	eventually(t, "the follower to report PORT as its own", func() bool {
 		for _, co := range vd.Snapshot().Checkouts {
-			if co.Root == vps && len(co.Files) == 1 && co.Files[0].Held && strings.Join(co.Files[0].Keys, ",") == "PORT" {
+			if f := co.Files; co.Root == vps && len(f) == 1 && !f[0].Held && f[0].State == engine.Synced && strings.Join(f[0].Kept, ",") == "PORT" {
 				return true
 			}
 		}

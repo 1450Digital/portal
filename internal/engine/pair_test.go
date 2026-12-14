@@ -71,7 +71,7 @@ func TestJoinByCodeInjectOnly(t *testing.T) {
 	if _, err := s.Pull(ctx); !errors.Is(err, ErrInjectOnly) {
 		t.Fatalf("inject-only pull: %v", err)
 	}
-	if _, err := s.Resolve(".env", nil); !errors.Is(err, ErrInjectOnly) {
+	if _, err := s.Resolve(context.Background(), ".env", nil); !errors.Is(err, ErrInjectOnly) {
 		t.Fatalf("inject-only resolve: %v", err)
 	}
 	writeFile(t, vps.root, ".env", "PORT=6666\n") // a stray file never shadows the vault

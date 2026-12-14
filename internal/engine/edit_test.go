@@ -33,7 +33,7 @@ func TestEditUnderPullIsKept(t *testing.T) {
 		}
 		before := s.co.Files[".env"]
 		writeFile(t, s.Project.Root, ".env", edit)
-		if _, err := s.pullOne(in); !errors.Is(err, errEdited) {
+		if _, err := s.pullOne(context.Background(), in); !errors.Is(err, errEdited) {
 			t.Fatalf("%s: pulled over an edit: %v", what, err)
 		}
 		if got := readFile(t, s.Project.Root, ".env"); got != edit {
@@ -132,7 +132,7 @@ func TestEditDuringResolveIsKept(t *testing.T) {
 	theirs := func(string) envfile.Side { return envfile.Theirs }
 	testHookReplacing = func() { testHookReplacing = nil; writeFile(t, vps.root, ".env", port("5001")) }
 	defer func() { testHookReplacing = nil }()
-	if _, err := vs.Resolve(".env", theirs); err == nil || !strings.Contains(err.Error(), "resolve again") {
+	if _, err := vs.Resolve(context.Background(), ".env", theirs); err == nil || !strings.Contains(err.Error(), "resolve again") {
 		t.Fatalf("resolved over an edit: %v", err)
 	}
 	if got := readFile(t, vps.root, ".env"); got != port("5001") {
@@ -141,7 +141,7 @@ func TestEditDuringResolveIsKept(t *testing.T) {
 	if f := status(t, vs, ".env"); f.State != Conflict {
 		t.Fatalf("conflict dropped: %+v", f)
 	}
-	if _, err := vs.Resolve(".env", theirs); err != nil {
+	if _, err := vs.Resolve(context.Background(), ".env", theirs); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, vps.root, ".env"); got != port("4000") {

@@ -1179,3 +1179,81 @@ button {
   outline: 1px solid var(--text-4);
   outline-offset: 2px;
 }
+
+/* ---- S2: machine values, undo ---- */
+
+.side-each {
+  width: 100%;
+  gap: 6px;
+}
+
+.side-each .p-secondary {
+  padding-left: 22px;
+}
+
+.table-secrets {
+  grid-template-columns: minmax(130px, 1.3fr) minmax(90px, 1fr) minmax(90px, 0.9fr) 128px 72px;
+  gap: 12px;
+}
+
+.kept-cell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.kept-chip {
+  font: 500 11px/16px var(--font-mono);
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.kept-chip-here {
+  border-color: var(--brand);
+  color: var(--brand-text);
+}
+
+.secret-action {
+  font: 500 12px/18px var(--font-ui);
+  color: var(--text-4);
+  opacity: 0;
+}
+
+.secret-row:hover .secret-action,
+.secret-action:focus-visible {
+  opacity: 1;
+}
+
+.secret-action:hover {
+  color: var(--text);
+}
+
+.activity-row .activity-undo {
+  font: 500 12px/18px var(--font-ui);
+  color: var(--text-4);
+  opacity: 0;
+  margin-right: 12px;
+}
+
+.activity-row:hover .activity-undo,
+.activity-undo:focus-visible {
+  opacity: 1;
+}
+
+.activity-undo:hover {
+  color: var(--text);
+}
+
+.activity-note {
+  padding: 6px 0 10px 44px;
+  color: var(--text-3);
+  font: 400 12px/18px var(--font-ui);
+  border-bottom: 1px solid var(--line);
+}
+
+.activity-note-error {
+  color: var(--danger);
+}

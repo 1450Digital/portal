@@ -2,7 +2,7 @@ import { FolderGit2, GitBranch, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { Button, Chip, Mosaic, SectionHeader, StatusSquare, type Tone } from "@portal/ui";
 import type { Overlay } from "../App";
-import { type FileState, machinesOf, type Model, type Project, type Status, ago, plural, shortPath } from "../api";
+import { type FileState, type KeyInfo, machinesOf, type Model, type Project, type Status, ago, api, plural, shortPath } from "../api";
 import { ActivityList } from "./Fleet";
 import { CommandBox, Topbar } from "./common";
 
@@ -44,6 +44,23 @@ export function ProjectView({
   const held = checkouts.some((c) => (c.files ?? []).some((f) => f.path === conflict?.path && f.held));
   const inject = status.mode === "inject";
   const access = p.access ?? [];
+  // The checkout on this machine a key is kept in: the first with the file.
+  const keepRoot = current && !inject ? checkouts.find((c) => (c.files ?? []).some((f) => f.path === current.path))?.root : undefined;
+  const [keeping, setKeeping] = useState<string | null>(null);
+  const [keepError, setKeepError] = useState<string | null>(null);
+  const toggleKeep = async (k: KeyInfo, keep: boolean) => {
+    if (!keepRoot || !current) return;
+    setKeeping(k.key);
+    setKeepError(null);
+    try {
+      await api.keep(keepRoot, current.path, [k.key], keep);
+      refresh();
+    } catch (e) {
+      setKeepError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setKeeping(null);
+    }
+  };
 
   return (
     <>
@@ -107,21 +124,55 @@ export function ProjectView({
                     <span className="p-label">values hidden · use portal run or the file itself</span>
                   </div>
                   <div className="table">
-                    <div className="table-head">
+                    <div className="table-head table-secrets">
                       <span className="p-label">key</span>
-                      <span className="p-label">value</span>
+                      <span className="p-label">shared value</span>
+                      <span className="p-label">own value on</span>
                       <span className="p-label" style={{ textAlign: "right" }}>last change</span>
+                      <span />
                     </div>
-                    {(current.keys ?? []).map((k) => (
-                      <div key={k.key} className="table-row">
-                        <span className="p-mono" style={{ color: "var(--text)" }}>{k.key}</span>
-                        <span className="p-mono" style={{ color: "var(--text-4)" }}>{k.masked}</span>
-                        <span className="p-label" style={{ textAlign: "right" }}>
-                          {k.at && !k.at.startsWith("0001") ? `${ago(k.at)} · ${k.by}` : "—"}
-                        </span>
-                      </div>
-                    ))}
+                    {(current.keys ?? []).map((k) => {
+                      const own = k.kept_by ?? [];
+                      const here = own.includes(status.machine);
+                      return (
+                        <div key={k.key} className="table-row table-secrets secret-row">
+                          <span className="p-mono" style={{ color: "var(--text)" }}>{k.key}</span>
+                          <span className="p-mono" style={{ color: "var(--text-4)" }}>{k.masked}</span>
+                          <span className="kept-cell">
+                            {own.length === 0 ? (
+                              <span className="p-label" style={{ color: "var(--text-5)" }}>—</span>
+                            ) : (
+                              own.map((m) => (
+                                <span key={m} className={m === status.machine ? "kept-chip kept-chip-here" : "kept-chip"} title={`${m} keeps its own value for ${k.key}`}>
+                                  {m === status.machine ? "this machine" : m}
+                                </span>
+                              ))
+                            )}
+                          </span>
+                          <span className="p-label" style={{ textAlign: "right" }}>
+                            {k.at && !k.at.startsWith("0001") ? `${ago(k.at)} · ${k.by}` : "—"}
+                          </span>
+                          <span style={{ textAlign: "right" }}>
+                            {keepRoot && (
+                              <button
+                                className="link secret-action"
+                                disabled={keeping !== null}
+                                onClick={() => toggleKeep(k, !here)}
+                                title={
+                                  here
+                                    ? `Take the shared value for ${k.key} on ${status.machine}`
+                                    : `Keep ${status.machine}'s current value for ${k.key}: other machines' changes leave it alone, and edits to it here stay here`
+                                }
+                              >
+                                {keeping === k.key ? "…" : here ? "Use shared" : "Keep own"}
+                              </button>
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
+                  {keepError && <p className="p-secondary" style={{ color: "var(--danger)", marginTop: 8 }}>{keepError}</p>}
                 </>
               ) : (
                 <div className="empty">
@@ -189,7 +240,7 @@ export function ProjectView({
               </div>
             )}
 
-            {tab === "history" && <ActivityList items={p.history ?? []} showProject={false} />}
+            {tab === "history" && <ActivityList items={p.history ?? []} showProject={false} undone={refresh} />}
           </div>
 
           <aside className="project-side">

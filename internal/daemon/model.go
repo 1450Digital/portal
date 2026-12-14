@@ -71,6 +71,7 @@ type ConflictRef struct {
 type Event struct {
 	engine.FileChange
 	Project string `json:"project"`
+	VaultID string `json:"vault_id"` // for undo
 }
 
 const historyLimit = 50
@@ -114,7 +115,7 @@ func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error)
 		}
 		hist := v.History()
 		for i := len(hist) - 1; i >= 0 && len(p.History) < historyLimit; i-- {
-			p.History = append(p.History, Event{FileChange: hist[i], Project: p.Name})
+			p.History = append(p.History, Event{FileChange: hist[i], Project: p.Name, VaultID: v.ID})
 		}
 		m.History = append(m.History, p.History...)
 

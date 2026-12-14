@@ -297,6 +297,9 @@ func newStatusCommand() *cobra.Command {
 func statusHint(f engine.FileStatus) string {
 	switch f.State {
 	case engine.Synced:
+		if len(f.Kept) > 0 {
+			return fmt.Sprintf("v%d · keeps its own %s", f.LocalVersion, strings.Join(f.Kept, ", "))
+		}
 		return fmt.Sprintf("v%d", f.LocalVersion)
 	case engine.Modified:
 		return "→ portal push"
@@ -342,7 +345,7 @@ func printChanges(out io.Writer, changes []engine.Change) {
 
 func newResolveCommand() *cobra.Command {
 	var name string
-	var mine, theirs, show bool
+	var mine, theirs, each, show bool
 	var keep []string
 	cmd := &cobra.Command{
 		Use:   "resolve <file>",
@@ -352,7 +355,8 @@ func newResolveCommand() *cobra.Command {
   portal resolve .env                      # show the conflicting keys
   portal resolve .env --mine               # keep this machine's values
   portal resolve .env --theirs             # take the other machine's values
-  portal resolve .env --keep PORT=mine --keep STRIPE_KEY=theirs
+  portal resolve .env --each               # each machine keeps its own value
+  portal resolve .env --keep PORT=each --keep STRIPE_KEY=theirs
 
 Values are masked unless you add --show. Then run ` + "`portal push`" + `.`,
 		Args: cobra.ExactArgs(1),
@@ -367,8 +371,8 @@ Values are masked unless you add --show. Then run ` + "`portal push`" + `.`,
 				return err
 			}
 			path := paths[0]
-			if mine && theirs {
-				return fmt.Errorf("choose --mine or --theirs, not both")
+			if (mine && theirs) || (each && (mine || theirs)) {
+				return fmt.Errorf("choose one of --mine, --theirs and --each")
 			}
 			choices := map[string]envfile.Side{}
 			for _, k := range keep {
@@ -378,11 +382,13 @@ Values are masked unless you add --show. Then run ` + "`portal push`" + `.`,
 					choices[key] = envfile.Mine
 				case ok && side == "theirs":
 					choices[key] = envfile.Theirs
+				case ok && side == "each":
+					choices[key] = envfile.Own
 				default:
-					return fmt.Errorf("--keep %q: use KEY=mine or KEY=theirs", k)
+					return fmt.Errorf("--keep %q: use KEY=mine, KEY=theirs or KEY=each", k)
 				}
 			}
-			if !mine && !theirs && len(choices) == 0 {
+			if !mine && !theirs && !each && len(choices) == 0 {
 				cs, err := s.Conflicts(path)
 				if err != nil {
 					return err
@@ -393,7 +399,7 @@ Values are masked unless you add --show. Then run ` + "`portal push`" + `.`,
 				}
 				return showConflicts(out, path, cs, show)
 			}
-			ch, err := s.Resolve(path, func(key string) envfile.Side {
+			ch, err := s.Resolve(cmd.Context(), path, func(key string) envfile.Side {
 				if side, ok := choices[key]; ok {
 					return side
 				}
@@ -402,6 +408,9 @@ Values are masked unless you add --show. Then run ` + "`portal push`" + `.`,
 				}
 				if theirs {
 					return envfile.Theirs
+				}
+				if each {
+					return envfile.Own
 				}
 				return envfile.Unresolved
 			})
@@ -415,6 +424,7 @@ Values are masked unless you add --show. Then run ` + "`portal push`" + `.`,
 	cmd.Flags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
 	cmd.Flags().BoolVar(&mine, "mine", false, "keep this machine's version of every conflicting key")
 	cmd.Flags().BoolVar(&theirs, "theirs", false, "take the other machine's version of every conflicting key")
+	cmd.Flags().BoolVar(&each, "each", false, "each machine keeps its own value (this one keeps it as its own; see `portal keep`)")
 	cmd.Flags().StringArrayVar(&keep, "keep", nil, "KEY=mine or KEY=theirs (repeatable)")
 	cmd.Flags().BoolVar(&show, "show", false, "show values unmasked")
 	return cmd
@@ -440,7 +450,7 @@ func showConflicts(out io.Writer, path string, cs []engine.ConflictDetail, show 
 	if !show {
 		fmt.Fprintf(out, "\nValues are masked; add --show to see them.")
 	}
-	fmt.Fprintf(out, "\nKeep one side with --mine / --theirs, or per key with --keep KEY=mine.\n")
+	fmt.Fprintf(out, "\nKeep one side with --mine / --theirs, let each machine keep its own with --each, or choose per key with --keep KEY=mine.\n")
 	return nil
 }
 

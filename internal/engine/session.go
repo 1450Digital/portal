@@ -247,6 +247,8 @@ type FileStatus struct {
 	Held bool `json:"held,omitempty"`
 	// Unsent: local edits not on the relay yet.
 	Unsent bool `json:"unsent,omitempty"`
+	// Kept: keys this machine keeps its own values for (R4).
+	Kept []string `json:"kept,omitempty"`
 }
 
 type inspection struct {
@@ -263,6 +265,21 @@ type inspection struct {
 	// disk content without them: what push sends.
 	held []string
 	send []byte
+	// layer is this machine's newest machine layer for the file, kept its
+	// keys, and layerEdits the kept keys edited here since the file was
+	// last synced: what push writes to the layer.
+	layer      *Version
+	kept       []string
+	layerEdits []string
+}
+
+// layerSynced records that the file on disk now has layer ver's values,
+// unless the layer had moved on before this checkout caught up with it: the
+// next pull renders those changes.
+func (in *inspection) layerSynced(ver *Version) {
+	if in.st != nil && layerSeq(in.layer) == in.st.Machine {
+		in.st.Machine = layerSeq(ver)
+	}
 }
 
 func (s *Session) inspect(path string) (*inspection, error) {
@@ -277,6 +294,11 @@ func (s *Session) inspect(path string) (*inspection, error) {
 	}
 	if in.latest != nil {
 		in.Remote, in.By = in.latest.Seq, s.Vault.DeviceName(in.latest.Author)
+	}
+	if project.IsEnvFormat(path) {
+		in.layer = s.Vault.layer(path)
+		in.kept = layerKeys(in.layer)
+		in.Kept = in.kept
 	}
 	defer func() {
 		if in != nil {
@@ -293,7 +315,7 @@ func (s *Session) inspect(path string) (*inspection, error) {
 			return nil, nil
 		case !in.onDisk:
 			in.State = New
-		case bytes.Equal(in.disk, in.latest.Content):
+		case bytes.Equal(in.disk, render(in.latest.Content, in.layer)):
 			in.State, in.Local = Synced, in.latest.Seq
 		default:
 			in.State = Diverged // an existing local copy that differs
@@ -314,13 +336,11 @@ func (s *Session) inspect(path string) (*inspection, error) {
 		return in, nil
 	}
 	in.send = in.disk
-	if len(in.st.Held) > 0 && project.IsEnvFormat(path) {
-		// A held key that now has the same value on both sides is settled.
-		in.held = envfile.Differ(in.disk, in.base, slices.Sorted(maps.Keys(in.st.Held)))
-		in.send = envfile.Revert(in.disk, in.base, in.held)
+	if project.IsEnvFormat(path) {
+		in.send = s.unrender(in)
 	}
-	modified := !bytes.Equal(in.send, in.base)
-	behind := in.latest != nil && in.latest.Seq != in.st.Seq
+	modified := !bytes.Equal(in.send, in.base) || len(in.layerEdits) > 0
+	behind := in.latest != nil && (in.latest.Seq != in.st.Seq || layerSeq(in.layer) != in.st.Machine)
 	switch {
 	case behind && (modified || len(in.held) > 0):
 		in.State = Diverged // merge, so held keys keep this machine's value
@@ -332,6 +352,42 @@ func (s *Session) inspect(path string) (*inspection, error) {
 		in.State = Synced
 	}
 	return in, nil
+}
+
+// unrender works out what of an .env file on disk is shared: the file with
+// held and kept keys set back to their shared values. It also finds held
+// keys that have settled, and kept keys edited here (in.layerEdits).
+func (s *Session) unrender(in *inspection) []byte {
+	kept := keptSet(in.kept)
+	revert := slices.Clone(in.kept)
+	if len(in.st.Held) > 0 {
+		var held []string
+		for k := range in.st.Held {
+			if !kept[k] {
+				held = append(held, k)
+			}
+		}
+		sort.Strings(held)
+		// A held key that now has the same value on both sides is settled.
+		in.held = envfile.Differ(in.disk, in.base, held)
+		revert = append(revert, in.held...)
+	}
+	if l0 := s.Vault.layerAt(s.e.Device.ID(), in.Path, in.st.Machine); l0 != nil {
+		disk := envfile.Parse(in.disk).Map()
+		for k, v0 := range envfile.Parse(l0.Content).Map() {
+			v, ok := disk[k]
+			switch {
+			case kept[k] && (!ok || v != v0):
+				in.layerEdits = append(in.layerEdits, k)
+			case !kept[k] && ok && v == v0:
+				// Given back to the shared value by another checkout on
+				// this machine: not an edit here.
+				revert = append(revert, k)
+			}
+		}
+		sort.Strings(in.layerEdits)
+	}
+	return envfile.Revert(in.disk, in.base, revert)
 }
 
 // prune forgets held keys that have been settled.
@@ -500,7 +556,7 @@ func (s *Session) pull(ctx context.Context, unattended bool) ([]Change, error) {
 				break
 			}
 			in.prune()
-			c, err := s.pullOne(in)
+			c, err := s.pullOne(ctx, in)
 			if errors.Is(err, errEdited) {
 				if attempt < 3 {
 					// Look again, now with the edit: it gets merged. The pause
@@ -537,12 +593,12 @@ var testHookReplacing func()
 // settle is how long pull waits before looking at a file edited under it.
 const settle = 100 * time.Millisecond
 
-func (s *Session) pullOne(in *inspection) (*Change, error) {
+func (s *Session) pullOne(ctx context.Context, in *inspection) (*Change, error) {
 	l := in.latest
 	switch in.flow {
 	case Synced:
 		if in.st == nil {
-			s.co.Files[in.Path] = &home.FileState{Seq: l.Seq}
+			s.co.Files[in.Path] = &home.FileState{Seq: l.Seq, Machine: layerSeq(in.layer)}
 		}
 		return nil, nil
 	case New, Behind, Missing:
@@ -555,13 +611,17 @@ func (s *Session) pullOne(in *inspection) (*Change, error) {
 			delete(s.co.Files, in.Path)
 			return &Change{Path: in.Path, Action: "deleted", Detail: "by " + in.By}, nil
 		}
-		if err := s.write(in, l.Content); err != nil {
+		if err := s.write(in, render(l.Content, in.layer)); err != nil {
 			return nil, err
 		}
-		s.co.Files[in.Path] = &home.FileState{Seq: l.Seq}
+		layerOnly := in.st != nil && in.st.Seq == l.Seq && in.flow == Behind
+		s.co.Files[in.Path] = &home.FileState{Seq: l.Seq, Machine: layerSeq(in.layer)}
+		if layerOnly {
+			return &Change{Path: in.Path, Action: "pulled", Keys: in.kept, Detail: "this machine's own values, set in another checkout here"}, nil
+		}
 		return &Change{Path: in.Path, Action: "pulled", Detail: fmt.Sprintf("v%d by %s", s.Vault.FileVersion(in.Path, l.Seq), in.By)}, nil
 	case Diverged:
-		return s.pullDiverged(in)
+		return s.pullDiverged(ctx, in)
 	case Conflict:
 		return &Change{Path: in.Path, Action: "conflict", Keys: in.Keys}, nil
 	}
@@ -569,7 +629,7 @@ func (s *Session) pullOne(in *inspection) (*Change, error) {
 }
 
 // pullDiverged merges a remote version into a file edited here.
-func (s *Session) pullDiverged(in *inspection) (*Change, error) {
+func (s *Session) pullDiverged(ctx context.Context, in *inspection) (*Change, error) {
 	l := in.latest
 	st := in.st
 	if st == nil {
@@ -613,16 +673,35 @@ func (s *Session) pullDiverged(in *inspection) (*Change, error) {
 		return &Change{Path: in.Path, Action: "merged", Detail: "with " + version + "; push to share"}, nil
 	}
 
-	// .env: merge key by key. A key both sides changed keeps this machine's
-	// value and is held (R3); everything else syncs.
-	var clash []string
-	merged, _ := envfile.Merge(in.base, in.disk, l.Content, func(k string) envfile.Side {
-		clash = append(clash, k)
+	// .env: merge key by key, as rendered with this machine's own values.
+	// A key both sides changed keeps this machine's value: if it is one of
+	// its own, that's that; on a follower it becomes one of its own (R1);
+	// elsewhere it is held (R3). Everything else syncs.
+	base := render(in.base, s.Vault.layerAt(s.e.Device.ID(), in.Path, st.Machine))
+	theirs := render(l.Content, in.layer)
+	own := keptSet(in.kept)
+	var clash, adopt []string
+	merged, _ := envfile.Merge(base, in.disk, theirs, func(k string) envfile.Side {
+		switch {
+		case own[k]:
+		case s.e.Config.Follower():
+			adopt = append(adopt, k)
+		default:
+			clash = append(clash, k)
+		}
 		return envfile.Mine
 	})
-	kept := envfile.EditsOverDeletes(in.base, in.disk, l.Content)
+	kept := envfile.EditsOverDeletes(base, in.disk, theirs)
 	if err := s.write(in, merged); err != nil {
 		return nil, err
+	}
+	machine := layerSeq(in.layer)
+	if len(adopt) > 0 {
+		ver, err := s.writeLayer(ctx, in.Path, setLayer(in.layer, merged, adopt, nil))
+		if err != nil {
+			return nil, err
+		}
+		machine = layerSeq(ver)
 	}
 	for _, k := range clash {
 		if st.Held == nil {
@@ -632,15 +711,20 @@ func (s *Session) pullDiverged(in *inspection) (*Change, error) {
 			st.Held[k] = st.Seq // the version both sides started from
 		}
 	}
-	st.Seq = l.Seq
+	st.Seq, st.Machine = l.Seq, machine
 	s.co.Files[in.Path] = st
 	held := slices.Sorted(maps.Keys(st.Held))
 	c := &Change{Path: in.Path, Action: "pulled", Detail: version}
-	if !bytes.Equal(envfile.Revert(merged, l.Content, held), l.Content) {
+	if !bytes.Equal(envfile.Revert(merged, theirs, append(held, adopt...)), theirs) {
 		c.Action, c.Detail = "merged", "with "+version+"; push to share"
 	}
 	if len(kept) > 0 {
 		c.Detail += fmt.Sprintf("; kept %s: edited on one side, deleted on the other", strings.Join(kept, ", "))
+	}
+	if len(adopt) > 0 {
+		sort.Strings(adopt)
+		c.Action, c.Keys = "kept", adopt
+		c.Detail = "changed elsewhere, but this follower had its own value: it keeps it as its own (`portal unkeep` takes the shared one); the rest pulled " + version
 	}
 	if len(clash) > 0 {
 		sort.Strings(clash)
@@ -707,12 +791,26 @@ func (s *Session) Push(ctx context.Context) ([]Change, error) {
 func (s *Session) pushOne(ctx context.Context, in *inspection) (*Change, error) {
 	switch in.flow {
 	case Modified:
-		ver, err := s.Vault.write(ctx, vaultlog.OpPut, in.Path, in.send, in.st.Seq)
-		if err != nil {
-			return nil, err
+		var c *Change
+		if !bytes.Equal(in.send, in.base) {
+			ver, err := s.Vault.write(ctx, vaultlog.OpPut, in.Path, in.send, in.st.Seq)
+			if err != nil {
+				return nil, err
+			}
+			in.st.Seq = ver.Seq
+			c = &Change{Path: in.Path, Action: "pushed", Detail: fmt.Sprintf("v%d", s.Vault.FileVersion(in.Path, ver.Seq))}
 		}
-		in.st.Seq = ver.Seq
-		return &Change{Path: in.Path, Action: "pushed", Detail: fmt.Sprintf("v%d", s.Vault.FileVersion(in.Path, ver.Seq))}, nil
+		if len(in.layerEdits) > 0 {
+			lc, err := s.pushLayer(ctx, in)
+			if err != nil {
+				return c, err
+			}
+			if c == nil {
+				return lc, nil
+			}
+			c.Detail += "; " + lc.Detail
+		}
+		return c, nil
 	case Diverged, Behind:
 		if in.flow == Behind {
 			return nil, nil // nothing local to push
@@ -722,6 +820,37 @@ func (s *Session) pushOne(ctx context.Context, in *inspection) (*Change, error) 
 		return &Change{Path: in.Path, Action: "conflict", Keys: in.Keys}, nil
 	}
 	return nil, nil
+}
+
+// pushLayer saves kept keys edited here as this machine's own values. A kept
+// key deleted here is given back to the shared value: deleting it
+// everywhere is a shared edit, made after unkeeping it.
+func (s *Session) pushLayer(ctx context.Context, in *inspection) (*Change, error) {
+	ver, err := s.writeLayer(ctx, in.Path, setLayer(in.layer, in.disk, in.layerEdits, nil))
+	if err != nil {
+		return nil, err
+	}
+	in.layerSynced(ver)
+	disk := envfile.Parse(in.disk)
+	var gone, set []string
+	for _, k := range in.layerEdits {
+		if _, ok := disk.Get(k); ok {
+			set = append(set, k)
+		} else {
+			gone = append(gone, k)
+		}
+	}
+	var parts []string
+	if len(set) > 0 {
+		parts = append(parts, "this machine's own "+strings.Join(set, ", ")+" saved")
+	}
+	if len(gone) > 0 {
+		if err := s.write(in, envfile.Revert(in.disk, in.base, gone)); err != nil && !errors.Is(err, errEdited) {
+			return nil, err
+		}
+		parts = append(parts, strings.Join(gone, ", ")+" no longer kept here: back to the shared value")
+	}
+	return &Change{Path: in.Path, Action: "kept", Keys: in.layerEdits, Detail: strings.Join(parts, "; ")}, nil
 }
 
 // Add starts syncing files. Paths are relative to the project root. Files
@@ -794,11 +923,11 @@ func (s *Session) Add(ctx context.Context, paths []string) ([]Change, error) {
 // Resolve settles a conflicted file. pick chooses a side per conflicting
 // key ("" is the whole file for non-.env files). The result is written to
 // disk; push it to share.
-func (s *Session) Resolve(path string, pick envfile.Resolver) (Change, error) {
+func (s *Session) Resolve(ctx context.Context, path string, pick envfile.Resolver) (Change, error) {
 	if s.e.Config.InjectOnly() {
 		return Change{}, ErrInjectOnly
 	}
-	release, err := s.lock(context.Background())
+	release, err := s.lock(ctx)
 	if err != nil {
 		return Change{}, err
 	}
@@ -811,10 +940,15 @@ func (s *Session) Resolve(path string, pick envfile.Resolver) (Change, error) {
 		return Change{}, fmt.Errorf("%s has no conflict to resolve", path)
 	}
 	if in.Held {
-		return s.resolveHeld(in, pick)
+		return s.resolveHeld(ctx, in, pick)
 	}
 	theirs := s.Vault.At(in.st.Conflict)
-	merged, cs := merge(path, in.base, in.disk, theirs.Content, pick)
+	merged, cs := merge(path, in.base, in.disk, theirs.Content, func(k string) envfile.Side {
+		if side := pick(k); side != envfile.Own {
+			return side
+		}
+		return envfile.Unresolved // only held .env keys can be kept apart
+	})
 	if cs != nil {
 		return Change{Path: path, Action: "conflict", Keys: envfile.ConflictKeys(cs)},
 			fmt.Errorf("%s: still unresolved: %s", path, strings.Join(envfile.ConflictKeys(cs), ", "))
@@ -833,14 +967,17 @@ func (s *Session) Resolve(path string, pick envfile.Resolver) (Change, error) {
 }
 
 // resolveHeld settles held keys: mine is pushed with the next push, theirs
-// is written here. All of them, or nothing.
-func (s *Session) resolveHeld(in *inspection, pick envfile.Resolver) (Change, error) {
-	var theirs, open []string
+// is written here, own becomes this machine's own value while the others
+// keep the shared one. All of them, or nothing.
+func (s *Session) resolveHeld(ctx context.Context, in *inspection, pick envfile.Resolver) (Change, error) {
+	var theirs, own, open []string
 	for _, k := range in.held {
 		switch pick(k) {
 		case envfile.Mine:
 		case envfile.Theirs:
 			theirs = append(theirs, k)
+		case envfile.Own:
+			own = append(own, k)
 		default:
 			open = append(open, k)
 		}
@@ -857,12 +994,23 @@ func (s *Session) resolveHeld(in *inspection, pick envfile.Resolver) (Change, er
 			return Change{}, err
 		}
 	}
+	if len(own) > 0 {
+		ver, err := s.writeLayer(ctx, in.Path, setLayer(in.layer, in.disk, own, nil))
+		if err != nil {
+			return Change{}, err
+		}
+		in.layerSynced(ver)
+	}
 	in.st.Held = nil
 	if err := s.save(); err != nil {
 		return Change{}, err
 	}
 	c := Change{Path: in.Path, Action: "resolved"}
-	if len(theirs) < len(in.held) {
+	if len(own) > 0 {
+		c.Keys = own
+		c.Detail = "this machine keeps its own " + strings.Join(own, ", ") + "; other machines keep theirs"
+	}
+	if len(theirs)+len(own) < len(in.held) {
 		c.Detail = "run `portal push` to share"
 		if s.Sends() {
 			c.Detail = "this machine's values go out with the next sync"
@@ -937,7 +1085,7 @@ func (s *Session) Env(files []string) (map[string]string, []string, error) {
 		}
 		if content == nil {
 			if l := s.Vault.Latest(f); l != nil && l.Op == vaultlog.OpPut {
-				content = l.Content
+				content = render(l.Content, s.Vault.layer(f))
 			}
 		}
 		if content == nil {

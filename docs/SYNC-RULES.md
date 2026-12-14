@@ -1,6 +1,6 @@
 # Portal — Sync rules and teams
 
-Status: proposal, 2026-12-13. **S1 built 2026-12-14** (R1, R2, R3, R5 for one person's machines; see "As built in S1" under each rule). The decisions in §7 were taken with the recommended answers. Builds on [ARCHITECTURE.md](ARCHITECTURE.md) §6–7 and [PROTOCOL.md](PROTOCOL.md) §5.
+Status: proposal, 2026-12-13. **S1 built 2026-12-14** (R1, R2, R3, R5 for one person's machines; see "As built in S1" under each rule). **S2 built 2026-12-14** (machine values, keep and unkeep, three-way resolve, undo, the activity feed; see "As built in S2"). The decisions in §7 were taken with the recommended answers. Builds on [ARCHITECTURE.md](ARCHITECTURE.md) §6–7 and [PROTOCOL.md](PROTOCOL.md) §5.
 
 This doc sets the rules for when a secret changed on one machine reaches the others, what happens when two changes meet, and how the same rules carry over to a team.
 
@@ -39,6 +39,8 @@ Every value a machine sees comes from one of three layers. A more specific layer
 - **Where the layers live:**
   - *shared*: the project's vault, as now.
   - *personal* and *machine*: a new **personal vault** per account, granted only to your own devices. Machine values are kept per device id inside it (reserved paths `.portal/layers/<project>/<device>/<path>`, never written to disk). Teammates can't read your personal or machine values, and the relay can't tell any of this apart from other ciphertext.
+
+*As built in S2:* machine values live in **the project's own vault**, at `.portal/machine/<device id>/<path>`, not in a personal vault per account. A machine can be limited to some projects (access lists), and one vault for all of an account's machine values would let it read the values of projects it was kept out of; inside the project vault, the access list and key rotation cover them with no new mechanism. Only the machine itself writes its layer; readers ignore a layer written by any other device. The *personal* layer is the same as *shared* until there are teammates, so it is left for T1, which should also move machine values somewhere teammates can't read (a personal vault per account and project, granted to that account's devices that read the project).
 
 ---
 
@@ -81,6 +83,8 @@ When the same key changed differently on two source machines:
 
 Never last-writer-wins for `.env` keys: clocks can't be trusted, and silently losing a secret is the worst outcome. (Other file types keep last-writer-wins plus a conflict copy, as now.)
 
+*As built in S2:* *each machine keeps its own* makes the key this machine's own value (R4) and leaves the shared value as the other side's, rather than writing the other machine's layer: with two machines the effect is the same, and no machine writes another's values. The app offers it first for host-like keys. Telling the other machine is done by the record itself: every machine sees which keys a machine keeps (`portal keep`, the app's Secrets table).
+
 *As built in S1:* the checkout keeps the held key names (never values) with the version both sides started from. The held value stays on disk and is left out of every push. A held key settles by itself when both sides end up with the same value. `portal resolve` offers *use mine* and *use theirs*; *each machine keeps its own* arrives with machine values (S2), and so does telling the other machine. Files that aren't `.env` still conflict as a whole on a source machine; a follower takes the new version and sets its own copy aside in `$PORTAL_HOME/set-aside`.
 
 ### R4. Machine values are explicit
@@ -89,6 +93,8 @@ Never last-writer-wins for `.env` keys: clocks can't be trusted, and silently lo
 - `portal unkeep PORT` goes back to the shared value.
 - `portal status` lists kept keys per file. The app shows them on the Project screen with the machine that holds them.
 - When the shared value of a kept key changes, the machine keeps its own value and gets a notice ("`DATABASE_URL` changed elsewhere; you keep your own here").
+
+*As built in S2:* `portal keep KEY` or `KEY=VALUE` (several at once, `--file` for another env file), `portal unkeep KEY`, and *Keep own* / *Use shared* on the app's Secrets table, which shows each key's machines with their own value. A kept key's edits on a source machine are saved to its layer by the daemon; in a filled checkout or on a follower they wait for `portal push`, like other edits. Deleting a kept key from the file gives it back to the shared value (it is not deleted everywhere). Keep a key before changing it: a source machine sends an edit within a second, so a value edited first has already gone out (`portal keep PORT=3001` sets and keeps in one step). Other checkouts of the project on the same machine, new worktrees included, get its values. `portal run` and brokered sessions see them too. Not built: a notice when the shared value of a kept key changes (the history shows it).
 
 ### R5. Small conflicts settle themselves
 
@@ -106,6 +112,8 @@ Never last-writer-wins for `.env` keys: clocks can't be trusted, and silently lo
 - The activity feed (app and `portal log`) shows each change as *file, key names, machine, time*, never values.
 - `portal undo` reverts the last change this machine pushed, using history (kept 30 days). The app offers undo on each activity row.
 - A pushed edit that only removes keys, or that changes more than half of a file's keys, asks for confirmation in the app first (on a source machine, the daemon holds it for up to 10 s with an *Undo* notification before pushing).
+
+*As built in S2:* `portal log [file]` lists changes by key name, machine and time, including keys machines started or stopped keeping. `portal undo [file]` takes back the newest change this machine sent; the app's history has *Undo* on every change to a shared file, whoever made it. An undo reverts that one version key by key and keeps everything changed since; if a key it changed has changed again, it refuses. It is a new version, so undoing it redoes. History is the whole vault log (no 30-day limit yet). Not built: holding large or delete-only edits for confirmation.
 
 ---
 
@@ -198,7 +206,7 @@ These come from the product owner and shape S2 and the team work. They aren't de
 | # | Milestone | Done when |
 |---|---|---|
 | **S1** | Solo rules: R1 roles, R2 worktree hold, R3 per-key conflicts, R5 auto-settle | A VPS never freezes on a conflict; an agent's edit in a worktree stays there until pushed (end-to-end test with two source machines and one follower) |
-| **S2** | Layers: personal vault, machine values, `keep` / `unkeep`, three-way resolve, `undo`, activity feed | Two laptops run the same project on different `PORT`s with no conflict |
+| **S2** ✓ | Layers: machine values, `keep` / `unkeep`, three-way resolve, `undo`, activity feed (personal layer moved to T1) | Two laptops run the same project on different `PORT`s with no conflict (`TestTwoMachinesTwoPorts`, with live daemons) |
 | **E1** | Environments: per-environment vaults, branch → environment mapping, the daemon switching values when the branch changes | A worktree on `main` gets production values and a feature branch gets development ones, with no command run |
 | **A1** | Admin-set policy in each project's signed access record: readers, followers, who settles conflicts (§4.8). The app shows and edits it | A follower set from the laptop takes effect on the VPS, and the VPS can't undo it |
 | **T1** | Teams core: members, roles, invite/accept, share, personal layer on team projects, attribution, remove + rotate | Two accounts share a project; a writer's edit reaches the other only after `share`; removing the member rotates the key |

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/1450digital/portal/internal/envfile"
@@ -20,6 +21,9 @@ type ConflictView struct {
 	Keys      []ConflictKey `json:"keys"`   // need a decision
 	Merged    []MergedKey   `json:"merged"` // resolved automatically
 	Unchanged int           `json:"unchanged"`
+	// Held: the keys keep this machine's value while the rest syncs, and
+	// can be settled by letting each machine keep its own (side "own").
+	Held bool `json:"held,omitempty"`
 }
 
 // ConflictKey is one key both sides changed. Values are masked; Absent
@@ -29,6 +33,25 @@ type ConflictKey struct {
 	Base   string `json:"base"`
 	Mine   string `json:"mine"`
 	Theirs string `json:"theirs"`
+	// HostLike: the key looks like it belongs to one machine (a port, a
+	// host, a URL to this machine), so "each keeps its own" is suggested.
+	HostLike bool `json:"host_like,omitempty"`
+}
+
+// hostLike reports whether a key looks like a per-machine setting (R3).
+func hostLike(key string, values ...*string) bool {
+	k := strings.ToUpper(key)
+	if k == "PORT" || k == "HOST" || k == "HOSTNAME" || strings.HasSuffix(k, "_PORT") || strings.HasSuffix(k, "_HOST") {
+		return true
+	}
+	if strings.HasSuffix(k, "_URL") || strings.HasSuffix(k, "_URI") {
+		for _, v := range values {
+			if v != nil && (strings.Contains(*v, "localhost") || strings.Contains(*v, "127.0.0.1") || strings.Contains(*v, "0.0.0.0")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // MergedKey is a key only one side changed.
@@ -121,12 +144,12 @@ func (s *Session) ConflictView(path string) (*ConflictView, error) {
 // heldView explains held keys. The rest of the file is synced, so there is
 // nothing merged to list.
 func (s *Session) heldView(in *inspection) *ConflictView {
-	cv := &ConflictView{Root: s.Project.Root, Path: in.Path, Project: s.Project.ID, Me: s.e.Device.Public().Name}
+	cv := &ConflictView{Root: s.Project.Root, Path: in.Path, Project: s.Project.ID, Me: s.e.Device.Public().Name, Held: true}
 	if v := s.Vault.At(in.st.Seq); v != nil {
 		cv.Them, cv.ThemAt = s.Vault.DeviceName(v.Author), v.At
 	}
 	for _, c := range s.heldConflicts(in) {
-		cv.Keys = append(cv.Keys, ConflictKey{Key: c.Key, Base: maskPtr(c.Base), Mine: maskPtr(c.Mine), Theirs: maskPtr(c.Theirs)})
+		cv.Keys = append(cv.Keys, ConflictKey{Key: c.Key, Base: maskPtr(c.Base), Mine: maskPtr(c.Mine), Theirs: maskPtr(c.Theirs), HostLike: hostLike(c.Key, c.Mine, c.Theirs, c.Base)})
 		if b := s.Vault.At(in.st.Held[c.Key]); b != nil && (cv.BaseAt.IsZero() || b.At.Before(cv.BaseAt)) {
 			cv.BaseAt = b.At
 		}

@@ -189,6 +189,10 @@ type FileState struct {
 	// is pushed until resolved. Each maps to the version both sides started
 	// from. Key names only, never values.
 	Held map[string]uint64 `json:"held,omitempty"`
+	// Machine is the version of this machine's own values for the file (its
+	// machine layer, SYNC-RULES.md R4) that the file on disk was rendered
+	// with. 0: none.
+	Machine uint64 `json:"machine,omitempty"`
 }
 
 // Checkout is the sync state of one project checkout on this machine.

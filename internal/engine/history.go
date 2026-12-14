@@ -58,6 +58,10 @@ type FileChange struct {
 	Added   []string  `json:"added,omitempty"`
 	Changed []string  `json:"changed,omitempty"`
 	Removed []string  `json:"removed,omitempty"`
+	// Machine, if set, names the machine whose own values (R4) this changed:
+	// Added are keys it started keeping, Removed keys it gave back to the
+	// shared value, Changed its own values it changed. Path is the file.
+	Machine string `json:"machine,omitempty"`
 }
 
 // KeyInfo is one key of an env file as it stands, with its value masked.
@@ -66,6 +70,8 @@ type KeyInfo struct {
 	Masked string    `json:"masked"`
 	At     time.Time `json:"at"` // last changed
 	By     string    `json:"by"`
+	// KeptBy names the machines that keep their own value for this key.
+	KeptBy []string `json:"kept_by,omitempty"`
 }
 
 // History lists every change to user files, oldest first, with the keys
@@ -74,11 +80,14 @@ func (v *Vault) History() []FileChange {
 	prev := map[string]map[string]string{}
 	var out []FileChange
 	for _, ver := range v.versions {
-		if strings.HasPrefix(ver.Path, ReservedPrefix) || ver.Op == vaultlog.OpRotate {
+		path, machine := ver.Path, ""
+		if dev, file, ok := splitMachinePath(ver.Path); ok && dev == ver.Author {
+			path, machine = file, v.DeviceName(dev)
+		} else if strings.HasPrefix(ver.Path, ReservedPrefix) || ver.Op == vaultlog.OpRotate {
 			continue
 		}
-		c := FileChange{Seq: ver.Seq, Path: ver.Path, Op: string(ver.Op), By: v.DeviceName(ver.Author), At: ver.At}
-		if project.IsEnvFormat(ver.Path) {
+		c := FileChange{Seq: ver.Seq, Path: path, Op: string(ver.Op), By: v.DeviceName(ver.Author), At: ver.At, Machine: machine}
+		if project.IsEnvFormat(path) {
 			now := map[string]string{}
 			if ver.Op == vaultlog.OpPut {
 				now = envfile.Parse(ver.Content).Map()
@@ -116,18 +125,25 @@ func (v *Vault) Keys(path string) []KeyInfo {
 	doc := envfile.Parse(l.Content)
 	last := map[string]FileChange{}
 	for _, c := range v.History() {
-		if c.Path != path {
+		if c.Path != path || c.Machine != "" {
 			continue
 		}
 		for _, k := range append(c.Added, c.Changed...) {
 			last[k] = c
 		}
 	}
+	keptBy := map[string][]string{}
+	for dev, l := range v.Layers(path) {
+		for _, k := range layerKeys(l) {
+			keptBy[k] = append(keptBy[k], v.DeviceName(dev))
+		}
+	}
 	var out []KeyInfo
 	for _, k := range doc.Keys() {
 		val, _ := doc.Get(k)
 		c := last[k]
-		out = append(out, KeyInfo{Key: k, Masked: Mask(val), At: c.At, By: c.By})
+		sort.Strings(keptBy[k])
+		out = append(out, KeyInfo{Key: k, Masked: Mask(val), At: c.At, By: c.By, KeptBy: keptBy[k]})
 	}
 	return out
 }
@@ -196,7 +212,7 @@ func (v *Vault) Env(files []string) (map[string]string, []string) {
 		if l == nil || l.Op != vaultlog.OpPut {
 			continue
 		}
-		for k, val := range envfile.Parse(l.Content).Map() {
+		for k, val := range envfile.Parse(render(l.Content, v.layer(f))).Map() {
 			env[k] = val
 		}
 		used = append(used, f)

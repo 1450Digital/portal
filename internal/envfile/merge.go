@@ -12,6 +12,11 @@ const (
 	Unresolved Side = iota
 	Mine
 	Theirs
+	// Own settles a key by letting each machine keep its own value: this
+	// machine keeps it as one of its own (SYNC-RULES.md R4), the others keep
+	// theirs. Only for keys held in a conflict; Merge treats it as
+	// Unresolved.
+	Own
 )
 
 // Conflict is a key both sides changed differently. A nil value means the

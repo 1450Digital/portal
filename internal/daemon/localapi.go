@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/1450digital/portal/internal/engine"
 	"github.com/1450digital/portal/internal/home"
 )
 
@@ -75,6 +76,24 @@ func (d *Daemon) handler() http.Handler {
 			err = d.Resolve(r.Context(), req)
 		}
 		reply(w, map[string]bool{"ok": err == nil}, err)
+	})
+	m.HandleFunc("POST /v1/keep", func(w http.ResponseWriter, r *http.Request) {
+		var req KeepRequest
+		var c engine.Change
+		err := readJSON(r, &req)
+		if err == nil {
+			c, err = d.Keep(r.Context(), req)
+		}
+		reply(w, c, err)
+	})
+	m.HandleFunc("POST /v1/undo", func(w http.ResponseWriter, r *http.Request) {
+		var req UndoRequest
+		var c engine.Change
+		err := readJSON(r, &req)
+		if err == nil {
+			c, err = d.Undo(r.Context(), req)
+		}
+		reply(w, c, err)
 	})
 	m.HandleFunc("POST /v1/pairings", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

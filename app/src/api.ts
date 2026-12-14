@@ -15,6 +15,7 @@ export interface FileStatus {
   keys?: string[];
   held?: boolean; // the conflicting keys keep this machine's value; the rest syncs
   unsent?: boolean; // local edits not on the relay yet
+  kept?: string[]; // keys this machine keeps its own values for
 }
 
 export interface Checkout {
@@ -70,6 +71,7 @@ export interface KeyInfo {
   masked: string;
   at: string;
   by: string;
+  kept_by?: string[]; // machines that keep their own value for this key
 }
 
 export interface ProjectFile {
@@ -89,8 +91,20 @@ export interface FileChange {
   added?: string[];
   changed?: string[];
   removed?: string[];
+  machine?: string; // set: a change to this machine's own values (added = started keeping, removed = gave back)
   project: string;
+  vault_id: string;
 }
+
+/** Something a sync, keep, resolve or undo did. */
+export interface Change {
+  path: string;
+  action: string;
+  detail?: string;
+  keys?: string[];
+}
+
+export type Side = "mine" | "theirs" | "own";
 
 export interface Project {
   id: string;
@@ -129,9 +143,10 @@ export interface ConflictView {
   them: string;
   them_at: string;
   base_at: string;
-  keys: { key: string; base: string; mine: string; theirs: string }[] | null;
+  keys: { key: string; base: string; mine: string; theirs: string; host_like?: boolean }[] | null;
   merged: { key: string; how: "added" | "changed" | "removed"; from: string }[] | null;
   unchanged: number;
+  held?: boolean; // can be settled by each machine keeping its own value
 }
 
 export interface PairingRequest {
@@ -242,8 +257,12 @@ export const api = {
   sync: () => transport("POST", "/v1/sync"),
   conflict: (root: string, path: string) =>
     transport("GET", `/v1/conflict?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`) as Promise<ConflictView>,
-  resolve: (r: { root: string; path: string; side?: "mine" | "theirs"; keep?: Record<string, "mine" | "theirs"> }) =>
-    transport("POST", "/v1/resolve", r),
+  resolve: (r: { root: string; path: string; side?: Side; keep?: Record<string, Side> }) => transport("POST", "/v1/resolve", r),
+  /** Keeps keys at this machine's own value in a checkout, or gives them back to the shared value. */
+  keep: (root: string, path: string, keys: string[], keep: boolean) =>
+    transport("POST", "/v1/keep", { root, path, keys, keep }) as Promise<Change>,
+  /** Takes back one version of a file, keeping later changes. */
+  undo: (vault_id: string, seq: number) => transport("POST", "/v1/undo", { vault_id, seq }) as Promise<Change>,
   beginPairing: (code: string) => transport("POST", "/v1/pairings", { code }) as Promise<PairingRequest>,
   decidePairing: (id: string, d: { approve: boolean; vaults?: string[] | null; mode?: string }) =>
     transport("POST", `/v1/pairings/${id}`, d) as Promise<PairingResult>,

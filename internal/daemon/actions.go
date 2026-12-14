@@ -80,12 +80,66 @@ func (d *Daemon) Conflict(ctx context.Context, root, path string) (*engine.Confl
 	return cv, err
 }
 
+// KeepRequest makes keys of a file in a checkout this machine's own, or
+// (Keep false) gives them back to the shared value.
+type KeepRequest struct {
+	Root string   `json:"root"`
+	Path string   `json:"path"`
+	Keys []string `json:"keys"`
+	Keep bool     `json:"keep"`
+}
+
+// Keep applies a KeepRequest.
+func (d *Daemon) Keep(ctx context.Context, r KeepRequest) (engine.Change, error) {
+	var c engine.Change
+	err := d.do(ctx, func(ctx context.Context) error {
+		s, err := d.checkoutSession(ctx, r.Root)
+		if err != nil {
+			return err
+		}
+		if r.Keep {
+			c, err = s.Keep(ctx, r.Path, r.Keys, nil)
+		} else {
+			c, err = s.Unkeep(ctx, r.Path, r.Keys)
+		}
+		if err == nil {
+			d.record(r.Root, []engine.Change{c})
+			d.Kick()
+		}
+		return err
+	})
+	return c, err
+}
+
+// UndoRequest takes back one version of a project's file.
+type UndoRequest struct {
+	VaultID string `json:"vault_id"`
+	Seq     uint64 `json:"seq"`
+}
+
+// Undo reverts a version, keeping later changes (engine.Revert).
+func (d *Daemon) Undo(ctx context.Context, r UndoRequest) (engine.Change, error) {
+	var c engine.Change
+	err := d.do(ctx, func(ctx context.Context) error {
+		v, err := d.e.OpenVault(ctx, r.VaultID)
+		if err != nil {
+			return err
+		}
+		if c, err = d.e.Revert(ctx, v, r.Seq); err != nil {
+			return err
+		}
+		d.Kick()
+		return nil
+	})
+	return c, err
+}
+
 // ResolveRequest picks a side for a whole file or per key.
 type ResolveRequest struct {
 	Root string            `json:"root"`
 	Path string            `json:"path"`
-	Side string            `json:"side,omitempty"` // mine or theirs, for every key
-	Keep map[string]string `json:"keep,omitempty"` // key -> mine or theirs
+	Side string            `json:"side,omitempty"` // mine, theirs or own, for every key
+	Keep map[string]string `json:"keep,omitempty"` // key -> mine, theirs or own
 }
 
 // Resolve applies a resolution, then pushes it.
@@ -96,8 +150,10 @@ func (d *Daemon) Resolve(ctx context.Context, r ResolveRequest) error {
 			return envfile.Mine, nil
 		case "theirs":
 			return envfile.Theirs, nil
+		case "own":
+			return envfile.Own, nil
 		}
-		return envfile.Unresolved, fmt.Errorf("side must be mine or theirs, not %q", s)
+		return envfile.Unresolved, fmt.Errorf("side must be mine, theirs or own, not %q", s)
 	}
 	all := envfile.Unresolved
 	if r.Side != "" {
@@ -123,7 +179,7 @@ func (d *Daemon) Resolve(ctx context.Context, r ResolveRequest) error {
 		if err != nil {
 			return err
 		}
-		c, err := s.Resolve(r.Path, func(k string) envfile.Side {
+		c, err := s.Resolve(ctx, r.Path, func(k string) envfile.Side {
 			if s, ok := keep[k]; ok {
 				return s
 			}

@@ -259,10 +259,10 @@ func TestLaptopAndVPSStayInSync(t *testing.T) {
 	if len(cs) != 1 || *cs[0].Mine != "8080" || *cs[0].Theirs != "4000" {
 		t.Fatalf("conflict detail: %+v", cs)
 	}
-	if _, err := vs.Resolve(".env", func(string) envfile.Side { return envfile.Unresolved }); err == nil {
+	if _, err := vs.Resolve(context.Background(), ".env", func(string) envfile.Side { return envfile.Unresolved }); err == nil {
 		t.Fatal("resolve without a choice should fail")
 	}
-	if _, err := vs.Resolve(".env", func(string) envfile.Side { return envfile.Mine }); err != nil {
+	if _, err := vs.Resolve(context.Background(), ".env", func(string) envfile.Side { return envfile.Mine }); err != nil {
 		t.Fatal(err)
 	}
 	if ch, _ := vs.Push(ctx); actions(ch) != ".env:pushed" {

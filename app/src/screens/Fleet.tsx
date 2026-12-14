@@ -1,7 +1,8 @@
 import { Laptop, Plus, RefreshCw, Server, SlidersHorizontal } from "lucide-react";
+import { useState } from "react";
 import { Button, SectionHeader, StatusSquare, type Tone } from "@portal/ui";
 import type { Overlay, Route } from "../App";
-import { type Cell, type FileChange, type Model, type Status, ago, changeKeys, hasKit, machineOnline, machinesOf, plural, shortProject } from "../api";
+import { type Cell, type FileChange, type Model, type Status, ago, api, changeKeys, hasKit, machineOnline, machinesOf, plural, shortProject } from "../api";
 import { CommandBox, Stat, Topbar } from "./common";
 
 const cellTone: Record<Cell["state"], Tone> = { synced: "ok", behind: "warn", conflict: "danger", none: "empty" };
@@ -186,6 +187,12 @@ export function changeTone(c: FileChange): Tone {
 }
 
 export function describe(c: FileChange): { subject: string; verb: string } {
+  if (c.machine) {
+    const keys = changeKeys(c);
+    const subject = keys.length === 1 ? keys[0] : `${keys[0]} +${keys.length - 1}`;
+    const verb = c.added?.length ? "kept as its own" : c.removed?.length ? "back to the shared value" : "its own value changed";
+    return { subject, verb: `${verb} in ${c.path}` };
+  }
   if (c.op === "delete") return { subject: c.path, verb: "deleted" };
   const keys = changeKeys(c);
   if (keys.length === 0) return { subject: c.path, verb: "updated" };
@@ -194,23 +201,53 @@ export function describe(c: FileChange): { subject: string; verb: string } {
   return { subject, verb: `${verb} in ${c.path}` };
 }
 
-export function ActivityList({ items, showProject = true }: { items: FileChange[]; showProject?: boolean }) {
+/**
+ * Changes, newest first. A change to a shared file can be undone: the undo
+ * takes it back out of the newest version and keeps everything since.
+ */
+export function ActivityList({ items, showProject = true, undone }: { items: FileChange[]; showProject?: boolean; undone?: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [result, setResult] = useState<{ id: string; text: string; error?: boolean } | null>(null);
   if (items.length === 0) return <div className="empty"><span className="p-secondary">Nothing has changed yet.</span></div>;
+  const undo = async (c: FileChange, id: string) => {
+    setBusy(id);
+    setResult(null);
+    try {
+      const r = await api.undo(c.vault_id, c.seq);
+      setResult({ id, text: `Undone${r.keys?.length ? `: ${r.keys.join(", ")} back as before` : ""}. Undo the undo to redo.` });
+      undone?.();
+    } catch (e) {
+      setResult({ id, text: String(e instanceof Error ? e.message : e), error: true });
+    } finally {
+      setBusy(null);
+    }
+  };
   return (
     <div className="rows">
       {items.map((c) => {
         const d = describe(c);
+        const id = `${c.vault_id}-${c.seq}`;
         return (
-          <div key={`${c.project}-${c.seq}`} className="row">
-            <span className="p-label row-time">{ago(c.at)}</span>
-            <StatusSquare tone={changeTone(c)} />
-            <span className="p-mono">{d.subject}</span>
-            <span className="p-secondary">
-              {d.verb}
-              {showProject && <> · {c.project}</>}
-            </span>
-            <span style={{ flex: 1 }} />
-            <span className="p-label">{c.by}</span>
+          <div key={id} className="activity-item">
+            <div className="row activity-row">
+              <span className="p-label row-time">{ago(c.at)}</span>
+              <StatusSquare tone={c.machine ? "brand" : changeTone(c)} />
+              <span className="p-mono">{d.subject}</span>
+              <span className="p-secondary">
+                {d.verb}
+                {showProject && <> · {c.project}</>}
+              </span>
+              <span style={{ flex: 1 }} />
+              {!c.machine && (
+                <button className="link activity-undo" onClick={() => undo(c, id)} disabled={busy !== null} title="Take this change back, keeping later ones">
+                  {busy === id ? "Undoing…" : "Undo"}
+                </button>
+              )}
+              <span className="p-label">{c.by}</span>
+            </div>
+            {result?.id === id && (
+              <div className={result.error ? "activity-note activity-note-error" : "activity-note"}>{result.text}</div>
+            )}
           </div>
         );
       })}

@@ -77,7 +77,7 @@ func TestConflictHoldsOneKey(t *testing.T) {
 	}
 
 	// Taking theirs writes it here; nothing is left to push.
-	if _, err := vs.Resolve(".env", func(string) envfile.Side { return envfile.Theirs }); err != nil {
+	if _, err := vs.Resolve(context.Background(), ".env", func(string) envfile.Side { return envfile.Theirs }); err != nil {
 		t.Fatal(err)
 	}
 	if f := status(t, vs, ".env"); f.State != Synced || !strings.Contains(readFile(t, vps.root, ".env"), "PORT=4000") {

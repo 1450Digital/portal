@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button, Chip, StatusSquare } from "@portal/ui";
-import { type ConflictRef, type ConflictView, ago, api, shortProject } from "../api";
+import { type ConflictRef, type ConflictView, type Side, ago, api, shortProject } from "../api";
 import { ErrorLine, Esc, Modal } from "./common";
-
-type Side = "mine" | "theirs";
 
 export function ConflictDialog({ conflict, close }: { conflict: ConflictRef; close: () => void }) {
   const [view, setView] = useState<ConflictView | null>(null);
@@ -81,6 +79,9 @@ export function ConflictDialog({ conflict, close }: { conflict: ConflictRef; clo
                   base{view.base_at && !view.base_at.startsWith("0001") ? ` · ${ago(view.base_at)} ago` : ""}
                   <span style={{ color: "var(--text-5)", marginLeft: 10 }}>{k.base}</span>
                 </div>
+                {view.held && k.host_like && (
+                  <EachCard on={picks[k.key] === "own"} onPick={() => setPicks((p) => ({ ...p, [k.key]: "own" }))} me={view.me} them={view.them} suggested />
+                )}
                 <div className="sides">
                   <SideCard
                     on={picks[k.key] === "mine"}
@@ -97,6 +98,9 @@ export function ConflictDialog({ conflict, close }: { conflict: ConflictRef; clo
                     value={k.theirs}
                   />
                 </div>
+                {view.held && !k.host_like && (
+                  <EachCard on={picks[k.key] === "own"} onPick={() => setPicks((p) => ({ ...p, [k.key]: "own" }))} me={view.me} them={view.them} />
+                )}
               </div>
             ))}
 
@@ -132,6 +136,22 @@ export function ConflictDialog({ conflict, close }: { conflict: ConflictRef; clo
         </Button>
       </div>
     </Modal>
+  );
+}
+
+/** The third choice: no single value; each machine keeps its own. */
+function EachCard({ on, onPick, me, them, suggested }: { on: boolean; onPick: () => void; me: string; them: string; suggested?: boolean }) {
+  return (
+    <button role="radio" aria-checked={on} className={on ? "side side-each side-on" : "side side-each"} onClick={onPick}>
+      <span className="side-head">
+        <span className={on ? "radio radio-on" : "radio"} />
+        <span style={{ fontWeight: 500 }}>Each machine keeps its own</span>
+        {suggested && <span className="p-label" style={{ color: "var(--brand-text)" }}>looks like it belongs to one machine</span>}
+      </span>
+      <span className="p-secondary" style={{ whiteSpace: "normal" }}>
+        {me} keeps its value as its own; {them} and every other machine keep theirs. Undo it with Use shared on the project.
+      </span>
+    </button>
   );
 }
 
