@@ -1,6 +1,6 @@
 # Portal — Sync rules and teams
 
-Status: proposal, 2026-12-13. **S1 built 2026-12-14** (R1, R2, R3, R5 for one person's machines; see "As built in S1" under each rule). **S2 built 2026-12-14** (machine values, keep and unkeep, three-way resolve, undo, the activity feed; see "As built in S2"). **A1 built 2026-12-14** (project rules: followers and who settles; see "As built in A1" in §4.8). **T1 built 2026-12-14** (teams: owner and members, invite and accept, personal copies and share, remove and rotate; see "As built in T1" in §4). **T2 built 2026-12-14** (conflicts when sharing, the override notice, admins, invite from the app, ask for access, service machines, the Team screen; see "As built in T2" in §4.9). The decisions in §7 were taken with the recommended answers. Builds on [ARCHITECTURE.md](ARCHITECTURE.md) §6–7 and [PROTOCOL.md](PROTOCOL.md) §5.
+Status: proposal, 2026-12-13. **S1 built 2026-12-14** (R1, R2, R3, R5 for one person's machines; see "As built in S1" under each rule). **S2 built 2026-12-14** (machine values, keep and unkeep, three-way resolve, undo, the activity feed; see "As built in S2"). **A1 built 2026-12-14** (project rules: followers and who settles; see "As built in A1" in §4.8). **T1 built 2026-12-14** (teams: owner and members, invite and accept, personal copies and share, remove and rotate; see "As built in T1" in §4). **T2 built 2026-12-14** (conflicts when sharing, the override notice, admins, invite from the app, ask for access, service machines, the Team screen; see "As built in T2" in §4.9). **E1 designed 2026-12-14** (environments; §4.10, for review). The decisions in §7 were taken with the recommended answers. Builds on [ARCHITECTURE.md](ARCHITECTURE.md) §6–7 and [PROTOCOL.md](PROTOCOL.md) §5.
 
 This doc sets the rules for when a secret changed on one machine reaches the others, what happens when two changes meet, and how the same rules carry over to a team.
 
@@ -193,7 +193,7 @@ These come from the product owner and shape S2 and the team work. They aren't de
 
 1. **Environments, chosen by branch.** One project holds several versions of each secret, one per environment (production, staging, development…). A checkout's environment follows its git branch: `main` might get production values and every other branch development ones, with a per-project mapping an admin sets (`main` → production, `staging` → staging, `*` → development). When a checkout switches branch, the daemon writes that environment's values. So the layers of §2 sit inside each environment: shared, personal and machine values per environment.
    - Each environment is likely a vault of its own (its own key), so that limiting who reads production is the same mechanism as limiting who reads a project: access lists, which exist now. This replaces "restricted files" (§4.6) as the way to keep production to fewer people.
-   - Open: the default mapping; what a branch with no mapping gets; whether the `.env` on disk is rendered per environment or the environment is a separate file (`.env.production`) as some frameworks expect.
+   - *Designed 2026-12-14:* see §4.10.
 2. **The admin decides who reads what and who sends.** Which members and machines read each project and environment, which machines are followers, and which members are writers or readers, are set by an admin and signed, not chosen by each machine for itself. A machine can't make itself a source or give itself access.
    - Today a machine's role is a local setting (`portal device role`, S1). It should move into the project's signed access record (`.portal/access.json`, next to the list of readers), so it can be set per project from any admin machine or from the app, and can't be changed by the machine it applies to.
 3. **The admin decides who can settle conflicts.** Settling a conflict on shared values is a permission per project and environment: by default admins and writers, and for production admins only. Anyone else can take the shared value or keep their own personal or machine value, but can't push theirs over it.
@@ -231,6 +231,94 @@ Exit test: a share that meets a teammate's newer value asks *mine or theirs* key
 - **The Team screen** lists everyone you share with across projects, each with their role per project, the service machines, and anyone asking to join; the sidebar counts open requests.
 - **Not built:** handing a project to another owner, or what happens when the owner's account is gone; the shell hook's ask-for-access hint.
 
+### 4.10 E1: environments, designed 2026-12-14
+
+Proposal, for review before building. It answers the open questions of §4.8 item 1 and takes over restricted files (§4.6).
+
+#### What an environment is
+
+- **An environment is a vault of its own**, with its own key, member list, access list and rules. A project starts with one environment, **development**: the vault it has today, unchanged. `portal env add staging` makes another.
+- **The project's environments and the branch mapping** are a signed record in the development vault, `.portal/environments.json`: each environment's name and vault, the ordered branch patterns, and which environments are restricted. Those who run the project (owner and admins, §4.9) write it, with the same counting rules as the project's other records (PROTOCOL §5.7). Everyone in the project can see the environments' names, including ones they can't read.
+- **An environment vault** records its project and name (kind `environment`), so a machine that reads it knows where it belongs. It holds the same kinds of files as development: the shared values, each machine's kept values (`.portal/machine/…`), and on a shared project each account's personal copy. So keep, unkeep, share, clashes, undo and history all work inside an environment and never cross between two.
+- **Why not one vault with per-environment values:** keeping production to fewer people has to mean fewer people hold its key. Separate vaults make that the access list and members Portal already has, so there's no second permission system.
+
+#### Which environment a checkout gets
+
+1. **A pin**, if the checkout has one: `portal env use staging`, until `portal env use --branch`. This is for running locally against staging on purpose, and for a detached HEAD.
+2. **Otherwise the branch**, matched against the project's patterns in order. A pattern is a branch name (`main`) or a glob (`release/*`). The first match wins.
+3. **Otherwise development.** A branch with no mapping and a detached HEAD both get development.
+4. **If this machine can't read the environment chosen**, because the account isn't in it or this machine isn't in its access list, the checkout gets development and says so: "main → production (not on this machine): development values". The exception is a service machine (§4.9), which gets an error instead: a CI runner or deploy box that silently ran with development values would be worse than one that stops.
+
+**No mapping is set by default.** Until someone maps a branch, every checkout stays on development, exactly as today. `portal env add production` suggests mapping the repository's default branch (from `origin/HEAD`, else `main` or `master`), and asks before applying it; the app shows the same suggestion with a tick box. A checkout on production is shown as such everywhere: in `portal status`, the shell hook, and the app's checkout list, in the warning colour. That way a laptop on `main` running the dev server against production is never a surprise.
+
+#### On disk
+
+- **Same files, different values.** Each environment holds its own versions of the project's files under the same paths: `.env` on `main` has production values, and on a feature branch development ones. Apps read one `.env`, and that's the point of following the branch. Writing `.env.production` next to `.env` instead wouldn't change what `npm run dev` reads.
+- An environment can have files the others lack. On a switch, Portal removes the old environment's files that the new one doesn't have, but only if they're unchanged since Portal wrote them; otherwise it holds the switch (next point).
+- **A switch never loses an edit.** If the checkout has edits that haven't been sent, a held conflict, or kept edits in a filled worktree (R2), Portal doesn't switch. It says "on main (production), but `.env` holds unsent development edits: `portal push` or `portal undo` first". It switches once they're sent or dropped.
+- Files Portal manages are already ignored by git, so git's own checkout never touches them, and nothing Portal writes is committed.
+
+#### When the branch changes
+
+- The daemon reads each checkout's `HEAD` on its one-second tick; each worktree has its own. It switches when the branch has been the same for two ticks and git is idle: no rebase, merge, cherry-pick or bisect in progress, and no `index.lock`. During a rebase the HEAD is detached anyway, and Portal waits for the rebase to end.
+- Processes already running keep the values they started with; Portal can't change another process's environment. After a switch the shell hook says "`.env` now has production values: restart anything that read it". `portal run` reads the environment when it starts, so it's always current.
+- With no daemon running, `portal pull` and `portal run` choose the environment the same way at the moment they run.
+
+#### Starting an environment
+
+- `portal env add staging` starts as a **copy of development**: the same files and values, which the team then edits. A missing key breaks an app more confusingly than an old value. `--from staging` copies another environment, and `--empty` starts with nothing.
+- Portal then shows which keys still have the values they were copied with ("12 keys still have development values"), in `portal env` and the app, until each one is changed or marked as meant to be the same. Key names only, never values.
+- **Why copy, not inherit:** if production inherited every key it didn't set, then changing a development value would quietly change production. Copies stay apart; `portal env diff development production` lists the keys that differ or are missing (names only).
+
+#### Who reads an environment
+
+- **Open environments** (the default) are read by everyone in the project, with their project role.
+- **Restricted environments** (`portal env add production --restricted`, or a switch in the app) are read by the owner and the admins, plus members chosen by name: `portal env grant production sara --role reader`. A member's role in a restricted environment can be lower than in the project. `portal env revoke production sara` takes them out and moves production to a new key; taking someone out of the project takes them out of every environment.
+- **The owner and admins read every environment**, because running an environment means granting its key, and only a holder of the key can grant it. Keeping an admin out of production isn't possible in E1; make them a writer instead.
+- **Machines:** an open environment goes to the machines that read the project. A restricted one starts on the machine that created it only; add others with `portal access add vps --env production`. So a laptop can stay off production while the deploy box reads it.
+- **Settling conflicts:** each environment has its own rules (A1). In a restricted environment only the owner and admins settle by default (§4.8 item 3).
+
+#### Agents and service machines
+
+- **An agent session belongs to one environment:** that of the checkout where it's made, or `portal session new --env production`. It never follows a branch switch; its scope is fixed when it's made.
+- **A service machine is invited to chosen environments:** `portal team invite --service --env production`. With one environment, its `portal run` uses that one, whatever the branch. With several, it follows the branch mapping, and `portal run --env staging` chooses explicitly. A service machine never falls back to development (see above).
+- `portal pull --env`, `portal run --env` and `portal env edit production .env` work on an environment other than the checkout's. The last opens the file in `$EDITOR` from a private temporary copy (mode 0600, under Portal's own directory), shares it on save and then deletes the copy, so production can be changed without switching branches.
+
+#### Commands and the app
+
+| Command | Does |
+|---|---|
+| `portal env` | The environments, the mapping, and which one this checkout is on and why ("branch `main` → production") |
+| `portal env add <name> [--restricted] [--from <env> \| --empty]` | A new environment; suggests a mapping for production |
+| `portal env map <pattern> <env>` / `unmap <pattern>` | Edit the mapping (owner and admins) |
+| `portal env use <env>` / `use --branch` | Pin this checkout, or follow the branch again |
+| `portal env grant <env> <member> [--role]` / `revoke <env> <member>` | Who reads a restricted environment |
+| `portal env diff <a> <b>` | Keys that differ or are missing, names only |
+| `portal env edit <env> [file]` | Change an environment's values without switching branch |
+| `portal env remove <name>` | Delete an environment (not development), like deleting a project |
+
+In the app, the project page gets an environment switcher above the tabs. Secrets, Machines, People and History then show the chosen environment, and a restricted one you're not in shows as locked. Each checkout row says its branch and environment. The Team screen shows who reads which restricted environments.
+
+#### Existing projects and older versions
+
+- **Nothing moves.** Every project's vault becomes its development environment, with no mapping. Until someone adds an environment and maps a branch, Portal behaves exactly as now.
+- **Older clients** (alpha.6 and earlier) already ignore vaults that aren't projects, so they never see environment vaults. They keep every checkout on development. That's safe: they can't write production values anywhere, nor read them.
+- **One gap with older clients:** when an older client revokes a machine or removes a member, it rotates only the development vault. So every E1 client rotates any environment it runs as soon as it sees a revocation or removal since that environment's key (the rotate-after-revoke the daemon already does for projects, extended to environments). Until such a machine syncs, the revoked machine could still read new production values. Upgrading the machines that run a restricted environment closes the gap; `portal env` warns when one of your machines reports an older version.
+- **The relay needs no change.** Environment vaults are ordinary vaults with members.
+
+#### Not in E1
+
+- Keeping an admin out of an environment.
+- Per-environment branch protection. For example, "only CI may write production": possible later as a rule that production has no writers but service machines.
+- Environments without git (a folder with no repository): those stay on development, or use a pin.
+- Rendering one environment's values into several files, such as `.env` and `.env.local` at once.
+
+#### Order of work and tests
+
+1. **E1a, the core:** environment vaults and `environments.json`, choosing an environment (pin, branch, fallback), the daemon's switch with its holds, `portal env` add, map, use and diff, `--env` on pull and run. Tests: `TestBranchPicksEnvironment` (two worktrees of one repo, on `main` and a feature branch, get different values with no command), `TestSwitchHoldsUnsentEdits`, `TestSwitchWaitsForRebase`.
+2. **E1b, restriction and teams:** restricted environments, grant and revoke with a new key, per-environment roles, machine access and rules, sessions and service machines per environment, rotation after an older client's revocation, `portal env edit`. Tests: `TestRestrictedEnvironment` (a writer not let into production gets development on `main` and can't fetch production's key from the relay), `TestServiceMachineNeverFallsBack`.
+3. **E1c, the app:** the environment switcher, checkout rows, the copy notice, grant and revoke, and the Team screen.
+
 ---
 
 ## 5. What changes in code
@@ -254,7 +342,7 @@ Exit test: a share that meets a teammate's newer value asks *mine or theirs* key
 |---|---|---|
 | **S1** | Solo rules: R1 roles, R2 worktree hold, R3 per-key conflicts, R5 auto-settle | A VPS never freezes on a conflict; an agent's edit in a worktree stays there until pushed (end-to-end test with two source machines and one follower) |
 | **S2** ✓ | Layers: machine values, `keep` / `unkeep`, three-way resolve, `undo`, activity feed (personal layer moved to T1) | Two laptops run the same project on different `PORT`s with no conflict (`TestTwoMachinesTwoPorts`, with live daemons) |
-| **E1** | Environments: per-environment vaults, branch → environment mapping, the daemon switching values when the branch changes. Takes over restricted files (§4.6): production is its own vault, and who reads it is that vault's access list and members | A worktree on `main` gets production values and a feature branch gets development ones, with no command run; a writer who isn't let into production can't read it |
+| **E1** | Environments (§4.10): per-environment vaults, branch → environment mapping, the daemon switching values when the branch changes. Takes over restricted files (§4.6): production is its own vault, and who reads it is that vault's access list and members. Built as E1a (core), E1b (restriction and teams), E1c (app) | A worktree on `main` gets production values and a feature branch gets development ones, with no command run; a writer who isn't let into production can't read it |
 | **A1** ✓ | Admin-set policy in each project's signed access record: readers, followers, who settles conflicts (§4.8). The app shows and edits it | A follower set from the laptop takes effect on the VPS, and the VPS can't undo it (`TestFollowerSetFromTheLaptop`, with live daemons) |
 | **T1** ✓ | Teams core: members, roles, invite/accept, share, personal layer on team projects, attribution, remove + rotate | Two accounts share a project; a writer's edit reaches the other only after `share`; removing the member rotates the key (`TestTeamShareAndRemove`; `TestTeamOfTwoAccounts`, with live daemons) |
 | **T2** ✓ | Team work after T1 (§4.9): conflicts when sharing and the override notice (§4.5), more admins, invite from the app, ask-for-access, service devices, the Team screen in the app. Restricted files moved to E1 | A share that meets a teammate's newer value asks *mine or theirs* key by key; a CI runner joins as a team-owned reader and is removed with a new key (`TestShareClash`, `TestServiceMachine`, `TestAdmins`, `TestAskForAccess`) |

@@ -9,7 +9,7 @@ Status: agreed direction, 2026-12-10. Design: [DESIGN.md](DESIGN.md).
 ## 1. Principles
 
 1. **The server never sees plaintext.** It stores and relays ciphertext. A compromised relay can withhold data but cannot read it or add a device.
-2. **Machines are first-class.** The core model is *machines × projects*, not *environments*.
+2. **Machines are first-class.** The core model is *machines × projects*. A project can have environments (E1), but nobody switches between them by hand: a checkout's git branch picks its environment, and each machine reads only the environments it's given.
 3. **One binary.** `portal` is the CLI, the daemon (`portal daemon`) and the relay (`portal relay`, for self-hosting).
 4. **CLI and GUI are equal clients of the daemon** through a LocalAPI. Neither holds state of its own.
 5. **Outbound only.** Every machine makes outbound HTTPS/WebSocket connections to the relay. No peer-to-peer, no open ports, works behind any NAT.
@@ -162,7 +162,8 @@ Brokered sessions belong to the machine that made them (`$PORTAL_HOME/sessions.j
 | **S2** ✓ | Machine values (`portal keep`), each-keeps-its-own as a resolution, `portal undo` and `portal log`, the app's Secrets table and history with Undo | Two machines run the same project on different PORTs with no conflict (`TestTwoMachinesTwoPorts`) |
 | **T1** ✓ | Teams core: a project's owner shares it with other accounts as writers or readers (`portal team invite/accept/role/remove`), invites that admit a teammate to the relay, each account's personal copy and `portal share`, attribution by person, remove with a new key; the app's People tab and Share banner | Two accounts share a project; a writer's edit reaches the other only after `share`; removing the member rotates the key (`TestTeamShareAndRemove`, `TestTeamOfTwoAccounts`) |
 | **T2** ✓ | Share conflicts (*mine or theirs* per key) and the override notice, admins, invites from the app, ask-for-access, service machines, the Team screen | A share that meets a teammate's newer value asks key by key; a CI runner joins as a team-owned reader and is removed with a new key (`TestShareClash`, `TestServiceMachine`, `TestAdmins`, `TestAskForAccess`) |
-| Later | Handing a project to another owner; environments, which also keep production to fewer people (E1); web dashboard, Windows, history UI, dev DB snapshots, more config types (tfvars, kubeconfig) | |
+| **E1** | Environments, designed in [SYNC-RULES.md](SYNC-RULES.md) §4.10: each environment its own vault, the branch picks the environment, restricted environments keep production to fewer people | A worktree on `main` gets production values and a feature branch gets development ones, with no command run; a writer who isn't let into production can't read it |
+| Later | Handing a project to another owner; web dashboard, Windows, history UI, dev DB snapshots, more config types (tfvars, kubeconfig) | |
 
 ## 11. Open decisions
 
