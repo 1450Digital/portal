@@ -41,7 +41,9 @@ export function ProjectView({
   const there = machines.filter((m) => (p.sync[m.id]?.state ?? "none") !== "none").length;
   const checkouts = p.checkouts ?? [];
   const conflict = (model.conflicts ?? []).find((c) => c.project === p.id);
+  const held = checkouts.some((c) => (c.files ?? []).some((f) => f.path === conflict?.path && f.held));
   const inject = status.mode === "inject";
+  const access = p.access ?? [];
 
   return (
     <>
@@ -66,6 +68,7 @@ export function ProjectView({
             <span className="p-mono">{conflict.path}</span>
             <span className="p-secondary">
               {(conflict.keys ?? []).filter(Boolean).join(", ") || "whole file"} changed here and on another machine
+              {held && ": kept this machine's value, the rest syncs"}
             </span>
             <span style={{ flex: 1 }} />
             <span className="p-secondary" style={{ color: "var(--text)" }}>Review →</span>
@@ -77,7 +80,7 @@ export function ProjectView({
             [
               ["secrets", "Secrets", p.secrets],
               ["files", "Files", files.length],
-              ["machines", "Machines", there],
+              ["machines", "Machines", access.length ? machines.filter((m) => access.includes(m.id)).length : there],
               ["history", "History", null],
             ] as const
           ).map(([id, label, n]) => (
@@ -146,7 +149,10 @@ export function ProjectView({
                         ) : local ? (
                           <>
                             <StatusSquare tone={fileTone[local.state]} />
-                            <span className="p-label">{local.state}</span>
+                            <span className="p-label">
+                              {local.state}
+                              {local.unsent && !checkouts.find((c) => (c.files ?? []).includes(local))?.sends && " · not sent"}
+                            </span>
                           </>
                         ) : (
                           <span className="p-label">no checkout</span>
@@ -164,18 +170,20 @@ export function ProjectView({
             {tab === "machines" && (
               <div className="rows">
                 {machines.map((m) => {
+                  const reads = access.length === 0 || access.includes(m.id);
                   const c = p.sync[m.id] ?? { state: "none" as const };
-                  const tone: Tone = c.state === "synced" ? "ok" : c.state === "behind" ? "warn" : c.state === "conflict" ? "danger" : "empty";
+                  const tone: Tone = !reads ? "empty" : c.state === "synced" ? "ok" : c.state === "behind" ? "warn" : c.state === "conflict" ? "danger" : "empty";
                   return (
-                    <div key={m.id} className="row">
+                    <button key={m.id} className="row row-button" onClick={() => open({ kind: "machine", machine: m })}>
                       <StatusSquare tone={tone} />
-                      <span style={{ fontWeight: 500 }}>{m.name}</span>
+                      <span style={{ fontWeight: 500, color: reads ? "var(--text)" : "var(--text-4)" }}>{m.name}</span>
                       {m.self && <span className="p-secondary">this machine</span>}
                       <span style={{ flex: 1 }} />
-                      <span className="p-label" style={c.state === "behind" ? { color: "var(--warn)" } : c.state === "conflict" ? { color: "var(--danger)" } : undefined}>
-                        {c.state === "behind" ? `${c.behind} behind` : c.state === "none" ? "not there" : c.state}
+                      <span className="p-label" style={reads && c.state === "behind" ? { color: "var(--warn)" } : reads && c.state === "conflict" ? { color: "var(--danger)" } : undefined}>
+                        {!reads ? "no access" : c.state === "behind" ? `${c.behind} behind` : c.state === "none" ? "reads it · no checkout" : c.state}
                       </span>
-                    </div>
+                      <span className="p-label row-more">{reads ? "manage →" : "give access →"}</span>
+                    </button>
                   );
                 })}
               </div>
@@ -200,11 +208,23 @@ export function ProjectView({
                       {c.root === checkouts[0].root ? <FolderGit2 size={13} color="var(--text-4)" /> : <GitBranch size={13} color="var(--text-4)" />}
                       <span className="p-mono side-path" title={c.root}>{shortPath(c.root)}</span>
                       <span style={{ flex: 1 }} />
-                      {(status.activity ?? []).some((a) => a.action === "filled" && a.root === c.root) && <Chip tone="brand">auto-filled</Chip>}
+                      {!c.sends && fs.some((f) => f.unsent) ? (
+                        <span title="This checkout keeps its edits until you run portal push in it">
+                          <Chip tone="warn">not sent</Chip>
+                        </span>
+                      ) : (
+                        (status.activity ?? []).some((a) => a.action === "filled" && a.root === c.root) && <Chip tone="brand">auto-filled</Chip>
+                      )}
                       <StatusSquare tone={worst ? fileTone[worst.state] : "ok"} />
                     </div>
                   );
                 })
+              )}
+              {checkouts.some((c) => !c.sends && (c.files ?? []).some((f) => f.unsent)) && (
+                <p className="p-secondary" style={{ marginTop: 8, whiteSpace: "normal" }}>
+                  {status.role === "follower" ? "This machine is a follower: " : "Portal filled in this checkout, so "}
+                  its edits stay here until you run <span className="p-mono">portal push</span> in it.
+                </p>
               )}
               {checkouts.some((c) => c.warnings?.length) && (
                 <p className="p-label" style={{ color: "var(--warn)", marginTop: 8, whiteSpace: "normal" }}>
@@ -226,6 +246,12 @@ export function ProjectView({
               </p>
             </div>
             <p className="p-label">{plural(files.length, "file")} · {plural(p.secrets, "secret")} · end-to-end encrypted</p>
+            <div className="danger-zone">
+              <button className="link danger-link" onClick={() => open({ kind: "delete-project", project: p })}>
+                Delete project…
+              </button>
+              <span className="p-secondary">Stops it syncing everywhere. Files on disk stay.</span>
+            </div>
           </aside>
         </div>
       </div>

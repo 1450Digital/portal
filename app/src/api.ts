@@ -42,6 +42,7 @@ export interface Status {
   relay: string;
   mode: string;
   role: "source" | "follower";
+  exe: string; // the portal binary the daemon runs
   offline?: string;
   live: boolean;
   last_sync: string;
@@ -165,6 +166,37 @@ export interface ImportCandidate {
   known: boolean;
 }
 
+/** One agent session on this machine (`portal session`). Names only. */
+export interface AgentSession {
+  id: string;
+  name: string;
+  project: string;
+  vault_id: string;
+  files: string[] | null;
+  keys: string[] | null; // empty: every key in its files
+  reveal: string[] | null; // keys it may read
+  state: "active" | "expired" | "revoked";
+  created: string;
+  expires: string;
+  last?: string;
+  uses: number;
+  refused: number;
+}
+
+/** One line of the agent access log. Never a value. */
+export interface AgentEvent {
+  at: string;
+  session?: string;
+  action: "created" | "revoked" | "list" | "run" | "reveal" | "refused";
+  keys?: string[] | null;
+  detail?: string;
+}
+
+export interface AgentSessions {
+  sessions: AgentSession[];
+  log: AgentEvent[]; // newest first
+}
+
 /** Thrown when no daemon is listening. */
 export class NotRunning extends Error {}
 
@@ -218,6 +250,15 @@ export const api = {
   revoke: (id: string) => transport("POST", `/v1/devices/${encodeURIComponent(id)}/revoke`) as Promise<RevokeResult>,
   scanImports: () => transport("GET", "/v1/import") as Promise<{ files: ImportCandidate[] | null; roots: string[] | null; home: string }>,
   import: (files: { root: string; path: string }[]) => transport("POST", "/v1/import", { files }),
+  /** Gives a machine a project, or takes it away (the project's key changes). */
+  setAccess: (vault_id: string, device: string, give: boolean) => transport("POST", "/v1/access", { vault_id, device, give }),
+  setNewProjects: (device: string, on: boolean) =>
+    transport("POST", `/v1/devices/${encodeURIComponent(device)}/new-projects`, { on }),
+  deleteProject: (vault_id: string) => transport("POST", `/v1/projects/${encodeURIComponent(vault_id)}/delete`),
+  sessions: () => transport("GET", "/v1/sessions") as Promise<AgentSessions>,
+  newSession: (r: { name: string; vault_id: string; keys?: string[]; reveal?: string[]; ttl?: string }) =>
+    transport("POST", "/v1/sessions", r) as Promise<{ session: AgentSession; token: string }>,
+  revokeSession: (id: string) => transport("POST", `/v1/sessions/${encodeURIComponent(id)}/revoke`),
   /** Adds a folder to scan (and to watch for new clones), then rescans. */
   addRoot: (path: string) =>
     transport("POST", "/v1/roots", { path }) as Promise<{ files: ImportCandidate[] | null; roots: string[] | null; home: string }>,

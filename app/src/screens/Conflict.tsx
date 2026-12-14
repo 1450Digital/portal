@@ -57,7 +57,13 @@ export function ConflictDialog({ conflict, close }: { conflict: ConflictRef; clo
           {view && (
             <div className="legend" style={{ justifyContent: "flex-start" }}>
               <span><StatusSquare tone="empty" /> {view.unchanged} unchanged</span>
-              <span><StatusSquare tone="ok" /> {merged.length} merged automatically</span>
+              {merged.length > 0 ? (
+                <span><StatusSquare tone="ok" /> {merged.length} merged automatically</span>
+              ) : (view.keys ?? []).some((k) => k.key === "(whole file)") ? (
+                <span><StatusSquare tone="ok" /> 0 merged automatically</span>
+              ) : (
+                <span><StatusSquare tone="ok" /> the rest syncs meanwhile</span>
+              )}
               <span style={{ color: "var(--text)" }}><StatusSquare tone="danger" /> {keys.length} need{keys.length === 1 ? "s" : ""} you</span>
             </div>
           )}

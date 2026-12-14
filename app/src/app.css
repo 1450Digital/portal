@@ -982,3 +982,200 @@ button {
   white-space: normal;
   min-width: 0;
 }
+
+/* ---- machine dialog ---- */
+
+.machine-open {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.machine-open:hover > span {
+  color: var(--text) !important;
+}
+
+.syncmap-machine:hover .machine-menu,
+.machine-open:focus-visible .machine-menu {
+  opacity: 1;
+}
+
+.machine-fact {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  gap: 16px;
+  align-items: baseline;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.machine-check {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+}
+
+.machine-check .checkbox {
+  transform: translateY(3px);
+}
+
+.danger-link {
+  color: var(--danger);
+  font: 500 13px/18px var(--font-ui);
+}
+
+.danger-link:hover {
+  color: var(--danger);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.danger-link:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ---- project ---- */
+
+.row-button {
+  appearance: none;
+  width: 100%;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 0 10px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.row-button:hover {
+  background: var(--surface-hover);
+}
+
+.row-more {
+  width: 96px;
+  text-align: right;
+  opacity: 0;
+}
+
+.row-button:hover .row-more,
+.row-button:focus-visible .row-more {
+  opacity: 1;
+}
+
+.danger-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+/* ---- agent access ---- */
+
+.table-agents {
+  grid-template-columns: minmax(150px, 1.1fr) minmax(110px, 0.8fr) minmax(160px, 1.3fr) minmax(90px, 0.8fr) 150px 64px;
+}
+
+.table-agents.table-row {
+  min-height: 52px;
+}
+
+.agent-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.agent-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--agent);
+  color: #000;
+}
+
+.agent-badge-off {
+  background: transparent;
+  border: 1px solid var(--control-border);
+  color: var(--text-5);
+}
+
+.agents-empty {
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.log-row {
+  display: grid;
+  grid-template-columns: 52px minmax(140px, 220px) 1fr 96px;
+  gap: 16px;
+}
+
+.log-row > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-who {
+  color: var(--text-2);
+}
+
+.log-result {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+  gap: 16px;
+  align-items: center;
+}
+
+.form-row .segmented {
+  justify-self: start;
+}
+
+.choice-button {
+  appearance: none;
+  width: 100%;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.choice-button:hover {
+  background: var(--surface-hover);
+}
+
+.keychip-button {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.keychip-button:focus-visible {
+  outline: 1px solid var(--text-4);
+  outline-offset: 2px;
+}

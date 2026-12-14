@@ -87,9 +87,14 @@ func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)
 
 func start(t *testing.T, h *home.Home) *Daemon {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
 	// ScanHome: the onboarding scan never looks at the real home directory.
-	d := &Daemon{Home: h, Log: quiet(), Every: fast, ScanHome: t.TempDir()}
+	return run(t, &Daemon{Home: h, Log: quiet(), Every: fast, ScanHome: t.TempDir()})
+}
+
+// run runs d until the test ends.
+func run(t *testing.T, d *Daemon) *Daemon {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- d.Run(ctx) }()
 	t.Cleanup(func() {

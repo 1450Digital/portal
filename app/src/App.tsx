@@ -1,8 +1,12 @@
-import { Activity as ActivityIcon, ChevronsUpDown, Plus, Server } from "lucide-react";
+import { Activity as ActivityIcon, Bot, ChevronsUpDown, Plus, Server } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Logo, StatusSquare } from "@portal/ui";
 import { type ConflictRef, type Machine, type Model, type Project, useDaemon } from "./api";
 import { RemoveMachine } from "./screens/RemoveMachine";
+import { AgentsView } from "./screens/Agents";
+import { DeleteProject } from "./screens/DeleteProject";
+import { MachineDialog } from "./screens/MachineDialog";
+import { NewSession } from "./screens/NewSession";
 import { AddMachine } from "./screens/AddMachine";
 import { ActivityView } from "./screens/Activity";
 import { ConflictDialog } from "./screens/Conflict";
@@ -11,13 +15,16 @@ import { NotRunning } from "./screens/NotRunning";
 import { Onboarding } from "./screens/Onboarding";
 import { ProjectView } from "./screens/Project";
 
-export type Route = { view: "fleet" } | { view: "activity" } | { view: "project"; id: string };
+export type Route = { view: "fleet" } | { view: "activity" } | { view: "agents" } | { view: "project"; id: string };
 
 export type Overlay =
   | { kind: "add-machine" }
   | { kind: "conflict"; ref: ConflictRef }
   | { kind: "import" }
   | { kind: "remove"; machine: Machine }
+  | { kind: "machine"; machine: Machine }
+  | { kind: "delete-project"; project: Project }
+  | { kind: "new-session" }
   | null;
 
 const SKIPPED_IMPORT = "portal.onboarding.skipped";
@@ -85,6 +92,7 @@ export function App() {
             <Fleet status={status} model={m} go={setRoute} open={setOverlay} refresh={refresh} />
           )}
           {route.view === "activity" && <ActivityView status={status} model={m} />}
+          {route.view === "agents" && <AgentsView model={m} status={status} newSession={() => setOverlay({ kind: "new-session" })} />}
           {route.view === "project" &&
             (project ? (
               <ProjectView project={project} model={m} status={status} open={setOverlay} refresh={refresh} />
@@ -112,6 +120,30 @@ export function App() {
           }}
         />
       )}
+      {overlay?.kind === "machine" && (
+        <MachineDialog
+          machine={m.machines?.find((x) => x.id === overlay.machine.id) ?? overlay.machine}
+          model={m}
+          status={status}
+          close={() => {
+            setOverlay(null);
+            refresh();
+          }}
+          remove={() => setOverlay({ kind: "remove", machine: overlay.machine })}
+        />
+      )}
+      {overlay?.kind === "delete-project" && (
+        <DeleteProject
+          project={overlay.project}
+          close={() => setOverlay(null)}
+          deleted={() => {
+            setOverlay(null);
+            setRoute({ view: "fleet" });
+            refresh();
+          }}
+        />
+      )}
+      {overlay?.kind === "new-session" && <NewSession model={m} status={status} close={() => setOverlay(null)} />}
       {overlay?.kind === "conflict" && (
         <ConflictDialog
           conflict={overlay.ref}
@@ -161,6 +193,10 @@ function Sidebar({
       <button className={route.view === "activity" ? "nav nav-active" : "nav"} onClick={() => go({ view: "activity" })}>
         <ActivityIcon size={15} />
         Activity
+      </button>
+      <button className={route.view === "agents" ? "nav nav-active" : "nav"} onClick={() => go({ view: "agents" })}>
+        <Bot size={15} />
+        Agent access
       </button>
       <div className="sidebar-label">
         <span className="p-label">projects</span>

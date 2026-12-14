@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -439,8 +440,14 @@ func (d *Daemon) pushEdits(ctx context.Context) {
 	seen := map[string]string{}
 	push := false
 	for root, s := range d.sessions {
-		if s.Reload() != nil || !s.Sends() {
-			continue // a follower or a filled checkout keeps its edits
+		if s.Reload() != nil {
+			continue
+		}
+		if !s.Sends() {
+			// A follower or a filled checkout keeps its edits: show them
+			// as soon as they're saved, not at the next full sync.
+			d.refreshKept(root, s)
+			continue
 		}
 		files, err := s.Status()
 		if err != nil {
@@ -462,6 +469,37 @@ func (d *Daemon) pushEdits(ctx context.Context) {
 	if push {
 		d.syncAll(ctx)
 	}
+}
+
+// refreshKept updates the status shown for a checkout that doesn't send,
+// when a file in it was edited, or an edit undone, since it was last read.
+func (d *Daemon) refreshKept(root string, s *engine.Session) {
+	files, err := s.Status()
+	if err != nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i, c := range d.status.Checkouts {
+		if c.Root != root || sameFiles(c.Files, files) {
+			continue
+		}
+		cs := slices.Clone(d.status.Checkouts) // the old slice may be in a response being written
+		cs[i].Files = files
+		d.status.Checkouts = cs
+	}
+}
+
+func sameFiles(a, b []engine.FileStatus) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Path != b[i].Path || a[i].State != b[i].State || a[i].Unsent != b[i].Unsent {
+			return false
+		}
+	}
+	return true
 }
 
 func fingerprint(p string) string {

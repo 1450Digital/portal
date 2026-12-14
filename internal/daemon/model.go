@@ -122,7 +122,9 @@ func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error)
 		for _, mc := range m.Machines {
 			r, ok := rs[mc.ID]
 			switch {
-			case !ok:
+			case !ok, len(p.Access) > 0 && !contains(p.Access, mc.ID):
+				// Never there, or its access was taken away: its last
+				// receipt may still say it saw the head.
 				p.Sync[mc.ID] = Cell{State: "none"}
 			case r.Seq >= v.Head():
 				p.Sync[mc.ID] = Cell{State: "synced"}

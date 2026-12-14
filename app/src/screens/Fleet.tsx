@@ -1,4 +1,4 @@
-import { Laptop, Plus, RefreshCw, Server, UserMinus } from "lucide-react";
+import { Laptop, Plus, RefreshCw, Server, SlidersHorizontal } from "lucide-react";
 import { Button, SectionHeader, StatusSquare, type Tone } from "@portal/ui";
 import type { Overlay, Route } from "../App";
 import { type Cell, type FileChange, type Model, type Status, ago, changeKeys, hasKit, machineOnline, machinesOf, plural, shortProject } from "../api";
@@ -122,22 +122,14 @@ export function Fleet({
               <div className="syncmap-head" />
               {machines.map((m) => (
                 <div key={m.id} className="syncmap-head syncmap-machine">
-                  <span className="syncmap-machine-name" style={{ width: "100%", paddingRight: 8 }}>
+                  <button className="syncmap-machine-name machine-open" style={{ width: "100%", paddingRight: 8 }} onClick={() => open({ kind: "machine", machine: m })} title={`${m.name}: projects and access`}>
                     {m.self ? <Laptop size={13} /> : <Server size={13} />}
                     <span style={{ color: machineOnline(m) ? "var(--text)" : "var(--text-4)" }}>{m.name}</span>
-                    {!m.self && (
-                      <button
-                        className="icon-button machine-menu"
-                        aria-label={`Remove ${m.name}`}
-                        title={`Remove ${m.name}…`}
-                        onClick={() => open({ kind: "remove", machine: m })}
-                      >
-                        <UserMinus size={13} />
-                      </button>
-                    )}
-                  </span>
+                    <SlidersHorizontal size={12} className="machine-menu" />
+                  </button>
                   <span className="p-label">
-                    {m.self ? "this machine" : machineOnline(m) ? `seen ${ago(m.last_seen)} ago` : m.last_seen && !m.last_seen.startsWith("0001") ? `offline ${ago(m.last_seen)}` : "not synced yet"}
+                    {m.self ? (status.role === "follower" ? "this machine · follower" : "this machine") : machineOnline(m) ? `seen ${ago(m.last_seen)} ago` : m.last_seen && !m.last_seen.startsWith("0001") ? `offline ${ago(m.last_seen)}` : "not synced yet"}
+                    {m.new_projects === false && " · chosen projects"}
                   </span>
                 </div>
               ))}

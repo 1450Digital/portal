@@ -96,6 +96,45 @@ func (d *Daemon) handler() http.Handler {
 		}
 		reply(w, res, err)
 	})
+	m.HandleFunc("POST /v1/access", func(w http.ResponseWriter, r *http.Request) {
+		var req AccessRequest
+		err := readJSON(r, &req)
+		if err == nil {
+			err = d.SetAccess(r.Context(), req)
+		}
+		reply(w, map[string]bool{"ok": err == nil}, err)
+	})
+	m.HandleFunc("POST /v1/devices/{id}/new-projects", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			On bool `json:"on"`
+		}
+		err := readJSON(r, &req)
+		if err == nil {
+			err = d.SetNewProjects(r.Context(), r.PathValue("id"), req.On)
+		}
+		reply(w, map[string]bool{"ok": err == nil}, err)
+	})
+	m.HandleFunc("POST /v1/projects/{vault}/delete", func(w http.ResponseWriter, r *http.Request) {
+		err := d.DeleteProject(r.Context(), r.PathValue("vault"))
+		reply(w, map[string]bool{"ok": err == nil}, err)
+	})
+	m.HandleFunc("GET /v1/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		ss, err := d.Sessions()
+		reply(w, ss, err)
+	})
+	m.HandleFunc("POST /v1/sessions", func(w http.ResponseWriter, r *http.Request) {
+		var req NewSessionRequest
+		var res *NewSession
+		err := readJSON(r, &req)
+		if err == nil {
+			res, err = d.CreateSession(r.Context(), req)
+		}
+		reply(w, res, err)
+	})
+	m.HandleFunc("POST /v1/sessions/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
+		err := d.RevokeSession(r.Context(), r.PathValue("id"))
+		reply(w, map[string]bool{"ok": err == nil}, err)
+	})
 	m.HandleFunc("POST /v1/devices/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
 		res, err := d.Revoke(r.Context(), r.PathValue("id"))
 		reply(w, res, err)

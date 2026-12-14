@@ -165,6 +165,17 @@ Production secrets are usually for fewer people. A project can have more than on
 
 A CI runner or shared agent box belongs to the team, not a person: an admin pairs it as a **service device** (always a follower or inject-only, reader role). Removing it rotates the vault like any device.
 
+### 4.8 Requirements added 2026-12-14
+
+These come from the product owner and shape S2 and the team work. They aren't designed in detail yet.
+
+1. **Environments, chosen by branch.** One project holds several versions of each secret, one per environment (production, staging, development…). A checkout's environment follows its git branch: `main` might get production values and every other branch development ones, with a per-project mapping an admin sets (`main` → production, `staging` → staging, `*` → development). When a checkout switches branch, the daemon writes that environment's values. So the layers of §2 sit inside each environment: shared, personal and machine values per environment.
+   - Each environment is likely a vault of its own (its own key), so that limiting who reads production is the same mechanism as limiting who reads a project: access lists, which exist now. This replaces "restricted files" (§4.6) as the way to keep production to fewer people.
+   - Open: the default mapping; what a branch with no mapping gets; whether the `.env` on disk is rendered per environment or the environment is a separate file (`.env.production`) as some frameworks expect.
+2. **The admin decides who reads what and who sends.** Which members and machines read each project and environment, which machines are followers, and which members are writers or readers, are set by an admin and signed, not chosen by each machine for itself. A machine can't make itself a source or give itself access.
+   - Today a machine's role is a local setting (`portal device role`, S1). It should move into the project's signed access record (`.portal/access.json`, next to the list of readers), so it can be set per project from any admin machine or from the app, and can't be changed by the machine it applies to.
+3. **The admin decides who can settle conflicts.** Settling a conflict on shared values is a permission per project and environment: by default admins and writers, and for production admins only. Anyone else can take the shared value or keep their own personal or machine value, but can't push theirs over it.
+
 ---
 
 ## 5. What changes in code
@@ -188,6 +199,8 @@ A CI runner or shared agent box belongs to the team, not a person: an admin pair
 |---|---|---|
 | **S1** | Solo rules: R1 roles, R2 worktree hold, R3 per-key conflicts, R5 auto-settle | A VPS never freezes on a conflict; an agent's edit in a worktree stays there until pushed (end-to-end test with two source machines and one follower) |
 | **S2** | Layers: personal vault, machine values, `keep` / `unkeep`, three-way resolve, `undo`, activity feed | Two laptops run the same project on different `PORT`s with no conflict |
+| **E1** | Environments: per-environment vaults, branch → environment mapping, the daemon switching values when the branch changes | A worktree on `main` gets production values and a feature branch gets development ones, with no command run |
+| **A1** | Admin-set policy in each project's signed access record: readers, followers, who settles conflicts (§4.8). The app shows and edits it | A follower set from the laptop takes effect on the VPS, and the VPS can't undo it |
 | **T1** | Teams core: members, roles, invite/accept, share, personal layer on team projects, attribution, remove + rotate | Two accounts share a project; a writer's edit reaches the other only after `share`; removing the member rotates the key |
 | **T2** | Restricted files, ask-for-access, service devices, Team screen in the app | `.env.production` is readable only by admins |
 
