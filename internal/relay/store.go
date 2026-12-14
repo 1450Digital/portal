@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/1450digital/portal/internal/relayproto"
+
 	_ "modernc.org/sqlite" // pure-Go driver: keeps CGO_ENABLED=0 builds
 )
 
@@ -33,6 +35,12 @@ type VaultInfo struct {
 // inside them. SQLite now; Postgres for the hosted relay later.
 type Store interface {
 	CreateAccount(ctx context.Context, account string, genesis []byte) error
+	// PutInbox stores sealed messages from one account for devices of
+	// another, or fails with ErrLimit if the recipient's inbox is full.
+	PutInbox(ctx context.Context, from, to string, items []relayproto.InboxItem, now time.Time) error
+	// Inbox lists the messages waiting for a device.
+	Inbox(ctx context.Context, account, device string, now time.Time) ([]relayproto.InboxItem, error)
+	DeleteInbox(ctx context.Context, account, device string, id int64) error
 	// CreateTicket stores a one-time invite ticket (its hash) that account
 	// issued. It fails with ErrLimit past MaxTickets live tickets.
 	CreateTicket(ctx context.Context, account string, hash []byte, expires time.Time) error
@@ -46,9 +54,11 @@ type Store interface {
 	VaultExists(ctx context.Context, account, vault string) (bool, error)
 	Vaults(ctx context.Context, account string) ([]VaultInfo, error)
 
-	// SetMembers replaces the other accounts that may use an owner's vault.
-	SetMembers(ctx context.Context, owner, vault string, accounts []string) error
+	// SetMembers replaces the other accounts that may use an owner's vault,
+	// and which of them are admins.
+	SetMembers(ctx context.Context, owner, vault string, accounts, admins []string) error
 	Members(ctx context.Context, owner, vault string) ([]string, error)
+	Admins(ctx context.Context, owner, vault string) ([]string, error)
 	// Shared lists the vaults of other accounts that account is a member of.
 	Shared(ctx context.Context, account string) ([]VaultInfo, error)
 	// Peers lists the accounts that share a vault with account, either way.
@@ -74,6 +84,15 @@ CREATE TABLE IF NOT EXISTS accounts (
 	id         TEXT PRIMARY KEY,
 	created_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
+CREATE TABLE IF NOT EXISTS inbox (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	account_id TEXT    NOT NULL REFERENCES accounts(id),
+	device_id  TEXT    NOT NULL,
+	from_id    TEXT    NOT NULL,
+	data       BLOB    NOT NULL,
+	expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inbox_device ON inbox (account_id, device_id);
 CREATE TABLE IF NOT EXISTS invite_tickets (
 	hash       BLOB PRIMARY KEY,
 	account_id TEXT NOT NULL REFERENCES accounts(id),
@@ -117,6 +136,13 @@ CREATE TABLE IF NOT EXISTS vault_members (
 	FOREIGN KEY (account_id, vault_id) REFERENCES vaults(account_id, vault_id)
 );
 CREATE INDEX IF NOT EXISTS vault_members_member ON vault_members (member_id);
+CREATE TABLE IF NOT EXISTS vault_admins (
+	account_id TEXT NOT NULL,
+	vault_id   TEXT NOT NULL,
+	admin_id   TEXT NOT NULL,
+	PRIMARY KEY (account_id, vault_id, admin_id),
+	FOREIGN KEY (account_id, vault_id, admin_id) REFERENCES vault_members(account_id, vault_id, member_id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS log_entries (
 	account_id TEXT    NOT NULL,
 	vault_id   TEXT    NOT NULL,
@@ -182,6 +208,53 @@ func (s *SQLite) CreateAccount(ctx context.Context, account string, genesis []by
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *SQLite) PutInbox(ctx context.Context, from, to string, items []relayproto.InboxItem, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM inbox WHERE expires_at <= ?`, now.Unix()); err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM inbox WHERE account_id = ?`, to).Scan(&n); err != nil {
+		return err
+	}
+	if n+len(items) > relayproto.MaxInbox {
+		return ErrLimit
+	}
+	for _, it := range items {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO inbox (account_id, device_id, from_id, data, expires_at) VALUES (?, ?, ?, ?, ?)`,
+			to, it.Device, from, it.Data, now.Add(relayproto.InboxTTL).Unix()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *SQLite) Inbox(ctx context.Context, account, device string, now time.Time) ([]relayproto.InboxItem, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, from_id, data FROM inbox WHERE account_id = ? AND device_id = ? AND expires_at > ? ORDER BY id`, account, device, now.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []relayproto.InboxItem
+	for rows.Next() {
+		var it relayproto.InboxItem
+		if err := rows.Scan(&it.ID, &it.From, &it.Data); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLite) DeleteInbox(ctx context.Context, account, device string, id int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM inbox WHERE account_id = ? AND device_id = ? AND id = ?`, account, device, id)
+	return err
 }
 
 // MaxTickets is how many unused invite tickets an account may hold.
@@ -292,12 +365,15 @@ func (s *SQLite) Vaults(ctx context.Context, account string) ([]VaultInfo, error
 	return out, rows.Err()
 }
 
-func (s *SQLite) SetMembers(ctx context.Context, owner, vault string, accounts []string) error {
+func (s *SQLite) SetMembers(ctx context.Context, owner, vault string, accounts, admins []string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM vault_admins WHERE account_id = ? AND vault_id = ?`, owner, vault); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM vault_members WHERE account_id = ? AND vault_id = ?`, owner, vault); err != nil {
 		return err
 	}
@@ -309,7 +385,19 @@ func (s *SQLite) SetMembers(ctx context.Context, owner, vault string, accounts [
 			return err
 		}
 	}
+	for _, a := range admins {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO vault_admins (account_id, vault_id, admin_id) VALUES (?, ?, ?)`, owner, vault, a); err != nil {
+			if strings.Contains(err.Error(), "FOREIGN KEY") {
+				return ErrNotFound
+			}
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+func (s *SQLite) Admins(ctx context.Context, owner, vault string) ([]string, error) {
+	return s.strings(ctx, `SELECT admin_id FROM vault_admins WHERE account_id = ? AND vault_id = ? ORDER BY admin_id`, owner, vault)
 }
 
 func (s *SQLite) Members(ctx context.Context, owner, vault string) ([]string, error) {

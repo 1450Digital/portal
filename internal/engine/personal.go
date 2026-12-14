@@ -131,6 +131,7 @@ func (e *Engine) syncPersonal(ctx context.Context, shared, pv *Vault) error {
 func (e *Engine) syncPersonalOnce(ctx context.Context, shared, pv *Vault) error {
 	b := pv.bases()
 	changed := false
+	var add []Clash
 	var paths []string
 	for p := range shared.latest {
 		if !strings.HasPrefix(p, ReservedPrefix) {
@@ -147,7 +148,11 @@ func (e *Engine) syncPersonalOnce(ctx context.Context, shared, pv *Vault) error 
 		cur := pv.Latest(p)
 		mine := contentOf(cur)
 		var next []byte
-		switch base := shared.At(b[p]); {
+		base := shared.At(b[p])
+		if b[p] != 0 {
+			add = append(add, found(pv, p, contentOf(base), mine, theirs, sv.Seq)...)
+		}
+		switch {
 		case b[p] == 0 && cur == nil:
 			next = theirs // first copy
 		case bytes.Equal(mine, contentOf(base)) && (cur == nil || cur.Op == vaultlog.OpDelete) == (base == nil || base.Op == vaultlog.OpDelete):
@@ -176,6 +181,11 @@ func (e *Engine) syncPersonalOnce(ctx context.Context, shared, pv *Vault) error 
 				return err
 			}
 		}
+	}
+	// Clashes first: if recording them fails, the merge runs again and
+	// finds them again; once the bases move on, it wouldn't.
+	if err := pv.setClashes(ctx, stillOpen(pv, shared, addClashes(pv.clashes(), add))); err != nil {
+		return err
 	}
 	if !changed {
 		return nil
@@ -358,10 +368,25 @@ var ErrMayNotShare = errors.New("you're a reader in this project: your edits sta
 // ErrNotTeam: share needs a project shared with other accounts.
 var ErrNotTeam = errors.New("this project isn't shared with a team: edits already reach all your machines")
 
-// Share sends this account's own values to the team: every unshared key, or
-// only those named (a key name, or a file's path for every key in it).
-// Local edits are pushed to the personal copy first.
-func (s *Session) Share(ctx context.Context, only []string) ([]Change, error) {
+// ShareOptions says what Share sends. Names are keys, or a file's path for
+// every key in it.
+type ShareOptions struct {
+	// Only shares just these; empty shares everything unshared.
+	Only []string
+	// Mine and Theirs settle share clashes (keys a teammate changed since
+	// this account's copy took its own value): Mine sends this account's
+	// value over the team's, Theirs takes the team's into the copy.
+	Mine, Theirs []string
+}
+
+func named(names []string, path, key string) bool {
+	return slices.Contains(names, path) || key != "" && slices.Contains(names, key)
+}
+
+// Share sends this account's own values to the team. A key a teammate
+// changed since is held back (an Action "clash" change) unless opts settles
+// it. Local edits are pushed to the personal copy first.
+func (s *Session) Share(ctx context.Context, opts ShareOptions) ([]Change, error) {
 	if !s.Team() {
 		return nil, ErrNotTeam
 	}
@@ -374,40 +399,112 @@ func (s *Session) Share(ctx context.Context, only []string) ([]Change, error) {
 	if _, err := s.Push(ctx); err != nil {
 		return nil, err
 	}
+	out, tookTheirs, err := s.share(ctx, opts)
+	if err == nil && tookTheirs {
+		// Bring the team's values onto disk here.
+		_, err = s.Pull(ctx)
+	}
+	return out, err
+}
+
+func (s *Session) share(ctx context.Context, opts ShareOptions) (out []Change, tookTheirs bool, err error) {
 	release, err := s.lock(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer release()
-	var out []Change
 	for attempt := 0; ; attempt++ {
 		if err := s.refresh(ctx); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		out = out[:0]
+		out, tookTheirs = out[:0], false
+		clashes := map[string]map[string]Clash{}
+		for _, c := range s.Clashes() {
+			if c.Machine == "" {
+				if clashes[c.Path] == nil {
+					clashes[c.Path] = map[string]Clash{}
+				}
+				clashes[c.Path][c.Key] = c
+			}
+		}
 		var err error
-		for p, keys := range s.Unshared() {
-			if len(only) > 0 && !slices.Contains(only, p) {
-				keys = slices.DeleteFunc(keys, func(k string) bool { return !slices.Contains(only, k) })
+		var settled []Clash
+		paths := s.Unshared()
+		for _, p := range sortedKeys(paths) {
+			var send, take, held []string
+			for _, k := range paths[p] {
+				c, clash := clashes[p][k]
+				switch {
+				case clash && named(opts.Theirs, p, k):
+					take = append(take, k)
+					settled = append(settled, c)
+				case len(opts.Only) > 0 && !named(opts.Only, p, k) && !named(opts.Mine, p, k):
+				case clash && named(opts.Mine, p, k):
+					send = append(send, k)
+					settled = append(settled, c)
+				case clash:
+					held = append(held, k)
+				default:
+					send = append(send, k)
+				}
 			}
-			if len(keys) == 0 {
-				continue
+			if len(held) > 0 {
+				c := clashes[p][held[0]]
+				out = append(out, Change{Path: p, Action: "clash", Keys: wholeFileKeys(held), Detail: s.ChangedBy(c) + " changed it for the team since"})
 			}
-			var c *Change
-			if c, err = s.shareFile(ctx, p, keys); err != nil {
-				break
+			if len(take) > 0 {
+				if err = s.takeTheirs(ctx, p, take); err != nil {
+					break
+				}
+				tookTheirs = true
+				out = append(out, Change{Path: p, Action: "took theirs", Keys: wholeFileKeys(take)})
 			}
-			out = append(out, *c)
+			if len(send) > 0 {
+				var c *Change
+				if c, err = s.shareFile(ctx, p, send); err != nil {
+					break
+				}
+				out = append(out, *c)
+			}
+		}
+		if err == nil && len(settled) > 0 {
+			err = s.dismiss(ctx, func(c Clash) bool { return slices.ContainsFunc(settled, c.same) })
 		}
 		if errors.Is(err, ErrMoved) && attempt < 3 {
 			continue
 		}
 		if err != nil {
-			return out, err
+			return out, tookTheirs, err
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
-		return out, nil
+		return out, tookTheirs, nil
 	}
+}
+
+func wholeFileKeys(keys []string) []string {
+	if len(keys) == 1 && keys[0] == "" {
+		return nil
+	}
+	return keys
+}
+
+func sortedKeys[T any](m map[string]T) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// takeTheirs sets keys of path in this account's copy to the team's values.
+func (s *Session) takeTheirs(ctx context.Context, path string, keys []string) error {
+	theirs := s.Shared.Latest(path)
+	next := contentOf(theirs)
+	if project.IsEnvFormat(path) && keys[0] != "" {
+		next = envfile.Revert(contentOf(s.Vault.Latest(path)), next, keys)
+	}
+	gone := theirs == nil || theirs.Op == vaultlog.OpDelete
+	return s.Vault.writeIfChanged(ctx, path, next, gone && (!project.IsEnvFormat(path) || keys[0] == ""))
 }
 
 func (s *Session) shareFile(ctx context.Context, path string, keys []string) (*Change, error) {

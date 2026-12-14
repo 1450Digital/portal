@@ -142,7 +142,7 @@ func (v *Vault) History() []FileChange {
 		}
 		if ver.Path == policyPath && ver.Op != vaultlog.OpRotate {
 			before, n := pol.p, len(pol.ignored)
-			pol.apply(ver, v.e.accountOf(ver.Author) == v.owner())
+			pol.apply(ver, v.manages(v.e.accountOf(ver.Author)))
 			after := pol.p
 			if ignored := len(pol.ignored) > n; ignored {
 				after = Policy{}

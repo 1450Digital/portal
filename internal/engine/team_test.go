@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -144,7 +145,7 @@ func TestTeamShareAndRemove(t *testing.T) {
 	}
 
 	// Shared, it reaches everyone, with the laptop's own value kept.
-	if cs, err := ss.Share(ctx, nil); err != nil || actions(cs) != ".env:shared" {
+	if cs, err := ss.Share(ctx, ShareOptions{}); err != nil || actions(cs) != ".env:shared" {
 		t.Fatalf("share: %s %v", actions(cs), err)
 	}
 	if u := sara.session(ctx).Unshared(); len(u) != 0 {
@@ -175,7 +176,7 @@ func TestTeamShareAndRemove(t *testing.T) {
 	if strings.Contains(readFile(t, sara.root, ".env"), "PORT=4000") {
 		t.Fatal("the owner's unshared edit reached the team")
 	}
-	if _, err := laptop.session(ctx).Share(ctx, []string{"PORT"}); err != nil {
+	if _, err := laptop.session(ctx).Share(ctx, ShareOptions{Only: []string{"PORT"}}); err != nil {
 		t.Fatal(err)
 	}
 	pull(t, ctx, sara)
@@ -238,7 +239,7 @@ func TestReaderCannotWrite(t *testing.T) {
 	pull(t, ctx, sara)
 	writeFile(t, sara.root, ".env", strings.Replace(laptopEnv, "sk_test_1", "sk_test_sara", 1))
 	push(t, ctx, sara)
-	if _, err := sara.session(ctx).Share(ctx, nil); !errors.Is(err, ErrMayNotShare) {
+	if _, err := sara.session(ctx).Share(ctx, ShareOptions{}); !errors.Is(err, ErrMayNotShare) {
 		t.Fatalf("reader shared: %v", err)
 	}
 	// Written straight to the shared vault: in the log, but it counts for
@@ -267,7 +268,7 @@ func TestUninvitedOwnerIsNotTrusted(t *testing.T) {
 	sara := newTeammate(t, ctx, relayURL, "sara-mbp")
 	s := laptop.session(ctx)
 	// The owner adds Sara on the relay without her accepting an invite.
-	if err := laptop.e.Client.SetMembers(ctx, s.Shared.ID, []string{sara.e.Config.AccountID}); err != nil {
+	if err := laptop.e.Client.SetMembers(ctx, s.Shared.ID, []string{sara.e.Config.AccountID}, nil); err != nil {
 		t.Fatal(err)
 	}
 	sara.e.Client.SetOwner(s.Shared.ID, laptop.e.Config.AccountID)
@@ -330,5 +331,177 @@ func TestInviteAdmitsTeammate(t *testing.T) {
 	again := home.At(filepath.Join(t.TempDir(), "portal"))
 	if _, err := CreateAccount(ctx, again, srv.URL, "copycat", ticket); err == nil {
 		t.Fatal("an invite's ticket made a second account")
+	}
+}
+
+// An admin runs the team like the owner, but can't make admins; a forged
+// member list that does is ignored by everyone.
+func TestAdmins(t *testing.T) {
+	ctx := context.Background()
+	relayURL := startRelay(t)
+	laptop, vps := newPairAt(t, ctx, relayURL)
+	pull(t, ctx, vps)
+	sara := newTeammate(t, ctx, relayURL, "sara-mbp")
+	invite(t, ctx, laptop, sara, RoleWriter)
+	pull(t, ctx, sara)
+	if _, err := laptop.e.SetRole(ctx, laptop.session(ctx).Shared, sara.e.Config.AccountID, RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sara, an admin, invites Lee and changes his role.
+	lee := newTeammate(t, ctx, relayURL, "lee-mbp")
+	ss := sara.session(ctx)
+	if !ss.Shared.Manages() {
+		t.Fatal("sara doesn't run the team")
+	}
+	invite(t, ctx, sara, lee, RoleReader)
+	pull(t, ctx, lee)
+	if readFile(t, lee.root, ".env") != laptopEnv {
+		t.Fatal("lee didn't get the project from an admin's invite")
+	}
+	ls := laptop.session(ctx)
+	if got := ls.Shared.RoleOf(lee.e.Config.AccountID); got != RoleReader {
+		t.Fatalf("the owner sees lee as %q", got)
+	}
+	ss = sara.session(ctx)
+	if _, err := sara.e.SetRole(ctx, ss.Shared, lee.e.Config.AccountID, RoleWriter); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sara.e.SetRole(ctx, ss.Shared, lee.e.Config.AccountID, RoleAdmin); err == nil {
+		t.Fatal("an admin made an admin")
+	}
+	// The relay refuses an admin who changes who the admins are.
+	all := []string{sara.e.Config.AccountID, lee.e.Config.AccountID}
+	if err := sara.e.Client.SetMembers(ctx, ss.Shared.ID, all, all); err == nil {
+		t.Fatal("the relay let an admin make an admin")
+	}
+	// A member list that makes an admin, written past the check, counts
+	// for no one.
+	if err := ss.Shared.setMembers(ctx, func(l memberList) memberList {
+		for i := range l.Members {
+			if l.Members[i].Account == lee.e.Config.AccountID {
+				l.Members[i].Role = RoleAdmin
+			}
+		}
+		return l
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []*machine{laptop, sara, lee} {
+		if got := m.session(ctx).Shared.RoleOf(lee.e.Config.AccountID); got != RoleWriter {
+			t.Fatalf("after a forged list, lee is %q", got)
+		}
+	}
+
+	// Sara sets the owner's VPS to follow: the rules count.
+	ss = sara.session(ctx)
+	if err := sara.e.SetFollower(ctx, ss.Shared, vps.e.Device.ID(), true); err != nil {
+		t.Fatal(err)
+	}
+	if !laptop.session(ctx).Shared.Policy().Follower(vps.e.Device.ID()) {
+		t.Fatal("an admin's rules didn't count")
+	}
+
+	// Sara takes Lee out: a new key, which the owner's machines get.
+	ss = sara.session(ctx)
+	epoch := ss.Shared.head.Epoch
+	if _, _, err := sara.e.RemoveMember(ctx, ss.Shared, lee.e.Config.AccountID); err != nil {
+		t.Fatal(err)
+	}
+	edit(t, laptop, "PORT=3000", "PORT=4100")
+	push(t, ctx, laptop)
+	if _, err := laptop.session(ctx).Share(ctx, ShareOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	pull(t, ctx, vps)
+	pull(t, ctx, sara)
+	ls = laptop.session(ctx)
+	if ls.Shared.head.Epoch <= epoch || !strings.Contains(readFile(t, sara.root, ".env"), "PORT=4100") {
+		t.Fatalf("after an admin's removal: epoch %d, sara:\n%s", ls.Shared.head.Epoch, readFile(t, sara.root, ".env"))
+	}
+	lp, _ := project.Detect(lee.root, "")
+	if _, err := lee.e.OpenProject(ctx, lp); !errors.Is(err, ErrOutOfTeam) {
+		t.Fatalf("lee after removal: %v", err)
+	}
+
+	// Once the owner unmakes her, she manages nothing.
+	if _, err := laptop.e.SetRole(ctx, ls.Shared, sara.e.Config.AccountID, RoleWriter); err != nil {
+		t.Fatal(err)
+	}
+	ss = sara.session(ctx)
+	var notOwner *ErrNotOwner
+	if _, err := sara.e.Invite(ctx, ss.Shared, InviteOptions{Role: RoleReader}); !errors.As(err, &notOwner) {
+		t.Fatalf("a former admin invited: %v", err)
+	}
+}
+
+// T2 exit test, second half: a CI runner joins as a team-owned reader that
+// keeps secrets off its disk, and is removed with a new key.
+func TestServiceMachine(t *testing.T) {
+	ctx := context.Background()
+	relayURL := startRelay(t)
+	laptop := newLaptopAt(t, ctx, relayURL)
+	codes := make(chan string, 1)
+	done := make(chan error, 1)
+	var m Member
+	go func() {
+		var err error
+		m, err = laptop.e.Invite(ctx, laptop.session(ctx).Shared, InviteOptions{Service: true, Role: RoleWriter, Name: "Mo", ShowCode: func(c string) { codes <- c }})
+		done <- err
+	}()
+	ci := &machine{t: t, h: home.At(filepath.Join(t.TempDir(), "portal")), root: repo(t, "git@github.com:acme/storefront-api.git")}
+	var err error
+	var inv pairing.Invite
+	if ci.e, inv, err = AcceptInviteNew(ctx, ci.h, relayURL, "ci-runner", <-codes, AcceptOptions{Name: "someone"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !m.Service || m.Role != RoleReader || m.Name != "ci-runner" || !inv.Service {
+		t.Fatalf("member %+v, invite %+v", m, inv)
+	}
+	if !ci.e.Config.InjectOnly() {
+		t.Fatal("a service machine writes secrets to disk")
+	}
+	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := ci.e.AwaitProject(wctx, inv); err != nil {
+		t.Fatal(err)
+	}
+	cs := ci.session(ctx)
+	env, _, err := cs.Env(nil)
+	if err != nil || env["STRIPE_KEY"] != "sk_test_1" {
+		t.Fatalf("injected env: %v %v", env, err)
+	}
+	if _, err := os.Stat(filepath.Join(ci.root, ".env")); !os.IsNotExist(err) {
+		t.Fatalf(".env on the service machine's disk: %v", err)
+	}
+	ls := laptop.session(ctx)
+	if _, err := laptop.e.SetRole(ctx, ls.Shared, "ci-runner", RoleWriter); err == nil {
+		t.Fatal("a service machine became a writer")
+	}
+
+	// A service invite isn't for a person's account.
+	sara := newTeammate(t, ctx, relayURL, "sara-mbp")
+	go func() {
+		_, err := laptop.e.Invite(ctx, laptop.session(ctx).Shared, InviteOptions{Service: true, ShowCode: func(c string) { codes <- c }})
+		done <- err
+	}()
+	if _, err := sara.e.AcceptInvite(ctx, <-codes, AcceptOptions{}); !errors.Is(err, ErrServiceNeedsNew) {
+		t.Fatalf("a person's account took a service invite: %v", err)
+	}
+	<-done
+
+	epoch := ls.Shared.head.Epoch
+	if _, _, err := laptop.e.RemoveMember(ctx, laptop.session(ctx).Shared, "ci-runner"); err != nil {
+		t.Fatal(err)
+	}
+	if laptop.session(ctx).Shared.head.Epoch <= epoch {
+		t.Fatal("removing the service machine didn't change the key")
+	}
+	p, _ := project.Detect(ci.root, "")
+	if _, err := ci.e.OpenProject(ctx, p); !errors.Is(err, ErrOutOfTeam) {
+		t.Fatalf("service machine after removal: %v", err)
 	}
 }

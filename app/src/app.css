@@ -1376,3 +1376,89 @@ button {
 .people-invite .people-note {
   margin-top: 0;
 }
+
+.people-section {
+  margin-top: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.invite-code {
+  font-size: 28px;
+  letter-spacing: 0.04em;
+  color: var(--text);
+  padding: 14px 0 4px;
+}
+
+.invite-wait {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Text that gives way to the banner's buttons, and wraps if it must. */
+.banner-text {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+}
+
+.banner-share .p-button {
+  flex-shrink: 0;
+}
+
+.banner-link {
+  cursor: pointer;
+  padding: 10px 14px;
+}
+
+.table-team {
+  grid-template-columns: minmax(220px, 0.9fr) minmax(260px, 2fr);
+}
+
+.table-team.table-row {
+  min-height: 48px;
+}
+
+.team-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.team-projects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.team-project {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 4px 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-2);
+  font: 400 13px/18px var(--font-ui);
+  cursor: pointer;
+}
+
+.team-project:hover {
+  border-color: var(--control-border);
+  color: var(--text);
+}
+
+.nav-count {
+  margin-left: auto;
+  min-width: 18px;
+  padding: 0 5px;
+  border: 1px solid rgba(254, 255, 97, 0.35);
+  color: var(--warn);
+  font: 500 11px/16px var(--font-mono);
+  text-align: center;
+}

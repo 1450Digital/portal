@@ -1,4 +1,4 @@
-import { Activity as ActivityIcon, Bot, ChevronsUpDown, Plus, Server } from "lucide-react";
+import { Activity as ActivityIcon, Bot, ChevronsUpDown, Plus, Server, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Logo, StatusSquare } from "@portal/ui";
 import { type ConflictRef, type Machine, type Model, type Project, useDaemon } from "./api";
@@ -14,8 +14,9 @@ import { Fleet } from "./screens/Fleet";
 import { NotRunning } from "./screens/NotRunning";
 import { Onboarding } from "./screens/Onboarding";
 import { ProjectView } from "./screens/Project";
+import { TeamView } from "./screens/Team";
 
-export type Route = { view: "fleet" } | { view: "activity" } | { view: "agents" } | { view: "project"; id: string };
+export type Route = { view: "fleet" } | { view: "activity" } | { view: "agents" } | { view: "team" } | { view: "project"; id: string };
 
 export type Overlay =
   | { kind: "add-machine" }
@@ -92,6 +93,7 @@ export function App() {
             <Fleet status={status} model={m} go={setRoute} open={setOverlay} refresh={refresh} />
           )}
           {route.view === "activity" && <ActivityView status={status} model={m} />}
+          {route.view === "team" && <TeamView model={m} go={setRoute} />}
           {route.view === "agents" && <AgentsView model={m} status={status} newSession={() => setOverlay({ kind: "new-session" })} />}
           {route.view === "project" &&
             (project ? (
@@ -179,6 +181,7 @@ function Sidebar({
   live: boolean;
 }) {
   const projects = model.projects ?? [];
+  const asking = projects.reduce((n, p) => n + (p.team?.manages ? (p.team.requests?.length ?? 0) : 0), 0);
   return (
     <aside className="sidebar">
       <div className="workspace">
@@ -197,6 +200,11 @@ function Sidebar({
       <button className={route.view === "agents" ? "nav nav-active" : "nav"} onClick={() => go({ view: "agents" })}>
         <Bot size={15} />
         Agent access
+      </button>
+      <button className={route.view === "team" ? "nav nav-active" : "nav"} onClick={() => go({ view: "team" })}>
+        <Users size={15} />
+        Team
+        {asking > 0 && <span className="nav-count">{asking}</span>}
       </button>
       <div className="sidebar-label">
         <span className="p-label">projects</span>

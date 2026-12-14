@@ -90,10 +90,16 @@ type Vault struct {
 	// newest chain seq of each account the log had seen by then.
 	epochStart  uint64
 	epochStarts map[string]uint64
-	versions    []*Version // versions[i].Seq == i+1
-	latest      map[string]*Version
-	pol         policyState
-	mem         memberState
+	// unconfirmed marks keys a teammate's machine served, which count only
+	// once their epoch's rotate carries them (startEpoch).
+	unconfirmed map[uint64]bool
+	// vouched is the admin who invited this account to a teammate's
+	// project (see Vault.vouchedFor).
+	vouched  string
+	versions []*Version // versions[i].Seq == i+1
+	latest   map[string]*Version
+	pol      policyState
+	mem      memberState
 }
 
 // Head returns the newest log seq.
@@ -193,7 +199,13 @@ func (v *Vault) startEpoch(en *vaultlog.Entry) error {
 				return fmt.Errorf("%w: entry %d: %v", ErrLogInvalid, en.Seq, err)
 			}
 			v.keys[en.Epoch] = k
+			delete(v.unconfirmed, en.Epoch)
 		}
+	}
+	if v.unconfirmed[en.Epoch] {
+		// A teammate served this key, and the epoch's rotate doesn't carry it.
+		delete(v.keys, en.Epoch)
+		delete(v.unconfirmed, en.Epoch)
 	}
 	// Where each account's chain stood when the epoch began: what the log
 	// had seen, what the rotating machine had verified, and the entry's own.
@@ -252,16 +264,34 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 			return nil, err
 		}
 	}
-	v := &Vault{ID: id, Owner: owner, e: e, keys: map[uint64]*vault.Key{}, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+	v := &Vault{ID: id, Owner: owner, vouched: e.Config.InvitedBy[id], e: e, keys: map[uint64]*vault.Key{}, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+	learned := false
 	for _, g := range grants {
 		k, err := vault.Accept(g, e.Device, e.chains(), 0)
+		if errors.Is(err, vault.ErrUnknownGranter) && !learned && !offline {
+			// A teammate's machine (an admin who changed the key): fetch
+			// the chains of the vault's accounts, and check again.
+			learned = true
+			if err := e.learnAccounts(ctx, id); err != nil {
+				return nil, err
+			}
+			k, err = vault.Accept(g, e.Device, e.chains(), 0)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("SECURITY: refusing a vault key for %s: %w", id, err)
 		}
-		// A key served on its own comes from this account's machines or
-		// the owner's; a teammate's machines hand keys out only in a rotate.
+		// A key served on its own from this account's machines or the
+		// owner's counts. One from a teammate's (an admin who changed the
+		// key) counts only once the epoch's rotate, signed by an admin and
+		// carrying this machine's grant, confirms it (startEpoch).
 		if a := k.GranterAccount(e.chains()); a != "" && a != e.Config.AccountID && a != owner {
-			continue
+			if g.Epoch < 2 {
+				continue
+			}
+			if v.unconfirmed == nil {
+				v.unconfirmed = map[uint64]bool{}
+			}
+			v.unconfirmed[g.Epoch] = true
 		}
 		v.keys[g.Epoch] = k
 	}
@@ -273,7 +303,7 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 		if err := v.applyOrLearn(ctx, &cache.Entries[i], offline); err != nil {
 			// The local cache no longer verifies (edited on disk, or written
 			// by an older build). Start over from the relay.
-			v = &Vault{ID: id, Owner: owner, e: e, keys: v.keys, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+			v = &Vault{ID: id, Owner: owner, vouched: e.Config.InvitedBy[id], e: e, keys: v.keys, unconfirmed: v.unconfirmed, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
 			break
 		}
 	}
@@ -363,8 +393,11 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 	if en.Seq > 1 && !slices.Contains(v.accounts(), h.Account) {
 		return fmt.Errorf("%w: entry %d is by an account that isn't a member", ErrLogInvalid, en.Seq)
 	}
-	if (en.Seq == 1 || en.Op == vaultlog.OpRotate) && h.Account != v.owner() {
-		return fmt.Errorf("%w: entry %d: only the owner's machines start a vault or change its key", ErrLogInvalid, en.Seq)
+	if en.Seq == 1 && h.Account != v.owner() {
+		return fmt.Errorf("%w: entry 1: only the owner's machines start a vault", ErrLogInvalid)
+	}
+	if en.Op == vaultlog.OpRotate && !v.manages(h.Account) {
+		return fmt.Errorf("%w: entry %d: only the owner's and admins' machines change a vault's key", ErrLogInvalid, en.Seq)
 	}
 	ver := &Version{Seq: en.Seq, Op: en.Op, Author: en.AuthorID, At: time.Unix(en.IssuedAt, 0), Base: en.BaseVersion}
 	if en.Seq == 1 || en.Op == vaultlog.OpRotate {
@@ -380,7 +413,7 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 		if ver.Path, ver.Content, err = k.OpenFile(en.Seq, en.Ciphertext); err != nil {
 			return fmt.Errorf("%w: entry %d does not decrypt: %v", ErrLogInvalid, en.Seq, err)
 		}
-		if !v.counts(h.Account, ver.Author, ver.Path) {
+		if !v.counts(h.Account, ver) {
 			ver.Ignored = true
 			v.entries = append(v.entries, *en)
 			v.versions = append(v.versions, ver)
@@ -389,7 +422,7 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 		}
 		v.latest[ver.Path] = ver
 		if ver.Path == policyPath {
-			v.pol.apply(ver, h.Account == v.owner())
+			v.pol.apply(ver, v.manages(h.Account))
 		}
 		if ver.Path == membersPath {
 			v.applyMembers(ver, h.Account)

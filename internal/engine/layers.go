@@ -241,6 +241,12 @@ func (s *Session) Keep(ctx context.Context, path string, keys []string, values m
 			return Change{}, err
 		}
 	}
+	// Keeping it again keeps it on purpose: a notice that a teammate
+	// changed it is answered.
+	me := s.e.Device.ID()
+	if err := s.dismiss(ctx, func(c Clash) bool { return c.Machine == me && c.Path == path && slices.Contains(keys, c.Key) }); err != nil {
+		return Change{}, err
+	}
 	sort.Strings(keys)
 	return Change{Path: path, Action: "kept", Keys: keys, Detail: "this machine keeps its own value; other machines keep the shared one"}, nil
 }

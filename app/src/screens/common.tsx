@@ -27,13 +27,13 @@ export function Stat({
   label: string;
   value: ReactNode;
   note: ReactNode;
-  tone?: "danger";
+  tone?: "danger" | "warn";
   onNote?: () => void;
 }) {
   return (
     <div className="stat">
       <span className="p-label">{label}</span>
-      <span className="p-num" style={tone === "danger" ? { color: "var(--danger)" } : undefined}>
+      <span className="p-num" style={tone ? { color: `var(--${tone})` } : undefined}>
         {value}
       </span>
       {onNote ? (

@@ -103,11 +103,29 @@ portal team invite --role writer     # in the project: shows a code for your tea
 portal team accept 5-maple-river --relay https://…   # on their machine (makes them an account if they have none)
 portal share                         # send your edits to the team (or: portal share PORT)
 portal team                          # who's in, and their roles
-portal team role sara reader         # readers receive but don't share
+portal team role sara reader         # readers receive but don't share; admins also manage the team
 portal team remove sara              # new key; Portal lists what she could read
 ```
 
-A teammate reads the project from the day they join, never its history or your machines' own values. The app's People tab shows members, changes roles and removes people; a banner on the project shows what you haven't shared. Only the project's owner manages who is in it.
+A teammate reads the project from the day they join, never its history or your machines' own values. In the app, the People tab invites (it shows the code and the command to send), changes roles and removes people, and the Team screen lists everyone you share with. The owner and the admins they choose manage who is in a project.
+
+If a teammate changed a key for the team while you had your own value, `portal share` holds that key back and asks which wins: `portal share --mine PORT` or `--theirs PORT` (buttons in the app). A key a machine keeps for itself gets a notice instead, and stays.
+
+```bash
+portal team ask                      # in a clone of a project you're not in: asks your teammates for it
+portal team requests                 # those who run a project see who's asking
+portal team approve sara --role reader   # or: portal team decline sara
+```
+
+**CI runners and agent boxes** join as service machines, readers the team owns with no secrets on their disk:
+
+```bash
+portal team invite --service                                   # in the project
+portal team accept 5-maple-river --relay https://… --yes       # on the runner, which gets an account of its own
+portal run -- npm test                                         # in its clone: secrets set for that command only
+```
+
+Remove one like a person: the project moves to a new key.
 
 ## Agents: use secrets without seeing them
 

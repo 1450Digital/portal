@@ -64,6 +64,17 @@ func Attention(st Status, dir string) []string {
 	if co.Error != "" {
 		out = append(out, "portal: sync failed: "+co.Error)
 	}
+	for _, c := range co.Clashes {
+		name := c.Key
+		if name == "" {
+			name = c.Path
+		}
+		if c.Machine == "" {
+			out = append(out, fmt.Sprintf("portal: %s changed %s for the team; yours isn't shared → portal share --mine %s, or --theirs %s", c.By, name, name, name))
+		} else {
+			out = append(out, fmt.Sprintf("portal: %s changed %s for the team; this machine keeps its own → portal unkeep %s drops yours, portal keep %s keeps it", c.By, name, name, name))
+		}
+	}
 	for _, f := range co.Files {
 		switch f.State {
 		case engine.Conflict:

@@ -130,13 +130,46 @@ export interface Change {
 
 export type Side = "mine" | "theirs" | "own";
 
-export type Role = "owner" | "writer" | "reader";
+export type Role = "owner" | "admin" | "writer" | "reader";
 
 /** Another account a project is shared with (SYNC-RULES §4, T1). */
 export interface Member {
   account: string;
   name: string;
   role: Exclude<Role, "owner">;
+  /** A team-owned machine (a CI runner, an agent box): a reader that only injects. */
+  service?: boolean;
+}
+
+/** A key a teammate changed while this account (unshared) or one of its machines (kept) had its own value. */
+export interface TeamClash {
+  path: string;
+  /** "" for a whole file. */
+  key: string;
+  /** "Sara · sara-mbp" */
+  by: string;
+  /** The machine that keeps its own value; absent for this account's unshared value. */
+  machine?: string;
+  machine_name?: string;
+}
+
+/** Someone asking for the project (`portal team ask`). */
+export interface TeamRequest {
+  account: string;
+  name: string;
+  at: string;
+}
+
+/** An invite started from the app. */
+export interface TeamInvite {
+  code: string;
+  relay: string;
+  role: Member["role"];
+  service?: boolean;
+  state: "waiting" | "joined" | "failed";
+  member?: string;
+  error?: string;
+  expires: string;
 }
 
 /** Who a project is shared with, and what this account hasn't shared. */
@@ -146,11 +179,16 @@ export interface ProjectTeam {
   /** This account owns it. */
   mine: boolean;
   role: Role;
+  /** This account runs the team: owner or admin. */
+  manages: boolean;
   /** This account's ID. */
   me: string;
   members: Member[];
   /** Per file, keys this account's copy has that the team's doesn't ("" = whole file). */
   unshared?: Record<string, string[]>;
+  clashes?: TeamClash[];
+  requests?: TeamRequest[];
+  invite?: TeamInvite;
 }
 
 export interface Project {
@@ -314,7 +352,15 @@ export const api = {
     transport("POST", "/v1/keep", { root, path, keys, keep }) as Promise<Change>,
   /** Takes back one version of a file, keeping later changes. */
   undo: (vault_id: string, seq: number) => transport("POST", "/v1/undo", { vault_id, seq }) as Promise<Change>,
-  share: (vault_id: string, keys?: string[]) => transport("POST", "/v1/share", { vault_id, keys }) as Promise<Change[]>,
+  share: (vault_id: string, keys?: string[], settle?: { mine?: string[]; theirs?: string[] }) =>
+    transport("POST", "/v1/share", { vault_id, keys, ...settle }) as Promise<Change[]>,
+  /** Starts an invite; the code is in the result, and the project's team.invite follows it. */
+  invite: (vault_id: string, role: Member["role"], service = false) =>
+    transport("POST", "/v1/invite", { vault_id, role, service }) as Promise<TeamInvite>,
+  cancelInvite: (vault_id: string) => transport("POST", "/v1/invite/cancel", { vault_id }) as Promise<object>,
+  /** Lets someone asking for the project in, or says not now. */
+  answer: (vault_id: string, account: string, answer: { role: Member["role"] } | { decline: true }) =>
+    transport("POST", "/v1/answer", { vault_id, account, ...answer }) as Promise<Member>,
   setMember: (vault_id: string, member: string, change: { role?: Member["role"]; remove?: boolean }) =>
     transport("POST", "/v1/member", { vault_id, member, ...change }) as Promise<{ member: Member; readable?: string[] }>,
   beginPairing: (code: string) => transport("POST", "/v1/pairings", { code }) as Promise<PairingRequest>,

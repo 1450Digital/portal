@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/1450digital/portal/internal/relayproto"
 )
 
 func openTestStore(t *testing.T) *SQLite {
@@ -137,5 +140,82 @@ func TestStoreFilePermissions(t *testing.T) {
 	}
 	if fi, _ := os.Stat(filepath.Dir(path)); fi.Mode().Perm() != 0o700 {
 		t.Errorf("dir mode %#o", fi.Mode().Perm())
+	}
+}
+
+func TestStoreAdminsAndInbox(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	for _, a := range []string{"owner", "sara", "lee", "stranger"} {
+		if err := s.CreateAccount(ctx, a, []byte("g")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.CreateVault(ctx, "owner", "v1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Admins are members; an admin who isn't one is refused.
+	if err := s.SetMembers(ctx, "owner", "v1", []string{"sara"}, []string{"lee"}); err == nil {
+		t.Fatal("an admin who isn't a member was stored")
+	}
+	if err := s.SetMembers(ctx, "owner", "v1", []string{"sara", "lee"}, []string{"sara"}); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := s.Admins(ctx, "owner", "v1"); len(a) != 1 || a[0] != "sara" {
+		t.Fatalf("admins: %v", a)
+	}
+	// Taking someone out takes their admin role with them.
+	if err := s.SetMembers(ctx, "owner", "v1", []string{"lee"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := s.Admins(ctx, "owner", "v1"); len(a) != 0 {
+		t.Fatalf("admins after removal: %v", a)
+	}
+	if p, _ := s.Peers(ctx, "lee"); len(p) != 1 || p[0] != "owner" {
+		t.Fatalf("lee's peers: %v", p)
+	}
+	if p, _ := s.Peers(ctx, "stranger"); len(p) != 0 {
+		t.Fatalf("stranger's peers: %v", p)
+	}
+
+	// The inbox: per device, expiring, bounded.
+	now := time.Now()
+	items := []relayproto.InboxItem{{Device: "d1", Data: []byte("a")}, {Device: "d2", Data: []byte("b")}}
+	if err := s.PutInbox(ctx, "lee", "owner", items, now); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Inbox(ctx, "owner", "d1", now)
+	if err != nil || len(got) != 1 || got[0].From != "lee" || string(got[0].Data) != "a" {
+		t.Fatalf("d1's inbox: %+v %v", got, err)
+	}
+	if other, _ := s.Inbox(ctx, "lee", "d1", now); len(other) != 0 {
+		t.Fatalf("inbox leaked across accounts: %+v", other)
+	}
+	if err := s.DeleteInbox(ctx, "lee", "d1", got[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := s.Inbox(ctx, "owner", "d1", now); len(again) != 1 {
+		t.Fatal("another account deleted owner's message")
+	}
+	if err := s.DeleteInbox(ctx, "owner", "d1", got[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := s.Inbox(ctx, "owner", "d1", now); len(again) != 0 {
+		t.Fatalf("deleted message still there: %+v", again)
+	}
+	if late, _ := s.Inbox(ctx, "owner", "d2", now.Add(relayproto.InboxTTL+time.Second)); len(late) != 0 {
+		t.Fatalf("expired message served: %+v", late)
+	}
+	many := make([]relayproto.InboxItem, relayproto.MaxInbox)
+	for i := range many {
+		many[i] = relayproto.InboxItem{Device: "d1", Data: []byte("x")}
+	}
+	if err := s.PutInbox(ctx, "lee", "owner", many, now); !errors.Is(err, ErrLimit) {
+		t.Fatalf("over the limit: %v", err)
+	}
+	// Expired messages make room.
+	if err := s.PutInbox(ctx, "lee", "owner", many, now.Add(relayproto.InboxTTL+time.Second)); err != nil {
+		t.Fatalf("after expiry: %v", err)
 	}
 }

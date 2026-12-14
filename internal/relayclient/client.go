@@ -206,6 +206,23 @@ func (c *Client) ChainOf(ctx context.Context, account string) ([]devicechain.Lin
 	return out.Links, err
 }
 
+// SendInbox leaves sealed messages for devices of another account.
+func (c *Client) SendInbox(ctx context.Context, to string, items []relayproto.InboxItem) error {
+	return c.send(ctx, http.MethodPost, "/v1/accounts/"+url.PathEscape(to)+"/inbox", relayproto.InboxMessage{Items: items}, nil, nil, true)
+}
+
+// Inbox lists the messages waiting for this device.
+func (c *Client) Inbox(ctx context.Context) ([]relayproto.InboxItem, error) {
+	var out relayproto.InboxMessage
+	err := c.send(ctx, http.MethodGet, c.accountPath("/inbox"), nil, &out, nil, true)
+	return out.Items, err
+}
+
+// DeleteInbox removes a message this device has handled.
+func (c *Client) DeleteInbox(ctx context.Context, id int64) error {
+	return c.send(ctx, http.MethodDelete, c.accountPath("/inbox/%d", id), nil, nil, nil, true)
+}
+
 // CreateTicket asks the relay for a one-time invite ticket: it lets the one
 // teammate who gets it create an account here (PROTOCOL.md §8.3).
 func (c *Client) CreateTicket(ctx context.Context) (string, error) {
@@ -215,11 +232,11 @@ func (c *Client) CreateTicket(ctx context.Context) (string, error) {
 }
 
 // SetMembers sets which other accounts may use one of this account's vaults.
-func (c *Client) SetMembers(ctx context.Context, vaultID string, accounts []string) error {
+func (c *Client) SetMembers(ctx context.Context, vaultID string, accounts, admins []string) error {
 	if accounts == nil {
 		accounts = []string{}
 	}
-	return c.send(ctx, http.MethodPut, c.vaultPath(vaultID, "/members"), relayproto.MembersMessage{Accounts: accounts}, nil, nil, true)
+	return c.send(ctx, http.MethodPut, c.vaultPath(vaultID, "/members"), relayproto.MembersMessage{Accounts: accounts, Admins: admins}, nil, nil, true)
 }
 
 // Members lists the other accounts that may use a vault, as the relay has it.

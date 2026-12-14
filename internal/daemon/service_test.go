@@ -85,6 +85,13 @@ func TestHookScriptsAndAttention(t *testing.T) {
 	if got := Attention(st, "/code/api-2"); len(got) != 2 || !strings.Contains(got[0], "WARNING") || !strings.Contains(got[1], "portal pull") {
 		t.Fatalf("api-2: %q", got)
 	}
+	st.Checkouts = append(st.Checkouts, Checkout{Root: "/code/team", Clashes: []TeamClash{
+		{Path: ".env", Key: "PORT", By: "Sara · sara-mbp"},
+		{Path: ".env", Key: "DATABASE_URL", By: "Sara · sara-mbp", Machine: "dev1", MachineName: "mo-mbp"},
+	}})
+	if got := Attention(st, "/code/team"); len(got) != 2 || !strings.Contains(got[0], "Sara · sara-mbp changed PORT for the team; yours isn't shared → portal share --mine PORT") || !strings.Contains(got[1], "portal unkeep DATABASE_URL") {
+		t.Fatalf("team: %q", got)
+	}
 	if got := Attention(st, "/code/api-3"); got != nil {
 		t.Fatalf("unrelated dir: %q", got)
 	}

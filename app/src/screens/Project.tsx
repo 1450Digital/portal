@@ -2,7 +2,7 @@ import { FolderGit2, GitBranch, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { Button, Chip, Mosaic, SectionHeader, StatusSquare, type Tone } from "@portal/ui";
 import type { Overlay } from "../App";
-import { type FileState, type KeyInfo, type Member, machinesOf, type Model, type Project, type Status, ago, api, plural, shortPath } from "../api";
+import { type FileState, type KeyInfo, type Member, machinesOf, type Model, type Project, type Status, type TeamClash, type TeamInvite, ago, api, plural, shortPath } from "../api";
 import { ActivityList } from "./Fleet";
 import { CommandBox, Segmented, Topbar } from "./common";
 
@@ -65,8 +65,10 @@ export function ProjectView({
     }
   };
   const team = p.team;
+  // Keys a teammate changed since get their own banner (clashes below).
+  const clashed = new Set((team?.clashes ?? []).filter((c) => !c.machine).map((c) => `${c.path}:${c.key}`));
   const unshared = Object.entries(team?.unshared ?? {});
-  const unsharedKeys = unshared.flatMap(([f, ks]) => ks.map((k) => k || f));
+  const unsharedKeys = unshared.flatMap(([f, ks]) => ks.filter((k) => !clashed.has(`${f}:${k}`)).map((k) => k || f));
   const [sharing, setSharing] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
   const share = async () => {
@@ -79,6 +81,29 @@ export function ProjectView({
       setShareError(String(e instanceof Error ? e.message : e));
     } finally {
       setSharing(false);
+    }
+  };
+  // Keys a teammate changed while this account, or this machine, had its own value.
+  const selfId = machines.find((m) => m.self)?.id;
+  const clashes = (team?.clashes ?? []).filter((c) => !c.machine || c.machine === selfId);
+  const [settling, setSettling] = useState<string | null>(null);
+  const settle = async (c: TeamClash, side: "mine" | "theirs" | "keep" | "drop") => {
+    const name = c.key || c.path;
+    setSettling(`${c.path}:${c.key}:${side}`);
+    setShareError(null);
+    try {
+      if (side === "mine" || side === "theirs") {
+        await api.share(p.vault_id, [name], { [side]: [name] });
+      } else {
+        const root = checkouts.find((co) => (co.files ?? []).some((f) => f.path === c.path))?.root;
+        if (!root) throw new Error(`${c.path} has no checkout on this machine`);
+        await api.keep(root, c.path, [c.key], side === "keep");
+      }
+      refresh();
+    } catch (e) {
+      setShareError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setSettling(null);
     }
   };
   const [keeping, setKeeping] = useState<string | null>(null);
@@ -99,7 +124,7 @@ export function ProjectView({
 
   return (
     <>
-      <Topbar crumbs={[team ? "team" : "personal", "projects", p.name]}>
+      <Topbar crumbs={[team && (team.members.length > 0 || !team.mine) ? "team" : "personal", "projects", p.name]}>
         <Button variant="ghost" icon={<RefreshCw size={13} />} onClick={refresh}>
           Sync now
         </Button>
@@ -132,6 +157,51 @@ export function ProjectView({
             <span className="p-secondary" style={{ color: "var(--text)" }}>Review →</span>
           </button>
         )}
+
+        {team?.manages && (team.requests?.length ?? 0) > 0 && tab !== "people" && (
+          <button className="banner banner-warn banner-share banner-link" onClick={() => setTab("people")}>
+            <Chip tone="warn">asking to join</Chip>
+            <span className="p-secondary banner-text">
+              {team.requests!.map((r) => r.name).join(", ")} {team.requests!.length === 1 ? "is" : "are"} asking for this project
+            </span>
+            <span className="p-secondary" style={{ color: "var(--text)" }}>Review →</span>
+          </button>
+        )}
+
+        {clashes.map((c) => {
+          const name = c.key || c.path;
+          const busy = settling?.startsWith(`${c.path}:${c.key}:`) ?? false;
+          return (
+            <div key={`${c.path}:${c.key}:${c.machine ?? ""}`} className="banner banner-warn banner-share">
+              <Chip tone="warn">changed by the team</Chip>
+              <span className="p-mono">{name}</span>
+              <span className="p-secondary banner-text">
+                {c.by} changed it for the team; {c.machine ? "this machine keeps its own" : "yours isn't shared"}
+              </span>
+              {c.machine ? (
+                <>
+                  <Button variant="ghost" onClick={() => settle(c, "keep")} disabled={busy}>
+                    Keep mine
+                  </Button>
+                  <Button variant="primary" onClick={() => settle(c, "drop")} disabled={busy}>
+                    Use theirs
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button variant="ghost" onClick={() => settle(c, "theirs")} disabled={busy}>
+                    Use theirs
+                  </Button>
+                  {team?.role !== "reader" && (
+                    <Button variant="primary" onClick={() => settle(c, "mine")} disabled={busy}>
+                      Share mine
+                    </Button>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })}
 
         {unsharedKeys.length > 0 && (
           <div className="banner banner-warn banner-share">
@@ -438,18 +508,17 @@ export function ProjectView({
 function People({ project: p, refresh }: { project: Project; refresh: () => void }) {
   const team = p.team;
   const members = team?.members ?? [];
-  const owner = !team || team.mine;
+  const mine = !team || team.mine;
+  const manages = !team || team.manages;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [removed, setRemoved] = useState<{ name: string; readable: string[] } | null>(null);
-  const change = async (m: Member, c: { role?: Member["role"]; remove?: boolean }) => {
-    setBusy(m.account);
+  const run = async (key: string, fn: () => Promise<unknown>) => {
+    setBusy(key);
     setError(null);
     try {
-      const res = await api.setMember(p.vault_id, m.account, c);
-      if (c.remove) setRemoved({ name: m.name, readable: res.readable ?? [] });
-      setRemoving(null);
+      await fn();
       refresh();
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
@@ -457,27 +526,41 @@ function People({ project: p, refresh }: { project: Project; refresh: () => void
       setBusy(null);
     }
   };
+  const change = (m: Member, c: { role?: Member["role"]; remove?: boolean }) =>
+    run(m.account, async () => {
+      const res = await api.setMember(p.vault_id, m.account, c);
+      if (c.remove) setRemoved({ name: m.name, readable: res.readable ?? [] });
+      setRemoving(null);
+    });
+  const roles: { value: Member["role"]; label: string }[] = [
+    ...(mine ? [{ value: "admin" as const, label: "admin" }] : []),
+    { value: "writer", label: "writer" },
+    { value: "reader", label: "reader" },
+  ];
+  const requests = team?.requests ?? [];
   return (
     <>
       <div className="rows">
         <div className="row">
           <span className="person-mark">{(team?.owner_name || "you").slice(0, 1).toUpperCase()}</span>
-          <span style={{ fontWeight: 500 }}>{owner ? `${team?.owner_name || "You"}` : team?.owner_name || "Owner"}</span>
-          {owner && <span className="p-secondary">you</span>}
+          <span style={{ fontWeight: 500 }}>{mine ? `${team?.owner_name || "You"}` : team?.owner_name || "Owner"}</span>
+          {mine && <span className="p-secondary">you</span>}
           <span style={{ flex: 1 }} />
           <span className="kept-chip kept-chip-here">owner</span>
         </div>
-        {members.map((m) => (
-          <div key={m.account} className="row">
-            <span className="person-mark">{m.name.slice(0, 1).toUpperCase()}</span>
-            <span style={{ fontWeight: 500 }}>{m.name}</span>
-            {m.account === team?.me && <span className="p-secondary">you</span>}
-            <span className="p-label">{m.account.slice(0, 8)}</span>
-            <span style={{ flex: 1 }} />
-            {owner ? (
-              removing === m.account ? (
+        {members.map((m) => {
+          // The owner manages everyone; an admin, writers and readers.
+          const canChange = manages && m.account !== team?.me && (mine || m.role !== "admin");
+          return (
+            <div key={m.account} className="row">
+              <span className="person-mark">{m.name.slice(0, 1).toUpperCase()}</span>
+              <span style={{ fontWeight: 500 }}>{m.name}</span>
+              {m.account === team?.me && <span className="p-secondary">you</span>}
+              <span className="p-label">{m.account.slice(0, 8)}</span>
+              <span style={{ flex: 1 }} />
+              {canChange && removing === m.account ? (
                 <span className="person-confirm">
-                  <span className="p-secondary">New key; they keep what they read.</span>
+                  <span className="p-secondary">New key; {m.service ? "it keeps" : "they keep"} what {m.service ? "it" : "they"} read.</span>
                   <Button variant="ghost" onClick={() => setRemoving(null)} disabled={busy === m.account}>
                     Cancel
                   </Button>
@@ -487,26 +570,27 @@ function People({ project: p, refresh }: { project: Project; refresh: () => void
                 </span>
               ) : (
                 <>
-                  <Segmented
-                    label={`${m.name}'s role`}
-                    value={m.role}
-                    options={[
-                      { value: "writer", label: "writer" },
-                      { value: "reader", label: "reader" },
-                    ]}
-                    disabled={busy === m.account}
-                    onChange={(role) => change(m, { role: role as Member["role"] })}
-                  />
-                  <button className="link danger-link" onClick={() => setRemoving(m.account)}>
-                    Remove…
-                  </button>
+                  {canChange && !m.service ? (
+                    <Segmented
+                      label={`${m.name}'s role`}
+                      value={m.role}
+                      options={roles}
+                      disabled={busy === m.account}
+                      onChange={(role) => change(m, { role })}
+                    />
+                  ) : (
+                    <span className={m.role === "reader" ? "kept-chip" : "kept-chip role-source"}>{m.service ? "service" : m.role}</span>
+                  )}
+                  {canChange && (
+                    <button className="link danger-link" onClick={() => setRemoving(m.account)}>
+                      Remove…
+                    </button>
+                  )}
                 </>
-              )
-            ) : (
-              <span className={m.role === "writer" ? "kept-chip role-source" : "kept-chip"}>{m.role}</span>
-            )}
-          </div>
-        ))}
+              )}
+            </div>
+          );
+        })}
       </div>
       {error && <p className="p-secondary" style={{ color: "var(--danger)" }}>{error}</p>}
       {removed && (
@@ -515,17 +599,33 @@ function People({ project: p, refresh }: { project: Project; refresh: () => void
           {removed.readable.length > 0 && ` They could read ${removed.readable.join(", ")}: change ${removed.readable.length === 1 ? "it where it's" : "them where they're"} issued.`}
         </p>
       )}
-      {owner ? (
-        <div className="people-invite">
-          <SectionHeader index="+" tone="brand" title="Invite someone" />
-          <p className="p-secondary people-note">
-            In this project, run the command below. It shows a code for your teammate to enter with{" "}
-            <span className="p-mono">portal team accept</span> on their machine. Writers share edits with{" "}
-            <span className="p-mono">portal share</span>; readers only receive. They read the project from when they join, never its history or
-            your machines' own values.
-          </p>
-          <CommandBox command="portal team invite --role writer" />
+      {manages && requests.length > 0 && (
+        <div className="people-section">
+          <SectionHeader index="?" tone="warn" title="Asking to join" />
+          <div className="rows">
+            {requests.map((r) => (
+              <div key={r.account} className="row">
+                <span className="person-mark">{r.name.slice(0, 1).toUpperCase()}</span>
+                <span style={{ fontWeight: 500 }}>{r.name}</span>
+                <span className="p-label">{r.account.slice(0, 8)}</span>
+                <span className="p-secondary">{ago(r.at)}</span>
+                <span style={{ flex: 1 }} />
+                <Button variant="ghost" onClick={() => run(r.account, () => api.answer(p.vault_id, r.account, { decline: true }))} disabled={busy === r.account}>
+                  Not now
+                </Button>
+                <Button variant="ghost" onClick={() => run(r.account, () => api.answer(p.vault_id, r.account, { role: "reader" }))} disabled={busy === r.account}>
+                  Let in as reader
+                </Button>
+                <Button variant="primary" onClick={() => run(r.account, () => api.answer(p.vault_id, r.account, { role: "writer" }))} disabled={busy === r.account}>
+                  Let in as writer
+                </Button>
+              </div>
+            ))}
+          </div>
         </div>
+      )}
+      {manages ? (
+        <Invite project={p} invite={team?.invite} refresh={refresh} />
       ) : (
         <p className="p-secondary people-note">
           {team?.owner_name || "The owner"} manages who is in this project.
@@ -533,5 +633,83 @@ function People({ project: p, refresh }: { project: Project; refresh: () => void
         </p>
       )}
     </>
+  );
+}
+
+function Invite({ project: p, invite, refresh }: { project: Project; invite?: TeamInvite; refresh: () => void }) {
+  const [kind, setKind] = useState<"writer" | "reader" | "service">("writer");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [started, setStarted] = useState<TeamInvite | null>(null);
+  // The model follows the invite; until the next sync, the reply has it.
+  const inv = invite ?? started ?? undefined;
+  const start = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setStarted(await api.invite(p.vault_id, kind === "service" ? "reader" : kind, kind === "service"));
+      refresh();
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const cancel = async () => {
+    setStarted(null);
+    await api.cancelInvite(p.vault_id).catch(() => undefined);
+    refresh();
+  };
+  const command = inv ? `portal team accept ${inv.code} --relay ${inv.relay}${inv.service ? " --yes" : ""}` : "";
+  return (
+    <div className="people-invite">
+      <SectionHeader index="+" tone="brand" title="Invite someone" />
+      {inv?.state === "waiting" ? (
+        <>
+          <div className="invite-code p-mono">{inv.code}</div>
+          <p className="p-secondary people-note">
+            {inv.service
+              ? "On the machine (a CI runner, an agent box), with Portal installed and no account, run:"
+              : "Send this to your teammate. They run it on their machine; it makes them a Portal account if they have none:"}
+          </p>
+          <CommandBox command={command} wrap />
+          <div className="invite-wait">
+            <span className="p-secondary">
+              Waiting for {inv.service ? "the machine" : "them"} as a {inv.service ? "team-owned reader" : inv.role}. The code works once, until{" "}
+              {new Date(inv.expires).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.
+            </span>
+            <span style={{ flex: 1 }} />
+            <Button variant="ghost" onClick={cancel}>
+              Cancel
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          {inv?.state === "joined" && <p className="p-secondary people-note" style={{ color: "var(--ok)" }}>{inv.member} joined as a {inv.service ? "team-owned reader" : inv.role}.</p>}
+          {inv?.state === "failed" && <p className="p-secondary people-note" style={{ color: "var(--warn)" }}>The invite ended: {inv.error}.</p>}
+          <p className="p-secondary people-note">
+            Writers share edits with the team; readers only receive. A service machine is a CI runner or agent box the team owns: it reads
+            without secrets on its disk. Everyone reads the project from when they join, never its history or your machines' own values.
+          </p>
+          <div className="invite-wait">
+            <Segmented
+              label="Invite as"
+              value={kind}
+              options={[
+                { value: "writer", label: "writer" },
+                { value: "reader", label: "reader" },
+                { value: "service", label: "service machine" },
+              ]}
+              onChange={setKind}
+            />
+            <Button variant="primary" onClick={start} disabled={busy}>
+              {busy ? "Starting…" : "Create invite code"}
+            </Button>
+          </div>
+          {error && <p className="p-secondary" style={{ color: "var(--danger)" }}>{error}</p>}
+        </>
+      )}
+    </div>
   );
 }

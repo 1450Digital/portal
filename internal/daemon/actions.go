@@ -14,6 +14,7 @@ import (
 
 	"github.com/1450digital/portal/internal/engine"
 	"github.com/1450digital/portal/internal/envfile"
+	"github.com/1450digital/portal/internal/home"
 	"github.com/1450digital/portal/internal/project"
 )
 
@@ -492,10 +493,13 @@ func (d *Daemon) Import(ctx context.Context, files []ImportFile) ([]engine.Chang
 }
 
 // ShareRequest sends this account's own values in a team project to the
-// team: every unshared key, or only Keys (keys or file paths).
+// team: every unshared key, or only Keys (keys or file paths). Mine and
+// Theirs settle keys a teammate changed since (engine.ShareOptions).
 type ShareRequest struct {
 	VaultID string   `json:"vault_id"`
 	Keys    []string `json:"keys,omitempty"`
+	Mine    []string `json:"mine,omitempty"`
+	Theirs  []string `json:"theirs,omitempty"`
 }
 
 // Share applies a ShareRequest from one of the project's checkouts here, so
@@ -515,7 +519,7 @@ func (d *Daemon) Share(ctx context.Context, r ShareRequest) ([]engine.Change, er
 			if err != nil {
 				return err
 			}
-			if cs, err = s.Share(ctx, r.Keys); err == nil {
+			if cs, err = s.Share(ctx, engine.ShareOptions{Only: r.Keys, Mine: r.Mine, Theirs: r.Theirs}); err == nil {
 				d.record(co.Root, cs)
 				d.Kick()
 			}
@@ -543,6 +547,39 @@ type MemberResult struct {
 }
 
 // SetMember applies a MemberRequest.
+// AnswerRequest lets someone asking for a project in with Role, or with
+// Decline, says not now.
+type AnswerRequest struct {
+	VaultID string `json:"vault_id"`
+	Account string `json:"account"`
+	Role    string `json:"role,omitempty"`
+	Decline bool   `json:"decline,omitempty"`
+}
+
+// Answer applies an AnswerRequest.
+func (d *Daemon) Answer(ctx context.Context, r AnswerRequest) (engine.Member, error) {
+	var m engine.Member
+	err := d.do(ctx, func(ctx context.Context) error {
+		i := slices.IndexFunc(d.requests, func(x home.AccessRequest) bool { return x.Vault == r.VaultID && x.Account == r.Account })
+		if i < 0 {
+			return errors.New("no such request: it may have been answered on another machine")
+		}
+		role := r.Role
+		if r.Decline {
+			role = ""
+		} else if role == "" {
+			role = engine.RoleWriter
+		}
+		var err error
+		if m, err = d.e.AnswerRequest(ctx, d.requests[i], role); err == nil {
+			d.requests = slices.Delete(d.requests, i, i+1)
+			d.Kick()
+		}
+		return err
+	})
+	return m, err
+}
+
 func (d *Daemon) SetMember(ctx context.Context, r MemberRequest) (MemberResult, error) {
 	var res MemberResult
 	err := d.do(ctx, func(ctx context.Context) error {

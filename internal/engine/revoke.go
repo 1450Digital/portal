@@ -63,8 +63,8 @@ func (v *Vault) NeedsRotation() bool {
 // its epoch began. Any machine holding the vault does it; if two race, the
 // relay accepts one rotate and the other sees it's no longer needed.
 func (v *Vault) RotateIfNeeded(ctx context.Context) (bool, error) {
-	if !v.Mine() {
-		return false, nil // the owner's machines rotate a team project
+	if !v.Manages() {
+		return false, nil // the owner's and admins' machines rotate a team project
 	}
 	return v.rotate(ctx, v.NeedsRotation, v.Access)
 }

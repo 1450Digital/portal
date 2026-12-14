@@ -147,6 +147,17 @@ type (
 		Owner string `json:"owner,omitempty"`
 	}
 	// MembersMessage lists the other accounts that may use a vault.
+	// InboxItem is one sealed message for one device (PROTOCOL.md §8.4).
+	InboxItem struct {
+		ID     int64  `json:"id,omitempty"`
+		Device string `json:"device_id,omitempty"` // recipient device, when sending
+		From   string `json:"from,omitempty"`      // sender account, as the relay saw it
+		Data   []byte `json:"data"`
+	}
+	InboxMessage struct {
+		Items []InboxItem `json:"items"`
+	}
+
 	// TicketResponse carries a one-time invite ticket: the Bearer token
 	// that lets one new account register (PROTOCOL.md §8.3).
 	TicketResponse struct {
@@ -155,6 +166,9 @@ type (
 
 	MembersMessage struct {
 		Accounts []string `json:"accounts"`
+		// Admins are the members who may also change this list (not its
+		// admins) and the vault's key (PROTOCOL.md §5.7).
+		Admins []string `json:"admins,omitempty"`
 	}
 	VaultsResponse struct {
 		Vaults []VaultInfo `json:"vaults"`
@@ -198,3 +212,11 @@ const TicketPrefix = "inv_"
 
 // TicketTTL is how long an invite ticket stays valid.
 const TicketTTL = time.Hour
+
+// Inbox limits: messages waiting per account, bytes per message, and how
+// long one waits.
+const (
+	MaxInbox      = 200
+	MaxInboxBytes = 16 << 10
+	InboxTTL      = 7 * 24 * time.Hour
+)

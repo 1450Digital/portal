@@ -136,6 +136,9 @@ func (e *Engine) notFound(ctx context.Context, projectID string) error {
 			}
 		}
 	}
+	if peers, _ := e.Home.Peers(); len(peers) > 0 {
+		return notShared("this project isn't on Portal for you. If a teammate has it, `portal team ask` asks them for it; if it's new, run `portal init` here")
+	}
 	return ErrNotInitialized
 }
 

@@ -77,15 +77,15 @@ type policyState struct {
 	ignored   []*Version      // versions written without the right to
 }
 
-func (st *policyState) apply(ver *Version, byOwner bool) {
+func (st *policyState) apply(ver *Version, byAdmin bool) {
 	var next Policy
 	if ver.Op == vaultlog.OpPut && json.Unmarshal(ver.Content, &next) != nil {
 		st.ignored = append(st.ignored, ver)
 		return
 	}
-	// Only the owner's machines set a project's rules (T1); any machine may
-	// step down.
-	if !(byOwner && st.p.Admin(ver.Author)) && !stepsDown(st.p, next, ver.Author) {
+	// Only the owner's and admins' machines set a project's rules (T1,
+	// T2); any machine may step down.
+	if !(byAdmin && st.p.Admin(ver.Author)) && !stepsDown(st.p, next, ver.Author) {
 		st.ignored = append(st.ignored, ver)
 		return
 	}
@@ -172,16 +172,22 @@ func (e *Engine) RecordRole(ctx context.Context, v *Vault) error {
 
 // SetFollower makes id a follower in v, or a source.
 func (e *Engine) SetFollower(ctx context.Context, v *Vault, id string, follower bool) error {
-	d, ok := e.Chain.Device(id)
-	if !ok {
+	ds := e.devices([]string{id})
+	if len(ds) == 0 {
 		return errors.New("no active machine with that id")
 	}
-	if IsRecoveryKit(d) {
+	if IsRecoveryKit(ds[0]) {
 		return errors.New("the recovery kit has no files: it neither sends nor follows")
 	}
 	self := e.Device.ID()
 	if !follower && id == self && e.Follows(v) {
 		return ErrNotAdmin
+	}
+	if !(follower && id == self) {
+		// Anyone may step down; the rest is the owner's and admins'.
+		if err := e.mayRun(v); err != nil {
+			return err
+		}
 	}
 	return e.setPolicy(ctx, v, func(p Policy) Policy {
 		p.Followers = slices.DeleteFunc(p.Followers, func(s string) bool { return s == id })
@@ -196,11 +202,11 @@ func (e *Engine) SetFollower(ctx context.Context, v *Vault, id string, follower 
 // SetSettlers chooses which machines may settle v's conflicts with their
 // own value. None: every machine that isn't a follower.
 func (e *Engine) SetSettlers(ctx context.Context, v *Vault, ids []string) error {
-	if err := e.mayAdmin(v); err != nil {
+	if err := e.mayRun(v); err != nil {
 		return err
 	}
 	for _, id := range ids {
-		if _, ok := e.Chain.Device(id); !ok {
+		if len(e.devices([]string{id})) == 0 {
 			return errors.New("no active machine with that id")
 		}
 	}

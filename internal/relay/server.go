@@ -75,6 +75,9 @@ func NewServer(store Store, cfg Config) *Server {
 	m.HandleFunc("GET /v1/accounts/{account}/vaults/{vault}/members", s.authenticated(s.getMembers))
 	m.HandleFunc("GET /v1/accounts/{account}/events", s.authenticated(s.events))
 	m.HandleFunc("POST /v1/accounts/{account}/tickets", s.authenticated(s.createTicket))
+	m.HandleFunc("POST /v1/accounts/{account}/inbox", s.authenticated(s.putInbox))
+	m.HandleFunc("GET /v1/accounts/{account}/inbox", s.authenticated(s.getInbox))
+	m.HandleFunc("DELETE /v1/accounts/{account}/inbox/{id}", s.authenticated(s.deleteInbox))
 	m.HandleFunc("POST /v1/pairings", s.openPairing)
 	m.HandleFunc("POST /v1/pairings/{nameplate}/claim", s.claimPairing)
 	m.HandleFunc("PUT /v1/pairings/{nameplate}/{slot}", s.putPairingSlot)
@@ -138,6 +141,80 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("account created", "account", account)
 	writeJSON(w, http.StatusCreated, relayproto.CreateAccountResponse{AccountID: account})
+}
+
+// putInbox stores sealed messages for another account's devices: access
+// requests and their answers (PROTOCOL.md §8.4). Only an account that
+// shares a vault with the recipient may send, so strangers can't fill it.
+func (s *Server) putInbox(w http.ResponseWriter, r *http.Request) {
+	c := callerFrom(r.Context())
+	to := r.PathValue("account")
+	peers, err := s.store.Peers(r.Context(), c.account)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	if to == c.account || !slices.Contains(peers, to) {
+		writeError(w, http.StatusNotFound, relayproto.CodeNotFound, "no such account")
+		return
+	}
+	var req relayproto.InboxMessage
+	if !decode(w, c.body, &req) {
+		return
+	}
+	if len(req.Items) == 0 || len(req.Items) > relayproto.MaxGrantsPerPut {
+		writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "send 1 or more messages")
+		return
+	}
+	for _, it := range req.Items {
+		if it.Device == "" || len(it.Data) == 0 || len(it.Data) > relayproto.MaxInboxBytes {
+			writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "each message needs a device and at most 16 KiB of data")
+			return
+		}
+	}
+	switch err := s.store.PutInbox(r.Context(), c.account, to, req.Items, s.now()); {
+	case errors.Is(err, ErrLimit):
+		writeError(w, http.StatusTooManyRequests, relayproto.CodeForbidden, "their inbox is full")
+		return
+	case err != nil:
+		s.internal(w, err)
+		return
+	}
+	s.hub.publish(to, relayproto.Event{Type: "inbox", Account: c.account})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) getInbox(w http.ResponseWriter, r *http.Request) {
+	c := callerFrom(r.Context())
+	if !s.mine(w, r) {
+		return
+	}
+	items, err := s.store.Inbox(r.Context(), c.account, c.device, s.now())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	if items == nil {
+		items = []relayproto.InboxItem{}
+	}
+	writeJSON(w, http.StatusOK, relayproto.InboxMessage{Items: items})
+}
+
+func (s *Server) deleteInbox(w http.ResponseWriter, r *http.Request) {
+	c := callerFrom(r.Context())
+	if !s.mine(w, r) {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "bad id")
+		return
+	}
+	if err := s.store.DeleteInbox(r.Context(), c.account, c.device, id); err != nil {
+		s.internal(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // createTicket issues a one-time ticket that lets a teammate create an
@@ -313,6 +390,12 @@ type sharedVault struct {
 	id      string
 	owner   string
 	members []string // other accounts
+	admins  []string // members who also run the team
+}
+
+// runs reports whether account may change the vault's members and key.
+func (sv *sharedVault) runs(account string) bool {
+	return account == sv.owner || slices.Contains(sv.admins, account)
 }
 
 // requireVault resolves {account}/{vault}: the vault must exist, and the
@@ -324,6 +407,9 @@ func (s *Server) requireVault(w http.ResponseWriter, r *http.Request) (*sharedVa
 	ok, err := s.store.VaultExists(r.Context(), sv.owner, sv.id)
 	if err == nil && ok {
 		sv.members, err = s.store.Members(r.Context(), sv.owner, sv.id)
+	}
+	if err == nil && ok {
+		sv.admins, err = s.store.Admins(r.Context(), sv.owner, sv.id)
 	}
 	if err != nil {
 		s.internal(w, err)
@@ -362,11 +448,12 @@ func (s *Server) publishLog(sv *sharedVault, seq uint64) {
 // is access to ciphertext only. Clients decide whose entries count.
 func (s *Server) putMembers(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r.Context())
-	if !s.mine(w, r) {
-		return
-	}
 	sv, ok := s.requireVault(w, r)
 	if !ok {
+		return
+	}
+	if !sv.runs(c.account) {
+		writeError(w, http.StatusForbidden, relayproto.CodeForbidden, "only the owner and admins change who is in a vault")
 		return
 	}
 	var req relayproto.MembersMessage
@@ -377,7 +464,18 @@ func (s *Server) putMembers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "members are other accounts")
 		return
 	}
-	switch err := s.store.SetMembers(r.Context(), sv.owner, sv.id, req.Accounts); {
+	admins := slices.Sorted(slices.Values(req.Admins))
+	for _, a := range admins {
+		if !slices.Contains(req.Accounts, a) {
+			writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "admins are members")
+			return
+		}
+	}
+	if c.account != sv.owner && !slices.Equal(admins, sv.admins) {
+		writeError(w, http.StatusForbidden, relayproto.CodeForbidden, "only the owner makes or unmakes admins")
+		return
+	}
+	switch err := s.store.SetMembers(r.Context(), sv.owner, sv.id, req.Accounts, admins); {
 	case errors.Is(err, ErrNotFound):
 		writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "no such account")
 		return
@@ -397,7 +495,7 @@ func (s *Server) getMembers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, relayproto.MembersMessage{Accounts: append([]string{}, sv.members...)})
+	writeJSON(w, http.StatusOK, relayproto.MembersMessage{Accounts: append([]string{}, sv.members...), Admins: sv.admins})
 }
 
 func (s *Server) putGrants(w http.ResponseWriter, r *http.Request) {
@@ -426,10 +524,10 @@ func (s *Server) putGrants(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "grant is for another vault")
 			return
 		}
-		// The owner's devices grant to any member's; a member's devices
-		// only to their own account's (PROTOCOL.md §5.7).
+		// The owner's and admins' devices grant to any member's; a
+		// member's devices only to their own account's (PROTOCOL.md §5.7).
 		to := c.chain
-		if c.account == sv.owner {
+		if sv.runs(c.account) {
 			to, _ = chains.ChainOf(g.RecipientID)
 		}
 		if to == nil {
@@ -583,9 +681,9 @@ func (s *Server) appendEntry(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, err.Error())
 		return
 	}
-	// A shared vault's key is the owner's to change (PROTOCOL.md §5.7).
-	if (e.Op == vaultlog.OpRotate || e.Seq == 1) && c.account != sv.owner {
-		writeError(w, http.StatusForbidden, relayproto.CodeForbidden, "only the owner's devices change a vault's key")
+	// A shared vault's key is the owner's and admins' to change (PROTOCOL.md §5.7).
+	if e.Seq == 1 && c.account != sv.owner || e.Op == vaultlog.OpRotate && !sv.runs(c.account) {
+		writeError(w, http.StatusForbidden, relayproto.CodeForbidden, "only the owner's and admins' devices change a vault's key")
 		return
 	}
 	raw, _ := json.Marshal(e)

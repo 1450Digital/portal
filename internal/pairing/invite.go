@@ -24,14 +24,21 @@ const (
 	RoleReader = "reader"
 )
 
-// Invite is what the owner offers.
+// Invite is what the owner, or an admin, offers.
 type Invite struct {
 	Kind    string `json:"kind"`
-	Account string `json:"account"` // the owner's account ID
-	Name    string `json:"name"`    // what the owner calls themself
-	Project string `json:"project"`
-	Vault   string `json:"vault"`
-	Role    string `json:"role"`
+	Account string `json:"account"` // the inviter's account ID
+	Name    string `json:"name"`    // what the inviter calls themself
+	// Owner is the project's owner, when an admin invites (empty: the
+	// inviter). The teammate trusts it because the inviter vouches for it.
+	Owner     string `json:"owner,omitempty"`
+	OwnerName string `json:"owner_name,omitempty"`
+	Project   string `json:"project"`
+	Vault     string `json:"vault"`
+	Role      string `json:"role"`
+	// Service: the invite is for a team-owned machine (a CI runner, a
+	// shared agent box), which joins as a reader that only injects.
+	Service bool `json:"service,omitempty"`
 	// Ticket lets a teammate with no account create one on the relay the
 	// invite came through, without its registration token.
 	Ticket string `json:"ticket,omitempty"`
@@ -58,7 +65,7 @@ func ParseInvite(b []byte) (Invite, error) {
 	if err := json.Unmarshal(b, &in); err != nil || in.Kind != InviteKind {
 		return in, fmt.Errorf("%w: this code is not a team invite (to add one of your own machines, use `portal device approve`)", ErrMalformed)
 	}
-	if !ValidAccount(in.Account) || in.Vault == "" || in.Project == "" {
+	if !ValidAccount(in.Account) || in.Owner != "" && !ValidAccount(in.Owner) || in.Vault == "" || in.Project == "" {
 		return in, fmt.Errorf("%w: incomplete invite", ErrMalformed)
 	}
 	if in.Role != RoleWriter && in.Role != RoleReader {
@@ -77,4 +84,12 @@ func ParseInviteAnswer(b []byte) (InviteAnswer, error) {
 		return a, fmt.Errorf("%w: the answer carries a malformed account id", ErrMalformed)
 	}
 	return a, nil
+}
+
+// OwnerAccount is the project's owner: Owner, or the inviter.
+func (in Invite) OwnerAccount() string {
+	if in.Owner != "" {
+		return in.Owner
+	}
+	return in.Account
 }

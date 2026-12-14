@@ -283,6 +283,7 @@ func newStatusCommand() *cobra.Command {
 				fmt.Fprintf(tw, "  %s\t%s\t%s\n", f.Path, f.State, statusHint(f))
 				unsent = unsent || f.Unsent
 			}
+			defer printClashes(out, s)
 			switch {
 			case s.InjectOnly():
 				defer fmt.Fprintln(out, "\nInject-only machine: files stay off disk. `portal run -- <command>` injects them.")
@@ -338,6 +339,9 @@ func printChanges(out io.Writer, changes []engine.Change) {
 	tw := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 	for _, c := range changes {
 		detail := c.Detail
+		if c.Action == "clash" {
+			detail = keyList(c.Keys) + ": " + c.Detail + " → portal share --mine or --theirs " + clashArg(c)
+		}
 		if c.Action == "conflict" {
 			detail = keyList(c.Keys) + " changed on both sides → portal resolve " + c.Path
 			if c.Detail != "" {

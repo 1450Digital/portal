@@ -51,10 +51,14 @@ type Daemon struct {
 	e        *engine.Engine
 	sessions map[string]*engine.Session // by checkout root
 	synced   map[string]string          // checkout root -> vault ID of the last sync attempt
-	pending  map[string]string          // root/path -> content hash seen last tick
-	last     map[string]string          // root/path -> last recorded action, to skip repeats
-	kick     chan struct{}
-	ops      chan func(context.Context)
+	// requests are teammates asking for projects this account runs.
+	requests []home.AccessRequest
+	// invites are invites started from the app, by vault (under mu).
+	invites map[string]*TeamInvite
+	pending map[string]string // root/path -> content hash seen last tick
+	last    map[string]string // root/path -> last recorded action, to skip repeats
+	kick    chan struct{}
+	ops     chan func(context.Context)
 
 	// rotatedThrough is the newest revoke this daemon has rotated every
 	// vault it holds for.
@@ -95,7 +99,10 @@ type Checkout struct {
 	// they stay here until `portal push` (a follower, or a filled checkout).
 	Sends    bool     `json:"sends"`
 	Warnings []string `json:"warnings,omitempty"`
-	Error    string   `json:"error,omitempty"`
+	// Clashes: keys a teammate changed while this account (unshared) or
+	// this machine (kept) had its own value.
+	Clashes []TeamClash `json:"clashes,omitempty"`
+	Error   string      `json:"error,omitempty"`
 }
 
 // Activity is one thing the daemon did.
@@ -175,6 +182,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.Every = DefaultIntervals
 	}
 	d.synced = map[string]string{}
+	d.invites = map[string]*TeamInvite{}
 	d.sessions, d.pending, d.last, d.kick = map[string]*engine.Session{}, map[string]string{}, map[string]string{}, make(chan struct{}, 1)
 	d.init()
 
@@ -287,6 +295,11 @@ func (d *Daemon) syncAll(ctx context.Context) {
 		}
 	}
 	d.rotateAfterRevoke(ctx)
+	if reqs, err := d.e.CheckRequests(ctx); err != nil {
+		d.Log.Warn("access requests", "err", err)
+	} else {
+		d.requests = reqs
+	}
 	cos, err := d.Home.Checkouts()
 	if err != nil {
 		d.Log.Error("listing checkouts", "err", err)
@@ -369,6 +382,11 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 	st.Sends = s.Sends()
 	for _, l := range s.Vault.Withheld {
 		st.Warnings = append(st.Warnings, l.String())
+	}
+	for _, c := range s.Clashes() {
+		if c.Machine == "" || c.Machine == d.e.Device.ID() {
+			st.Clashes = append(st.Clashes, d.clashOf(s.Shared, c))
+		}
 	}
 	return st
 }

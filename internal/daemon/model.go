@@ -3,10 +3,12 @@ package daemon
 import (
 	"context"
 	"path"
+	"slices"
 	"sort"
 	"time"
 
 	"github.com/1450digital/portal/internal/engine"
+	"github.com/1450digital/portal/internal/home"
 )
 
 // Model is everything the desktop app shows, rebuilt on every sync and
@@ -86,27 +88,74 @@ func policyOf(e *engine.Engine, v *engine.Vault) ProjectPolicy {
 
 // ProjectTeam is who a project is shared with.
 type ProjectTeam struct {
-	Owner     string          `json:"owner"` // account ID
-	OwnerName string          `json:"owner_name"`
-	Mine      bool            `json:"mine"` // this account owns it
-	Role      string          `json:"role"` // this account's: owner, writer or reader
-	Me        string          `json:"me"`   // this account's ID
-	Members   []engine.Member `json:"members"`
+	Owner     string `json:"owner"` // account ID
+	OwnerName string `json:"owner_name"`
+	Mine      bool   `json:"mine"` // this account owns it
+	Role      string `json:"role"` // this account's: owner, admin, writer or reader
+	// Manages: this account runs the team (owner or admin): it invites,
+	// removes, and changes writers and readers.
+	Manages bool            `json:"manages"`
+	Me      string          `json:"me"` // this account's ID
+	Members []engine.Member `json:"members"`
 	// Unshared lists, per file, the keys this account's copy has that the
 	// team's doesn't ("" for a whole file): `portal share` sends them.
 	Unshared map[string][]string `json:"unshared,omitempty"`
+	// Clashes lists keys a teammate changed while this account, or one of
+	// its machines, had a value of its own (SYNC-RULES §4.9).
+	Clashes []TeamClash `json:"clashes,omitempty"`
+	// Requests are people asking to join, for those who run the team.
+	Requests []TeamRequest `json:"requests,omitempty"`
+	// Invite is an invite started from the app.
+	Invite *TeamInvite `json:"invite,omitempty"`
+}
+
+// TeamRequest is someone asking for the project (`portal team ask`).
+type TeamRequest struct {
+	Account string    `json:"account"`
+	Name    string    `json:"name"`
+	At      time.Time `json:"at"`
+}
+
+// TeamClash is one key a teammate changed while this account had its own
+// value: unshared (Machine empty), or kept by one of its machines.
+type TeamClash struct {
+	Path        string `json:"path"`
+	Key         string `json:"key"` // "" for a whole file
+	By          string `json:"by"`  // "Sara · sara-mbp"
+	Machine     string `json:"machine,omitempty"`
+	MachineName string `json:"machine_name,omitempty"`
+}
+
+func (d *Daemon) clashOf(shared *engine.Vault, c engine.Clash) TeamClash {
+	out := TeamClash{Path: c.Path, Key: c.Key, By: shared.ChangedBy(c), Machine: c.Machine}
+	if c.Machine != "" {
+		out.MachineName = shared.DeviceName(c.Machine)
+	}
+	return out
 }
 
 func (d *Daemon) teamOf(ctx context.Context, v *engine.Vault) *ProjectTeam {
-	if !v.Team() && v.Mine() && len(v.Members()) == 0 && !v.EverShared() {
+	asked := slices.ContainsFunc(d.requests, func(r home.AccessRequest) bool { return r.Vault == v.ID })
+	if !v.Team() && v.Mine() && len(v.Members()) == 0 && !v.EverShared() && !asked && d.inviteOf(v.ID) == nil {
 		return nil
 	}
-	t := &ProjectTeam{Owner: v.OwnerAccount(), OwnerName: v.OwnerName(), Mine: v.Mine(), Role: v.MyRole(), Me: d.e.Config.AccountID, Members: v.Members()}
+	t := &ProjectTeam{Owner: v.OwnerAccount(), OwnerName: v.OwnerName(), Mine: v.Mine(), Role: v.MyRole(), Manages: v.Manages(), Me: d.e.Config.AccountID, Members: v.Members()}
 	if t.Members == nil {
 		t.Members = []engine.Member{}
 	}
 	if u, err := d.e.Unshared(ctx, v); err == nil && len(u) > 0 {
 		t.Unshared = u
+	}
+	t.Invite = d.inviteOf(v.ID)
+	for _, r := range d.requests {
+		if r.Vault == v.ID && v.Manages() {
+			t.Requests = append(t.Requests, TeamRequest{Account: r.Account, Name: r.Name, At: r.At})
+		}
+	}
+	if cs, err := d.e.ClashesOf(ctx, v); err == nil {
+		for _, c := range cs {
+			t.Clashes = append(t.Clashes, d.clashOf(v, c))
+		}
 	}
 	return t
 }

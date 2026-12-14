@@ -183,3 +183,24 @@ func short(id string) string {
 	}
 	return id
 }
+
+// learnAccounts loads the chains of every account the relay lists for a
+// vault, and the admin who invited this account to it.
+func (e *Engine) learnAccounts(ctx context.Context, vaultID string) error {
+	accounts, err := e.Client.Members(ctx, vaultID)
+	if err != nil {
+		return err
+	}
+	if a := e.Config.InvitedBy[vaultID]; a != "" {
+		accounts = append(accounts, a)
+	}
+	for _, a := range accounts {
+		if a == e.Config.AccountID {
+			continue
+		}
+		if _, err := e.loadPeer(ctx, a); err != nil {
+			return err
+		}
+	}
+	return nil
+}

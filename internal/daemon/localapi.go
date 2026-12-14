@@ -98,6 +98,32 @@ func (d *Daemon) handler() http.Handler {
 		}
 		reply(w, cs, err)
 	})
+	m.HandleFunc("POST /v1/invite", func(w http.ResponseWriter, r *http.Request) {
+		var req InviteRequest
+		var res TeamInvite
+		err := readJSON(r, &req)
+		if err == nil {
+			res, err = d.Invite(r.Context(), req)
+		}
+		reply(w, res, err)
+	})
+	m.HandleFunc("POST /v1/invite/cancel", func(w http.ResponseWriter, r *http.Request) {
+		var req InviteRequest
+		err := readJSON(r, &req)
+		if err == nil {
+			d.CancelInvite(req.VaultID)
+		}
+		reply(w, struct{}{}, err)
+	})
+	m.HandleFunc("POST /v1/answer", func(w http.ResponseWriter, r *http.Request) {
+		var req AnswerRequest
+		var res engine.Member
+		err := readJSON(r, &req)
+		if err == nil {
+			res, err = d.Answer(r.Context(), req)
+		}
+		reply(w, res, err)
+	})
 	m.HandleFunc("POST /v1/member", func(w http.ResponseWriter, r *http.Request) {
 		var req MemberRequest
 		var res MemberResult

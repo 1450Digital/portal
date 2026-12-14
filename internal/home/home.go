@@ -84,6 +84,10 @@ type Config struct {
 	Vaults map[string]string `json:"vaults,omitempty"`
 	// Owners maps a vault shared by another account to that account.
 	Owners map[string]string `json:"owners,omitempty"`
+	// InvitedBy maps a teammate's vault to the admin who invited this
+	// account to it, when that wasn't the owner: their entries count until
+	// the vault's member list says who runs it.
+	InvitedBy map[string]string `json:"invited_by,omitempty"`
 	// Personal maps a team project's vault to this account's personal
 	// copy of it.
 	Personal map[string]string `json:"personal,omitempty"`

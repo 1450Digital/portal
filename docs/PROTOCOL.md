@@ -245,24 +245,26 @@ What it can't catch: a relay that withholds the same entries from *every* device
 
 ### 5.7 Shared vaults (teams)
 
-A vault belongs to the account that created it: its **owner**. The owner can share it with other accounts, its **members**, each a *writer* or a *reader* (SYNC-RULES §4).
+A vault belongs to the account that created it: its **owner**. The owner can share it with other accounts, its **members**, each an *admin*, a *writer* or a *reader* (SYNC-RULES §4). The owner and the admins **run** the vault.
 
 **Whose chain.** Entries, grants and receipts are signed by devices of several accounts. A verifier holds a verified chain for each account that uses the vault: its own, the owner's, and each member's, fetched from the relay and verified from the account ID (§4.2), with the last verified head kept for rollback protection (§4.4). An entry's `chain_seq` is a position on its **author's own** chain, so rules 2 and 3 of §5.4 apply per account: `chain_seq` never goes below the last one that account wrote at, and the author must be active on its account's chain at that seq.
 
 **Who may write what.** Clients replay `.portal/members.json` in log order and, at each entry:
-- An entry by an account that is neither the owner nor a member makes the log invalid. The first entry and every `rotate` must be by the owner's devices; the relay refuses others too.
-- A member's `put` or `delete` counts only if the member is a writer, and never for reserved paths, except the member's devices' own `.portal/machine/…` values. Any other entry is kept in the log but changes nothing for anyone; clients don't show it.
-- Only the owner's devices change the rules (`policy.json`), the access list, the member list, or the project record.
+- An entry by an account that is neither the owner nor a member makes the log invalid. The first entry must be by the owner's devices, and every `rotate` by the devices of an account that runs the vault; the relay refuses others too.
+- A member's `put` or `delete` counts only if the member is a writer or an admin, and never for reserved paths, except the member's devices' own `.portal/machine/…` values and what an admin may write below. Any other entry is kept in the log but changes nothing for anyone; clients don't show it.
+- The owner's devices change the rules (`policy.json`), the access list, the member list and the project record. An admin's devices change the rules, and the member list as long as the version keeps the same admins and owner name; any other version of the owner's records by an admin counts only if it is byte-identical to the current one (a re-seal under a new key). So only the owner makes or unmakes admins, on every client, whatever the relay allows.
 
-**Grants.** A grant the relay serves counts only if its granter is on the recipient's own chain or the owner's (§5.1 rule 2). So a member's device hands the vault to that member's own new devices, and the owner's devices to anyone's. A `rotate`'s grants, by the owner's devices, reach every active device of the owner's access list and of every member. The rotate also carries `"chains": {account: seq}`, the head of each account's chain the rotating device had verified: the epoch's start on each chain, for §5.1 rule 2 and for spotting a revocation since (any account's revocation means the owner's devices rotate).
+**Grants.** A grant the relay serves counts only if its granter is on the recipient's own chain or the owner's (§5.1 rule 2). So a member's device hands the vault to that member's own new devices, and the owner's devices to anyone's. A grant served from an admin's device is **provisional**: the key is used to read, but it counts only once a `rotate` for that epoch carries a grant to this device; otherwise the client drops it. A `rotate`'s grants, by the owner's devices, reach every active device of the owner's access list and of every member. The rotate also carries `"chains": {account: seq}`, the head of each account's chain the rotating device had verified: the epoch's start on each chain, for §5.1 rule 2 and for spotting a revocation since (any account's revocation means the owner's devices rotate).
 
-**Joining reads from now.** When a member joins, the owner's device rotates the vault, grants the new epoch to the member's devices, writes the member list, and writes every current file and record again under the new key, machine values excepted. The member's devices hold no key before that epoch. They link the earlier entries by hash without verifying or reading them: the first entry they can read is a `rotate` signed by the owner whose `prev` fixes everything before it. A member reads the project from the day they joined, not its history.
+**Vouched owner.** A teammate an admin invites learns the owner's account from the invite (§8.3), on the admin's word: until it has applied a member list, it treats the admin's member list as the owner's would be, and accepts the owner's re-seals of records it joined too late to have read. Once a member list from the owner applies, only the rules above count. A client that meets a grant or entry from an account it doesn't know yet fetches the vault's members from the relay and the chains of those it shares a vault with, then verifies again.
+
+**Joining reads from now.** When a member joins, the running account's device (owner or admin) rotates the vault, grants the new epoch to the member's devices, writes the member list, and writes every current file and record again under the new key, machine values excepted. The member's devices hold no key before that epoch. They link the earlier entries by hash without verifying or reading them: the first entry they can read is a `rotate` signed by the owner whose `prev` fixes everything before it. A member reads the project from the day they joined, not its history.
 
 **Removing.** The owner's device writes the member list without them, takes them off the relay's list, and rotates the vault to the remaining devices. Like a revocation (§5.3), it hides nothing they already read; clients list the keys they could read.
 
-**Personal copies.** Each account keeps its own copy of a shared vault's files in a vault only its devices read: kind `"personal"`, `"shared": <vault id>`. Its checkouts sync with that copy, so an edit reaches the account's machines at once. A device brings the copy up to date by merging each newer shared version into it, key by key, against the version named in `.portal/bases.json` (on a clash the copy keeps its value), and moves its own machine values there the first time. *Share* writes the copy's values for chosen keys into the shared file. Once a vault has had a member list, its checkouts stay on the personal copy.
+**Personal copies.** Each account keeps its own copy of a shared vault's files in a vault only its devices read: kind `"personal"`, `"shared": <vault id>`. Its checkouts sync with that copy, so an edit reaches the account's machines at once. A device brings the copy up to date by merging each newer shared version into it, key by key, against the version named in `.portal/bases.json` (on a clash the copy keeps its value), and moves its own machine values there the first time. Each clash, and each key a machine keeps whose kept value now differs from a newly shared one, is recorded in the copy's `.portal/clashes.json` (`[{path, key, seq, machine}]`, `seq` the shared entry that changed it) before the new bases, until it's settled or the values match. *Share* writes the copy's values for chosen keys into the shared file. Once a vault has had a member list, its checkouts stay on the personal copy.
 
-**On the relay.** The relay keeps, per vault, the member accounts the owner set (`PUT …/members`). It serves a vault's routes, under `/v1/accounts/{owner}/vaults/{v}/…`, to devices of the owner and of members, and `404` to anyone else. It lets an account read the chain of any account it shares a vault with, lists a member's shared vaults with their `owner`, and sends `log` events to members' devices.
+**On the relay.** The relay keeps, per vault, the member accounts and the admins among them (`PUT …/members`, by the owner's devices or an admin's, who may not change the admins). It serves a vault's routes, under `/v1/accounts/{owner}/vaults/{v}/…`, to devices of the owner and of members, and `404` to anyone else. It lets an account read the chain of any account it shares a vault with, lists a member's shared vaults with their `owner`, and sends `log` events to members' devices.
 
 ## 6. Local key storage
 
@@ -321,10 +323,13 @@ All bodies are JSON. Byte fields are base64 (std). `{a}` is the account ID and `
 | `GET /v1/accounts/{a}/vaults/{v}/grants` | device | Grants addressed to the calling device. |
 | `POST /v1/accounts/{a}/vaults/{v}/log` | device | Append `{entry}`. Must be `head + 1`, verify (§5.4), and be authored by the caller. `409` with `{head}` otherwise. |
 | `GET /v1/accounts/{a}/vaults/{v}/log?after=N&limit=M` | device | Entries with `seq > N`, oldest first. |
-| `PUT /v1/accounts/{a}/vaults/{v}/members` | owner's device | `{accounts:[…]}`: the other accounts that may use the vault (§5.7). |
-| `GET /v1/accounts/{a}/vaults/{v}/members` | owner's or member's device | The same list. |
+| `PUT /v1/accounts/{a}/vaults/{v}/members` | owner's or admin's device | `{accounts:[…], admins:[…]}`: the other accounts that may use the vault, and those that run it (§5.7). Admins must be members; an admin's device may not change `admins`. |
+| `GET /v1/accounts/{a}/vaults/{v}/members` | owner's or member's device | The same lists. |
 | `POST /v1/accounts/{a}/tickets` | device | A one-time invite ticket, `{ticket}` (§8.3). At most 20 unused per account; each lasts an hour. |
-| `GET /v1/accounts/{a}/events` | device | WebSocket. The server sends `{"type":"chain","seq":n}` and `{"type":"log","vault_id":v,"seq":n}`. Clients then pull. Pushes are hints, never data. |
+| `POST /v1/accounts/{a}/inbox` | device of an account that shares a vault with `{a}` | `{items:[{device, data}]}`: messages for `{a}`'s devices (§8.4). `404` from anyone else. |
+| `GET /v1/accounts/{a}/inbox` | device of `{a}` | `{items:[{id, from, data}]}` addressed to the calling device. |
+| `DELETE /v1/accounts/{a}/inbox/{id}` | device of `{a}` | Drop one. |
+| `GET /v1/accounts/{a}/events` | device | WebSocket. The server sends `{"type":"chain","seq":n}`, `{"type":"log","vault_id":v,"seq":n}` and `{"type":"inbox"}`. Clients then pull. Pushes are hints, never data. |
 | `GET /healthz` | none | Liveness. |
 
 **Shared vaults.** In vault routes `{a}` is the vault's owner; devices of member accounts may use them too (§5.7). `GET …/chain` serves any account that shares a vault with the caller's. `GET /v1/accounts/{a}/vaults` lists shared vaults as well, each with its `owner`.
@@ -332,7 +337,7 @@ All bodies are JSON. Byte fields are base64 (std). `{a}` is the account ID and `
 **Registration policy.** A self-hosted relay needs `Authorization: Bearer <registration token>`, unless it was started with `--open-registration`. An invite ticket (`Bearer inv_…`, §8.3) admits one account instead, and is used up by it. The hosted relay will gate this step behind OIDC (GitHub) login. OIDC proves who is paying. It never grants access to data.
 
 **Limits.**
-- Request bodies: 8 MiB. A log ciphertext: 4 MiB.
+- Request bodies: 8 MiB. A log ciphertext: 4 MiB. An inbox message: 16 KiB; at most 200 waiting per account, each kept 7 days.
 - Clock skew: 5 minutes.
 - Errors are `{"error": "<code>", "message": "…"}` with codes `unauthorized`, `forbidden`, `not_found`, `conflict`, `invalid`, `too_large`.
 
@@ -392,14 +397,23 @@ A hostile relay or third party can only **deny** a pairing. Examples: claiming t
 
 ### 8.3 Team invites
 
-Inviting another account to a shared vault (§5.7) uses the same mailbox and handshake the other way round: the owner's device opens the session and shows the code (the joiner's side), and the teammate types it (the approver's side).
+Inviting another account to a shared vault (§5.7) uses the same mailbox and handshake the other way round: the inviter's device (the owner's or an admin's) opens the session and shows the code (the joiner's side), and the teammate types it (the approver's side).
 
-- `a2` carries the **Invite**: `{"kind": "portal-team-invite", account, name, project, vault, role, ticket}`, the owner's account ID and name, the project and vault, the role offered, and a one-time ticket from the relay.
+- `a2` carries the **Invite**: `{"kind": "portal-team-invite", account, name, owner, owner_name, project, vault, role, service, ticket}`: the inviter's account ID and name; when the inviter is an admin, the owner's account ID and name, which the teammate trusts on the inviter's word (§5.7, vouched owner); the project and vault, the role offered, whether it's for a **service machine** (a team-owned reader that only injects, which must accept with a new account), and a one-time ticket from the relay.
 - `b2` carries the **answer**: `{"kind": "portal-team-invite", accepted, account, name}`, the teammate's account ID and name.
 - Each side pins the other's account ID from a message only the holder of the code could have sealed: the teammate trusts vaults owned by that account as projects it accepted; the owner fetches the teammate's chain and verifies it from that ID. A relay can't swap either account.
 - A teammate with no account creates one with the ticket (`Authorization: Bearer inv_…`), so nobody hands out the relay's registration token. A ticket admits one account and lasts an hour.
 - `kind` keeps a pairing request and an invite from being read as each other.
-- On acceptance the owner's device sets the relay's member list, then rotates the vault as in §5.7. Until that lands the teammate waits.
+- On acceptance the inviter's device sets the relay's member list, then rotates the vault as in §5.7. Until that lands the teammate waits.
+
+### 8.4 Inbox: asking for access
+
+An account asks the accounts it shares a vault with for a project it doesn't have (SYNC-RULES §4.9). The relay carries the messages and can read none of them.
+
+- A message is `{kind, from, device, to, at, project, name, …}`: `kind` is `portal-access-request` or `portal-access-answer`; an answer adds `accepted`, and, if accepted, `vault`, `owner`, `owner_name` and `role`. It is signed by the sending device (`sig = sign("portal/v1/inbox", msg)`, §2) and sealed to each active device of the recipient's chain with `aad = "portal/v1/inbox\0" + device_id`, one item per device.
+- A receiver opens it only if `from` matches the account the relay says sent it, `to` is its own account, `at` is within 7 days (and no more than 5 minutes ahead), and the signer is an active device on the sender's verified chain.
+- A request counts only for a project the receiving account runs, and a request from an account already in it is dropped. Approving adds the asker like an invite (§5.7) and then answers; the asker uses an answer only for a project it asked for, and shows the approver and the owner before trusting the owner's account for that vault. A decline carries nothing but `accepted: false`.
+- The relay takes messages only between accounts that share a vault (owner and member, or two members of one vault), so a stranger can't write to anyone's inbox.
 
 ## 9. Deliberately not in v1
 
