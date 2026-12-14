@@ -210,7 +210,7 @@ S1 is independent of the layer work and fixes the worst problem today (frozen ag
 
 ## 7. Decisions to make
 
-Taken 2026-12-14: 1–4 as recommended; 5 waits until teams.
+Taken 2026-12-14: 1–4 as recommended. 5: personal and team are both free for now; plans and payments come later, so T1 doesn't wait for billing or an OIDC gate. A teammate still needs an account on the relay: the invite should admit them, so nobody hands out the registration token.
 
 1. **Team edits: explicit share (recommended) or automatic?** Automatic is more magic but lets one person's typo reach everyone. Recommended: explicit share, with the *n keys not shared* nudge.
 2. **Should VPSs default to follower?** Recommended: yes. A machine joined from `install.sh` is a follower unless `--source` is passed.
