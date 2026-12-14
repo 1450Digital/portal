@@ -161,7 +161,7 @@ Brokered sessions belong to the machine that made them (`$PORTAL_HOME/sessions.j
 | **A1** ✓ | Project rules: followers and who settles, set from any machine that sends, signed in the project's vault; the app's machine dialog and Machines tab; `portal device role <machine>`, `portal access settle` | A follower set from the laptop takes effect on the VPS, and the VPS can't undo it (`TestFollowerSetFromTheLaptop`) |
 | **S2** ✓ | Machine values (`portal keep`), each-keeps-its-own as a resolution, `portal undo` and `portal log`, the app's Secrets table and history with Undo | Two machines run the same project on different PORTs with no conflict (`TestTwoMachinesTwoPorts`) |
 | **T1** ✓ | Teams core: a project's owner shares it with other accounts as writers or readers (`portal team invite/accept/role/remove`), invites that admit a teammate to the relay, each account's personal copy and `portal share`, attribution by person, remove with a new key; the app's People tab and Share banner | Two accounts share a project; a writer's edit reaches the other only after `share`; removing the member rotates the key (`TestTeamShareAndRemove`, `TestTeamOfTwoAccounts`) |
-| Later | Team screen, restricted files and ask-for-access (T2), environments (E1), web dashboard, Windows, history UI, dev DB snapshots, more config types (tfvars, kubeconfig) | |
+| Later | More admins, ask-for-access, service devices, share conflicts and the Team screen (T2); environments, which also keep production to fewer people (E1); web dashboard, Windows, history UI, dev DB snapshots, more config types (tfvars, kubeconfig) | |
 
 ## 11. Open decisions
 

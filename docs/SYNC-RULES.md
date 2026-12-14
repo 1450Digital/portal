@@ -173,9 +173,11 @@ A teammate who clones a repo they don't have access to sees "*pa-access* is on P
 - **Share:** `portal share` (all), `portal share PORT STRIPE_KEY` (those keys) or *Share with the team* in the app. `portal status` and the app say how many keys aren't shared. Readers can't share; their edits stay on their machines.
 - **Remove:** `portal team remove sara` or *Remove…* in the app's People tab: the member list drops them, the relay stops serving them, the project moves to a key their machines don't get, and Portal lists the keys they could read. Their machines stop syncing the project with "Mo took you out"; their files stay. `portal team role sara reader` changes a role (no new key: they already read it).
 - **Attribution:** status, history and the activity feed name the person and the machine for teammates' changes ("Sara · sara-mbp"), and the machine alone for your own.
-- **Not built yet:** conflict prompts when a share meets a teammate's newer value (the copy's value wins locally, and share sends it over theirs: §4.5's per-key settle is T2), the notice when a teammate changes a key you override, ask-for-access, more admins, service devices. The app shows members and roles, removes people and shares; inviting starts in the terminal because the code has to reach the teammate.
+- **Not built yet** (T2, §4.9): conflict prompts when a share meets a teammate's newer value (the copy's value wins locally, and share sends it over theirs), the notice when a teammate changes a key you override, ask-for-access, more admins, service devices. The app shows members and roles, removes people and shares; inviting starts in the terminal because the code has to reach the teammate.
 
 ### 4.6 Restricted files (later)
+
+*Re-planned 2026-12-14:* not built as a feature of its own. Environments (E1, §4.8) do this: production is a vault of its own, and who reads it is that vault's members and access list.
 
 *Since this was written:* who reads which project is now chosen per machine (access lists, `portal access`, `portal approve --only`; README "Who can read what"). Restricted files and team-owned machines should build on those lists rather than add a second mechanism. Agents also have brokered sessions now (`portal session`, `portal mcp`): a team-owned agent box can use secrets without its agents reading them.
 
@@ -204,6 +206,20 @@ These come from the product owner and shape S2 and the team work. They aren't de
 - **Who settles:** a machine that may not settle can take the shared value, or keep its own as a machine value (`portal resolve --each`), but `--mine` is refused and the app greys out its own side. On a follower, a clash becomes its own value anyway (S2).
 - **What this doesn't stop:** every machine of one account holds the project's key and the account's device chain. A machine running a changed build can still write files, grant the key to another device or revoke devices; honest machines ignore its rules changes, but not those. Binding another *person* is T1's job: member roles signed in the vault, and chain links only an admin member may add. Per-environment rules wait for E1.
 
+### 4.9 T2, re-planned 2026-12-14
+
+What T1 left for later, now that restricted files belong to environments (E1):
+
+1. **Conflicts when sharing** (§4.5). Sharing a key that a teammate changed since your copy's base asks, key by key, *use mine* or *use theirs*; that key isn't shared until it's settled, and your machines keep your value meanwhile. Unrelated keys share at once. The same in `portal share` (`--mine` / `--theirs` per key, or a prompt) and the app.
+2. **The override notice** (§4.5). When a teammate changes a key that you've kept a value of your own for, Portal says so ("Sara changed `STRIPE_SECRET_KEY` for the team; you're keeping your own. Drop yours?") in `portal status`, the shell hook and the app.
+3. **More admins.** The owner can make a member an **admin**, who may invite, remove, change roles and set the project's rules (A1), as §4.2 describes. Members entries by an admin's devices count as the owner's do; key rotation stays with any admin. Open: whether the owner can hand the project over, and what happens when the owner's account is gone.
+4. **Invite from the app.** The People tab starts an invite and shows the code and the command for the teammate, and waits for them like `portal team invite`.
+5. **Ask for access** (§4.3). A clone of a project you aren't in says "*api* is on Portal: ask for access?" (shell hook, `portal status`, the app). The request reaches the project's admins in the app, who answer it like an invite; refusing tells the asker no more than "not now".
+6. **Service devices** (§4.7). A CI runner or shared agent box belongs to the team: an admin pairs it to the project as a reader that follows or only injects, owned by the team rather than a person. It reads only the projects it's given; removing it moves them to a new key.
+7. **The Team screen.** One place in the app for everyone you share with: per person, their projects and roles; per project, open invites and requests.
+
+Exit test: a share that meets a teammate's newer value asks *mine or theirs* key by key, and a CI runner joins as a team-owned reader and is removed with a new key.
+
 ---
 
 ## 5. What changes in code
@@ -227,10 +243,10 @@ These come from the product owner and shape S2 and the team work. They aren't de
 |---|---|---|
 | **S1** | Solo rules: R1 roles, R2 worktree hold, R3 per-key conflicts, R5 auto-settle | A VPS never freezes on a conflict; an agent's edit in a worktree stays there until pushed (end-to-end test with two source machines and one follower) |
 | **S2** ✓ | Layers: machine values, `keep` / `unkeep`, three-way resolve, `undo`, activity feed (personal layer moved to T1) | Two laptops run the same project on different `PORT`s with no conflict (`TestTwoMachinesTwoPorts`, with live daemons) |
-| **E1** | Environments: per-environment vaults, branch → environment mapping, the daemon switching values when the branch changes | A worktree on `main` gets production values and a feature branch gets development ones, with no command run |
+| **E1** | Environments: per-environment vaults, branch → environment mapping, the daemon switching values when the branch changes. Takes over restricted files (§4.6): production is its own vault, and who reads it is that vault's access list and members | A worktree on `main` gets production values and a feature branch gets development ones, with no command run; a writer who isn't let into production can't read it |
 | **A1** ✓ | Admin-set policy in each project's signed access record: readers, followers, who settles conflicts (§4.8). The app shows and edits it | A follower set from the laptop takes effect on the VPS, and the VPS can't undo it (`TestFollowerSetFromTheLaptop`, with live daemons) |
 | **T1** ✓ | Teams core: members, roles, invite/accept, share, personal layer on team projects, attribution, remove + rotate | Two accounts share a project; a writer's edit reaches the other only after `share`; removing the member rotates the key (`TestTeamShareAndRemove`; `TestTeamOfTwoAccounts`, with live daemons) |
-| **T2** | Restricted files, ask-for-access, service devices, Team screen in the app | `.env.production` is readable only by admins |
+| **T2** | Team work after T1 (§4.9): conflicts when sharing and the override notice (§4.5), more admins, invite from the app, ask-for-access, service devices, the Team screen in the app. Restricted files moved to E1 | A share that meets a teammate's newer value asks *mine or theirs* key by key; a CI runner joins as a team-owned reader and is removed with a new key |
 
 S1 is independent of the layer work and fixes the worst problem today (frozen agent boxes), so it goes first.
 
