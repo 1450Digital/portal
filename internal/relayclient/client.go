@@ -71,6 +71,36 @@ func IsConflict(err error) (head uint64, ok bool) {
 	return 0, false
 }
 
+// IsRemoved reports whether the relay said this device isn't active on the
+// account, as opposed to refusing one request.
+func IsRemoved(err error) bool { return hasCode(err, relayproto.CodeRemoved) }
+
+// IsStale reports whether the relay refused a request for its timestamp.
+// Requests are signed again once, so this means the clocks disagree.
+func IsStale(err error) bool { return hasCode(err, relayproto.CodeStale) }
+
+func hasCode(err error, code string) bool {
+	var api *APIError
+	return errors.As(err, &api) && api.Code == code
+}
+
+// refusal is why a relay answered 401. Relays from before 0.1.0-alpha.9
+// only say so in the message.
+func refusal(code, message string) string {
+	if code != relayproto.CodeUnauthorized {
+		return code
+	}
+	switch message {
+	case "unknown account", "device is not active on this account":
+		return relayproto.CodeRemoved
+	case relayproto.ErrStale.Error():
+		return relayproto.CodeStale
+	case "replayed request":
+		return relayproto.CodeReplayed
+	}
+	return code
+}
+
 // Client is bound to one device on one account.
 type Client struct {
 	base    *url.URL
@@ -326,6 +356,19 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any, ext
 			return fmt.Errorf("relayclient: %w", err)
 		}
 	}
+	err := c.sendOnce(ctx, method, path, body, out, extra, sign)
+	// A request can reach the relay long after it was signed (the machine
+	// slept in between), and a read twice (net/http repeats one when a kept
+	// connection breaks). Neither says anything about this device, so sign a
+	// new one. A refused late request did nothing; a repeated write may have
+	// been done, so that one isn't sent again.
+	if sign && (IsStale(err) || method == http.MethodGet && hasCode(err, relayproto.CodeReplayed)) {
+		err = c.sendOnce(ctx, method, path, body, out, extra, sign)
+	}
+	return err
+}
+
+func (c *Client) sendOnce(ctx context.Context, method, path string, body []byte, out any, extra http.Header, sign bool) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.base.String()+path, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("relayclient: %w", err)
@@ -333,7 +376,7 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any, ext
 	for k, v := range extra {
 		req.Header[k] = v
 	}
-	if in != nil {
+	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if sign {
@@ -355,6 +398,9 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any, ext
 		var e relayproto.Error
 		if json.Unmarshal(data, &e) != nil || e.Code == "" {
 			e = relayproto.Error{Code: "http", Message: strings.TrimSpace(string(data))}
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			e.Code = refusal(e.Code, e.Message)
 		}
 		return &APIError{Status: resp.StatusCode, Code: e.Code, Message: e.Message, Head: e.Head}
 	}

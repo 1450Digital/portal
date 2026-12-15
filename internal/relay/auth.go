@@ -93,7 +93,7 @@ func (s *Server) authenticated(h http.HandlerFunc) http.HandlerFunc {
 		}
 		chain, _, err := s.loadChain(r.Context(), claims.Account)
 		if errors.Is(err, ErrNotFound) {
-			writeError(w, http.StatusUnauthorized, relayproto.CodeUnauthorized, "unknown account")
+			writeError(w, http.StatusUnauthorized, relayproto.CodeRemoved, "unknown account")
 			return
 		}
 		if err != nil {
@@ -102,16 +102,20 @@ func (s *Server) authenticated(h http.HandlerFunc) http.HandlerFunc {
 		}
 		dev, ok := chain.Device(claims.Device)
 		if !ok {
-			writeError(w, http.StatusUnauthorized, relayproto.CodeUnauthorized, "device is not active on this account")
+			writeError(w, http.StatusUnauthorized, relayproto.CodeRemoved, "device is not active on this account")
 			return
 		}
 		now := s.now()
 		if err := claims.Verify(dev.SignPub, r.Method, r.RequestURI, body, now); err != nil {
-			writeError(w, http.StatusUnauthorized, relayproto.CodeUnauthorized, err.Error())
+			code := relayproto.CodeUnauthorized
+			if errors.Is(err, relayproto.ErrStale) {
+				code = relayproto.CodeStale
+			}
+			writeError(w, http.StatusUnauthorized, code, err.Error())
 			return
 		}
 		if !s.nonces.add(claims.Account+"/"+claims.Device+"/"+claims.Nonce, now) {
-			writeError(w, http.StatusUnauthorized, relayproto.CodeUnauthorized, "replayed request")
+			writeError(w, http.StatusUnauthorized, relayproto.CodeReplayed, "replayed request")
 			return
 		}
 		c := &caller{account: claims.Account, device: claims.Device, chain: chain, body: body}

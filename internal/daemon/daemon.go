@@ -328,7 +328,7 @@ func (d *Daemon) syncAll(ctx context.Context) {
 	d.readSettings()
 	if err := d.e.SyncChain(ctx); err != nil {
 		d.Log.Warn("device list", "err", err)
-		if errors.Is(err, engine.ErrRemoved) || errors.Is(err, engine.ErrChainInvalid) {
+		if errors.Is(err, engine.ErrRemoved) || errors.Is(err, engine.ErrClock) || errors.Is(err, engine.ErrChainInvalid) {
 			d.setCheckouts(nil, err)
 			return
 		}

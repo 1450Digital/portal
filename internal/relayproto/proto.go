@@ -108,11 +108,16 @@ func (c Claims) Verify(signPub []byte, method, requestURI string, body []byte, n
 // Error codes (PROTOCOL.md §7.2).
 const (
 	CodeUnauthorized = "unauthorized"
-	CodeForbidden    = "forbidden"
-	CodeNotFound     = "not_found"
-	CodeConflict     = "conflict"
-	CodeInvalid      = "invalid"
-	CodeTooLarge     = "too_large"
+	// Refusals (401) that say why. Relays from before 0.1.0-alpha.9 answer
+	// "unauthorized" to all of them.
+	CodeRemoved   = "removed"  // the device isn't active on the account
+	CodeStale     = "stale"    // the timestamp is outside the window
+	CodeReplayed  = "replayed" // the nonce was seen before
+	CodeForbidden = "forbidden"
+	CodeNotFound  = "not_found"
+	CodeConflict  = "conflict"
+	CodeInvalid   = "invalid"
+	CodeTooLarge  = "too_large"
 )
 
 // Error is the JSON error body. Head is set on conflicts.

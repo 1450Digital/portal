@@ -26,7 +26,8 @@ import (
 // Errors the CLI turns into guidance.
 var (
 	ErrPending      = errors.New("this machine is waiting to be approved")
-	ErrRemoved      = errors.New("this machine is no longer on the account (it was removed, or the relay refuses it)")
+	ErrRemoved      = errors.New("this machine is no longer on the account: it was removed")
+	ErrClock        = errors.New("the relay refuses this machine's requests because its clock is more than 5 minutes off: turn on automatic time")
 	ErrAlreadyIn    = errors.New("already logged in")
 	ErrChainInvalid = errors.New("SECURITY: the relay served a device list that does not verify")
 )
@@ -206,9 +207,11 @@ func (e *Engine) SyncChain(ctx context.Context) error {
 		return e.offlineChain(err)
 	}
 	if err != nil {
-		var api *relayclient.APIError
-		if errors.As(err, &api) && api.Status == 401 {
+		switch {
+		case relayclient.IsRemoved(err):
 			return ErrRemoved
+		case relayclient.IsStale(err):
+			return ErrClock
 		}
 		return err
 	}

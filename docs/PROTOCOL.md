@@ -328,6 +328,8 @@ The relay rejects a request in any of these cases:
 - the nonce has been seen within the window
 - the signature doesn't verify
 
+A refusal says which it is (§7.2). Only `removed` means the device is no longer on the account. A request can also arrive late, when a laptop slept between signing and sending it, or twice, when a broken connection made the HTTP library repeat it. So a client signs a `stale` request again once, and a `replayed` read; it never repeats a `replayed` write, which may have been done. If the new request is `stale` too, the machine's clock is wrong.
+
 `request_uri` is the path plus query string exactly as sent. Clients refuse plain `http://` unless the host is loopback.
 
 ### 7.2 Endpoints
@@ -361,7 +363,7 @@ All bodies are JSON. Byte fields are base64 (std). `{a}` is the account ID and `
 **Limits.**
 - Request bodies: 8 MiB. A log ciphertext: 4 MiB. An inbox message: 16 KiB; at most 200 waiting per account, each kept 7 days.
 - Clock skew: 5 minutes.
-- Errors are `{"error": "<code>", "message": "…"}` with codes `unauthorized`, `forbidden`, `not_found`, `conflict`, `invalid`, `too_large`.
+- Errors are `{"error": "<code>", "message": "…"}` with codes `unauthorized`, `forbidden`, `not_found`, `conflict`, `invalid`, `too_large`. A refused signed request (§7.1) is a `401` with `removed` (the account or the device isn't active), `stale` (timestamp), `replayed` (nonce) or `unauthorized` (anything else). Relays from before 0.1.0-alpha.9 answer `unauthorized` to all of these, with the reason only in `message`.
 
 ## 8. Pairing
 

@@ -315,6 +315,38 @@ func status(t *testing.T, req *http.Request) int {
 	return resp.StatusCode
 }
 
+// A refused request says why: only "removed" is about the device itself.
+func TestRefusalsSayWhy(t *testing.T) {
+	ctx := context.Background()
+	f := newFleet(t, ctx, open())
+	account := f.mac.c.Account()
+	path := "/v1/accounts/" + account + "/chain"
+	now, nonce := time.Now(), relayproto.NewNonce()
+	if s := status(t, rawRequest(t, f.url, f.mac.keys, account, "GET", path, nil, now, nonce)); s != 200 {
+		t.Fatalf("first: %d", s)
+	}
+	for want, req := range map[string]*http.Request{
+		relayproto.CodeReplayed:     rawRequest(t, f.url, f.mac.keys, account, "GET", path, nil, now, nonce),
+		relayproto.CodeStale:        rawRequest(t, f.url, f.mac.keys, account, "GET", path, nil, now.Add(-10*time.Minute), relayproto.NewNonce()),
+		relayproto.CodeRemoved:      rawRequest(t, f.url, dev(t, "stranger"), account, "GET", path, nil, now, relayproto.NewNonce()),
+		relayproto.CodeUnauthorized: rawRequest(t, f.url, f.mac.keys, account, "POST", path, nil, now, relayproto.NewNonce()),
+	} {
+		if want == relayproto.CodeUnauthorized {
+			req.Method = "GET" // signed for another method
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var e relayproto.Error
+		err = json.NewDecoder(res.Body).Decode(&e)
+		res.Body.Close()
+		if err != nil || res.StatusCode != 401 || e.Code != want {
+			t.Errorf("want %s, got %d %+v (%v)", want, res.StatusCode, e, err)
+		}
+	}
+}
+
 func TestRequestAuthentication(t *testing.T) {
 	ctx := context.Background()
 	f := newFleet(t, ctx, open())
