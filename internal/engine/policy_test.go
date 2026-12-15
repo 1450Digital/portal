@@ -147,3 +147,34 @@ func TestOnlySettlersSettle(t *testing.T) {
 		t.Fatalf("desk after keeping its own: %+v", f)
 	}
 }
+
+// The owner's only machine can't become a follower just because a
+// teammate's machine still sends: the teammate couldn't make it a source
+// again, and the project would have no one to run it. An admin's machine
+// that sends can, so then it may.
+func TestOwnerKeepsAMachineThatSends(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	laptop, relayURL := newLaptop(t, ctx)
+	sara := newTeammate(t, ctx, relayURL, "sara-mbp")
+	invite(t, ctx, laptop, sara, RoleWriter)
+	pull(t, ctx, sara)
+
+	s := laptop.session(ctx)
+	err := laptop.e.SetFollower(ctx, s.Dev, laptop.e.Device.ID(), true)
+	if err == nil || !strings.Contains(err.Error(), "owner or admins") {
+		t.Fatalf("the owner's only machine became a follower: %v", err)
+	}
+	if laptop.e.Follows(s.Dev) {
+		t.Fatal("it follows anyway")
+	}
+
+	if _, err := laptop.e.SetRole(ctx, s.Dev, "Sara", RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	pull(t, ctx, sara)
+	s = laptop.session(ctx)
+	if err := laptop.e.SetFollower(ctx, s.Dev, laptop.e.Device.ID(), true); err != nil {
+		t.Fatalf("with an admin whose machine sends: %v", err)
+	}
+}

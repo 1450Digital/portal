@@ -228,6 +228,12 @@ func (d *Daemon) ChangeSettings(ctx context.Context, r SettingsRequest) error {
 			// A follower never steps up by itself (SYNC-RULES §4.8).
 			return fmt.Errorf("this machine follows in %s, and a follower can't make itself a source: make it one from a machine that sends (its Fleet page)", joinNames(follows))
 		}
+		// Checked everywhere first, so a refusal changes nothing anywhere.
+		for _, v := range mine {
+			if err := e.MaySetFollower(v, me, follower); err != nil {
+				return fmt.Errorf("%s: %w. Nothing was changed", path.Base(v.ProjectID), err)
+			}
+		}
 		for _, v := range mine {
 			if err := e.SetFollower(ctx, v, me, follower); err != nil {
 				return fmt.Errorf("%s: %w", path.Base(v.ProjectID), err)

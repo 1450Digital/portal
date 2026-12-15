@@ -172,6 +172,25 @@ func (e *Engine) RecordRole(ctx context.Context, v *Vault) error {
 
 // SetFollower makes id a follower in v, or a source.
 func (e *Engine) SetFollower(ctx context.Context, v *Vault, id string, follower bool) error {
+	if err := e.MaySetFollower(v, id, follower); err != nil {
+		return err
+	}
+	return e.setPolicy(ctx, v, func(p Policy) Policy { return withFollower(p, id, follower) })
+}
+
+func withFollower(p Policy, id string, follower bool) Policy {
+	p.Followers = slices.DeleteFunc(p.Followers, func(s string) bool { return s == id })
+	if follower {
+		p.Followers = append(p.Followers, id)
+		p.Settlers = slices.DeleteFunc(p.Settlers, func(s string) bool { return s == id })
+	}
+	return p
+}
+
+// MaySetFollower says whether SetFollower would be refused, without
+// writing anything: so a change to every project can be checked first,
+// and made in none if any refuses it.
+func (e *Engine) MaySetFollower(v *Vault, id string, follower bool) error {
 	ds := e.devices([]string{id})
 	if len(ds) == 0 {
 		return errors.New("no active machine with that id")
@@ -189,14 +208,17 @@ func (e *Engine) SetFollower(ctx context.Context, v *Vault, id string, follower 
 			return err
 		}
 	}
-	return e.setPolicy(ctx, v, func(p Policy) Policy {
-		p.Followers = slices.DeleteFunc(p.Followers, func(s string) bool { return s == id })
-		if follower {
-			p.Followers = append(p.Followers, id)
-			p.Settlers = slices.DeleteFunc(p.Settlers, func(s string) bool { return s == id })
-		}
-		return p
-	})
+	if follower && !e.hasAdmin(v, withFollower(v.Policy(), id, true)) {
+		return errNoSender(v)
+	}
+	return nil
+}
+
+func errNoSender(v *Vault) error {
+	if v.everShared() {
+		return errors.New("no machine of the project's owner or admins would send any more, and only one of theirs could change that: keep one that sends")
+	}
+	return errors.New("every machine that reads this project would be a follower, and then none could change that: keep one that sends")
 }
 
 // SetSettlers chooses which machines may settle v's conflicts with their
@@ -235,7 +257,7 @@ func (e *Engine) setPolicy(ctx context.Context, v *Vault, change func(Policy) Po
 			return ErrNotAdmin
 		}
 		if !e.hasAdmin(v, next) {
-			return errors.New("every machine that reads this project would be a follower, and then none could change that: keep one that sends")
+			return errNoSender(v)
 		}
 		var base uint64
 		if l := v.Latest(policyPath); l != nil {
@@ -254,10 +276,13 @@ func (e *Engine) setPolicy(ctx context.Context, v *Vault, change func(Policy) Po
 }
 
 // hasAdmin reports whether some machine that reads v, other than a
-// recovery kit, is not a follower under p.
+// recovery kit, is not a follower under p and belongs to an account that
+// runs v (its owner or an admin). Only such a machine can make a follower
+// a source again: a teammate's machine that sends can't, so it doesn't
+// count.
 func (e *Engine) hasAdmin(v *Vault, p Policy) bool {
 	for _, d := range e.devices(v.Access()) {
-		if !IsRecoveryKit(d) && p.Admin(d.ID) {
+		if !IsRecoveryKit(d) && p.Admin(d.ID) && v.manages(e.accountOf(d.ID)) {
 			return true
 		}
 	}

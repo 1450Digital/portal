@@ -334,6 +334,19 @@ their edits on any machine; ` + "`portal init`" + ` in one makes it send.`,
 					return fmt.Errorf("this machine follows in %s, and a follower can't make itself a source: run `portal device role %s source` on a machine that sends, or use the app there", strings.Join(where, ", "), target.Name)
 				}
 			}
+			// Checked in every project first: a change made in some and
+			// refused in others would leave the machine half one, half the
+			// other (and this machine's default would follow where refused).
+			var refused []string
+			for _, v := range vs {
+				if err := e.MaySetFollower(v, target.ID, follower); err != nil {
+					refused = append(refused, fmt.Sprintf("  ✗ %s: %v", path.Base(v.ProjectID), err))
+				}
+			}
+			if len(refused) > 0 {
+				fmt.Fprintln(out, strings.Join(refused, "\n"))
+				return fmt.Errorf("%s stays as it is in every project", target.Name)
+			}
 			failed := 0
 			for _, v := range vs {
 				if err := e.SetFollower(ctx, v, target.ID, follower); err != nil {
