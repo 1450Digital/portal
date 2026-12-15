@@ -28,6 +28,10 @@ func newRelayCommand() *cobra.Command {
 		dataDir string
 		openReg bool
 		dev     bool
+
+		backupDir   string
+		backupEvery time.Duration
+		backupKeep  int
 	)
 	cmd := &cobra.Command{
 		Use:   "relay",
@@ -73,6 +77,13 @@ localhost: clients refuse plain http to non-loopback hosts.
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+			if backupDir != "" {
+				if backupEvery < time.Minute {
+					return fmt.Errorf("--backup-every %s is too often (a minute at least)", backupEvery)
+				}
+				go store.RunBackups(ctx, backupDir, backupEvery, backupKeep, logger)
+				logger.Info("backups on", "dir", backupDir, "every", backupEvery, "keep", backupKeep)
+			}
 			return serveRelay(ctx, addr, relay.NewServer(store, cfg), logger, dataDir)
 		},
 	}
@@ -80,6 +91,9 @@ localhost: clients refuse plain http to non-loopback hosts.
 	cmd.Flags().StringVar(&dataDir, "data", "", "data directory (default $XDG_DATA_HOME/portal/relay)")
 	cmd.Flags().BoolVar(&openReg, "open-registration", false, "let anyone create an account")
 	cmd.Flags().BoolVar(&dev, "dev", false, "local development: open registration, loopback only")
+	cmd.Flags().StringVar(&backupDir, "backup-dir", "", "back the database up to this directory while serving (off when empty)")
+	cmd.Flags().DurationVar(&backupEvery, "backup-every", 6*time.Hour, "how often to back up")
+	cmd.Flags().IntVar(&backupKeep, "backup-keep", 28, "how many backups to keep (the newest)")
 	return cmd
 }
 

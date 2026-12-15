@@ -199,6 +199,11 @@ func newDaemonInstallCommand(install bool) *cobra.Command {
 				if _, err := loadEngine(cmd.Context()); err != nil {
 					return err
 				}
+				if svc.OS == "linux" && !hasSystemd() {
+					return errors.New("this machine doesn't run systemd (a container, or another init system), so Portal can't install itself as a service here.\n" +
+						"Run `portal daemon run` under your own supervisor instead: as the container's command, or with OpenRC, runit or supervisord.\n" +
+						"With PORTAL_SERVICE=1 in its environment it updates itself and exits, so have the supervisor restart it. `portal daemon install --print` shows the systemd unit for reference")
+				}
 				file, err := svc.File()
 				if err != nil {
 					return err
@@ -220,6 +225,9 @@ func newDaemonInstallCommand(install bool) *cobra.Command {
 			default:
 				for _, c := range cmds {
 					if o, err := runCommand(c); err != nil {
+						if install {
+							os.Remove(path) // not installed: don't leave a unit that says it is
+						}
 						return fmt.Errorf("%s: %v\n%s", strings.Join(c, " "), err, o)
 					}
 				}
@@ -317,4 +325,14 @@ it didn't write, a warning about the relay.`,
 		},
 	})
 	return cmd
+}
+
+// hasSystemd reports whether systemd runs this machine: systemctl is
+// there and /run/systemd/system exists (sd_booted's test).
+func hasSystemd() bool {
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return false
+	}
+	fi, err := os.Stat("/run/systemd/system")
+	return err == nil && fi.IsDir()
 }

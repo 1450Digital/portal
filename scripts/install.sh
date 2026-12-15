@@ -95,3 +95,10 @@ if [ "$#" -gt 0 ]; then
   esac
   exec "$dir/portal" join "$@"
 fi
+
+say ""
+say "Next:"
+say "  another machine of yours:  portal join --relay <your relay>     (then approve it on a machine you have)"
+say "  a teammate's invite:       portal team accept <code> --relay <their relay>"
+say "  your first machine:        PORTAL_REGISTRATION_TOKEN=<token> portal login --relay <relay>"
+say "Then, so it syncs in the background:  portal daemon install"

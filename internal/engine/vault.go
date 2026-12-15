@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -344,22 +345,51 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 	return v, nil
 }
 
-// fetch pulls and applies every entry after the current head.
+// fetch pulls and applies every entry after the current head. It asks
+// for the head entry too: a relay that no longer has it, or has another
+// one in its place, lost history this machine has seen (ErrRelayBehind).
 func (v *Vault) fetch(ctx context.Context) error {
+	after, check := v.head.Seq, v.head.Seq > 0
+	if check {
+		after--
+	}
 	for {
-		page, err := v.e.Client.Log(ctx, v.ID, v.head.Seq, relayproto.MaxLogLimit)
+		page, err := v.e.Client.Log(ctx, v.ID, after, relayproto.MaxLogLimit)
 		if err != nil {
 			return err
+		}
+		n := len(page)
+		if check {
+			check = false
+			if len(page) == 0 || page[0].Seq != v.head.Seq || !bytes.Equal(page[0].Hash(), v.head.Hash) {
+				return v.relayBehind(len(page) > 0 && page[0].Seq == v.head.Seq)
+			}
+			page = page[1:]
 		}
 		for i := range page {
 			if err := v.applyOrLearn(ctx, &page[i], false); err != nil {
 				return err
 			}
 		}
-		if len(page) < relayproto.MaxLogLimit {
+		if n < relayproto.MaxLogLimit {
 			return nil
 		}
+		after = v.head.Seq
 	}
+}
+
+// ErrRelayBehind: the relay is missing changes this machine has already
+// seen, or shows other ones in their place: it was restored from an older
+// backup, or something is wrong with it. Syncing the vault stops rather
+// than build on a history that drops them.
+var ErrRelayBehind = errors.New("the relay has lost changes")
+
+func (v *Vault) relayBehind(differs bool) error {
+	what := fmt.Sprintf("it no longer has entry %d of this project's history, which this machine has", v.head.Seq)
+	if differs {
+		what = fmt.Sprintf("its entry %d of this project's history isn't the one this machine has", v.head.Seq)
+	}
+	return fmt.Errorf("%w: %s. It may have been restored from an older backup. Portal stops syncing this project here rather than lose changes; nothing on disk was touched. Tell whoever runs the relay", ErrRelayBehind, what)
 }
 
 // apply verifies and decrypts one entry on top of the current head.
@@ -478,7 +508,9 @@ func (v *Vault) write(ctx context.Context, op vaultlog.Op, path string, content 
 	en := vaultlog.Sign(v.e.Device, v.ID, v.head, v.e.Chain.Seq,
 		vaultlog.Draft{Op: op, Epoch: k.Epoch, BaseVersion: base, Ciphertext: ct}, v.e.Now())
 	if err := v.e.Client.Append(ctx, en); err != nil {
-		if _, ok := relayclient.IsConflict(err); ok {
+		if head, ok := relayclient.IsConflict(err); ok && head < v.head.Seq {
+			return nil, v.relayBehind(false)
+		} else if ok {
 			return nil, ErrMoved
 		}
 		return nil, err

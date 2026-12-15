@@ -668,9 +668,17 @@ func (s *Session) pull(ctx context.Context, unattended bool) ([]Change, error) {
 			if in == nil {
 				break
 			}
-			if unattended && in.State == New && !project.Ignored(s.Project.Root, in.Path) {
-				out = append(out, Change{Path: in.Path, Action: "skipped", Detail: "not in .gitignore here; `portal pull` writes it anyway"})
-				break
+			if in.State == New && !project.Ignored(s.Project.Root, in.Path) {
+				if unattended {
+					out = append(out, Change{Path: in.Path, Action: "skipped", Detail: "not in .gitignore here; `portal pull` adds it there and writes it"})
+					break
+				}
+				// Asked for: write it, and keep it out of commits.
+				if added, err := project.Ignore(s.Project.Root, in.Path); err != nil {
+					out = append(out, Change{Path: in.Path, Action: "warning", Detail: "not in .gitignore, add it before you commit (" + err.Error() + ")"})
+				} else if added {
+					out = append(out, Change{Path: in.Path, Action: "gitignore", Detail: "added to .gitignore, so it isn't committed"})
+				}
 			}
 			in.prune()
 			c, err := s.pullOne(ctx, in)
@@ -1009,8 +1017,10 @@ func (s *Session) Add(ctx context.Context, paths []string) ([]Change, error) {
 			continue
 		}
 		warn := ""
-		if !project.Ignored(s.Project.Root, p) {
+		if added, err := project.Ignore(s.Project.Root, p); err != nil {
 			warn = "; WARNING: not in .gitignore, add it before you commit"
+		} else if added {
+			warn = "; added to .gitignore"
 		}
 		if l := s.Vault.Latest(p); l != nil && l.Op == vaultlog.OpPut {
 			// Another machine already shares this file.

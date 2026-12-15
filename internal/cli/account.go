@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/1450digital/portal/internal/engine"
 	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/relayclient"
 )
 
 // Environment variables the CLI reads. Secrets come from the environment,
@@ -73,8 +75,15 @@ Accounts on a private relay need $` + EnvRegistration + `.`,
 			if account != "" {
 				return waitForApproval(cmd.Context(), out, h, relayURL, account, name, noWait, wait)
 			}
-			e, err := engine.CreateAccount(cmd.Context(), h, relayURL, name, os.Getenv(EnvRegistration))
-			if err != nil {
+			token := os.Getenv(EnvRegistration)
+			e, err := engine.CreateAccount(cmd.Context(), h, relayURL, name, token)
+			var api *relayclient.APIError
+			switch {
+			case errors.As(err, &api) && api.Status == http.StatusUnauthorized && token == "":
+				return fmt.Errorf("this relay needs a registration token to make an account. Ask whoever runs it, then:\n\n  %s=<token> portal login --relay %s\n\nAnother machine of an account you already have joins without one: portal join --relay %s", EnvRegistration, relayURL, relayURL)
+			case errors.As(err, &api) && api.Status == http.StatusUnauthorized:
+				return fmt.Errorf("the relay refused that registration token (from $%s): check it with whoever runs the relay", EnvRegistration)
+			case err != nil:
 				return err
 			}
 			fmt.Fprintf(out, "Created your Portal account. This machine is %s.\n\n", e.Device.Public().Name)

@@ -7,7 +7,7 @@ Portal keeps env files, secrets and agent config in sync across every machine yo
 - Product and architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Design system (v2 "Vision"): [docs/DESIGN.md](docs/DESIGN.md)
 
-Status: **private alpha.** Syncing env files across machines (CLI, background daemon, macOS app), pairing, conflicts, revoking a lost machine, a recovery kit and signed updates all work. Agents can use secrets through MCP without seeing them, and you choose which machines read which projects.
+Status: **private alpha.** Testers start with [docs/ALPHA.md](docs/ALPHA.md). Syncing env files across machines (CLI, background daemon, macOS app), pairing, conflicts, revoking a lost machine, a recovery kit and signed updates all work. Agents can use secrets through MCP without seeing them, and you choose which machines read which projects.
 
 ## Install
 
@@ -218,7 +218,7 @@ Run a local relay (stores only ciphertext; open registration, loopback only):
 ./bin/portal relay --dev
 ```
 
-Self-host: set `PORTAL_RELAY_REGISTRATION_TOKEN`, run `portal relay --addr :8740`, and put it behind TLS. [deploy/relay](deploy/relay/README.md) does both with Docker and Caddy. The wire format and relay API are specified in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+Self-host: set `PORTAL_RELAY_REGISTRATION_TOKEN`, run `portal relay --addr :8740`, and put it behind TLS. [deploy/relay](deploy/relay/README.md) does both with Docker and Caddy, and backs the database up every 6 hours (`--backup-dir`). The wire format and relay API are specified in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Releasing
 

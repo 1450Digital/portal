@@ -18,7 +18,7 @@ Caddy gets and renews the TLS certificate. Clients refuse plain `http://` to any
 
 ## Inviting alpha testers
 
-Each tester creates their own account, which needs the registration token. Send it to them privately, with the steps for their machine.
+Each tester creates their own account, which needs the registration token. Send them [docs/ALPHA.md](../../docs/ALPHA.md), the tester guide, with the relay address; send the token apart, privately. In short:
 
 **On a Mac:** download `Portal_*.dmg` from the [latest release](https://github.com/1450Digital/portal/releases/latest), drag Portal to Applications and open it. The app puts `portal` in `~/.local/bin` and shows the sign-in command. If macOS won't open an unsigned alpha build, run `xattr -dr com.apple.quarantine /Applications/Portal.app` once. Then, in a terminal:
 
@@ -54,4 +54,27 @@ Put any TLS reverse proxy in front. It must pass WebSocket upgrades and not time
 
 ## Backups
 
-The data is one SQLite file, `relay.db`, in the volume. Copy it while the relay runs with `sqlite3 relay.db ".backup backup.db"`, or stop the container and copy the file.
+The data is one SQLite file, `relay.db`. The relay copies it while serving, every 6 hours, into the `relay-backups` volume, keeping the newest 28 (a week): `relay-20261215T090000Z.db` and so on. Its log says `backed up` each time, or `backup failed` and why.
+
+Those copies sit on the same disk. Take them off the host now and then; they hold only ciphertext and public keys, but keep them private:
+
+```bash
+docker compose cp relay:/backups ./relay-backups        # on the host
+scp -r host:portal/deploy/relay/relay-backups .         # from your machine
+```
+
+To restore, stop the relay, put the copy in place of `relay.db`, and start it again:
+
+```bash
+docker compose stop relay
+docker compose cp ./relay-backups/relay-20261215T090000Z.db relay:/data/relay.db
+docker compose start relay
+```
+
+A restore loses whatever reached the relay after that backup. Machines that synced any of it notice and stop syncing the projects concerned, with an error saying the relay has lost changes; their files on disk are untouched. Projects nobody changed since the backup carry on. Handing the relay back what it lost, from the machines that have it, isn't built yet, so restore only when the data is really gone.
+
+Without Docker: `portal relay --backup-dir /var/backups/portal-relay` (`--backup-every`, `--backup-keep` to change the defaults).
+
+## Uptime
+
+`GET /healthz` answers `ok` when the relay and its database answer, and 503 otherwise. This repository's `uptime` workflow checks the hosted relay every 15 minutes; a failure emails whoever last changed its schedule. For your own relay, point any uptime service at `/healthz`.

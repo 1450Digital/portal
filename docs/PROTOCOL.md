@@ -250,6 +250,7 @@ The relay keeps the latest receipt per device and vault (`PUT`/`GET /v1/accounts
 - **Fork.** A receipt with `seq ≤` the local head whose `hash` differs from the local entry at `seq` means the relay showed the two devices different histories. The vault is refused, as a security event.
 - **Withholding.** A receipt with `seq >` the local head, still there after a refetch, means another device has verified entries the relay is not serving this one. The client warns and names that device.
 - **Replay.** Each client remembers the highest `seq` it has seen per device. A relay that later serves an older receipt (to hide newer activity) is treated as withholding up to the remembered `seq`.
+- **Rollback.** A client fetches the log from its own head entry, not after it, and checks that the relay still serves that entry with the same hash. A relay that has lost it (restored from an older backup, say) or shows another in its place gets `the relay has lost changes`, and the client stops syncing that vault instead of reporting it up to date. A write the relay refuses because its head is below the client's gets the same answer. Handing the relay back what it lost is not built yet.
 
 What it can't catch: a relay that withholds the same entries from *every* device, or partitions devices so they never see each other's receipts. Both look like "nothing new happened". Out-of-band comparison is the backstop: the app's sync map shows each machine's verified head per project, so a partition shows up as machines that stay "behind".
 

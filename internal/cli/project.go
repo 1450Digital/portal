@@ -282,7 +282,11 @@ func newStatusCommand() *cobra.Command {
 					fmt.Fprintf(tw, "  %s\tin vault\tv%d by %s\n", f.Path, f.RemoteVersion, f.By)
 					continue
 				}
-				fmt.Fprintf(tw, "  %s\t%s\t%s\n", f.Path, f.State, statusHint(f))
+				hint := statusHint(f)
+				if !project.Ignored(s.Project.Root, f.Path) {
+					hint += " · NOT in .gitignore: add it before you commit"
+				}
+				fmt.Fprintf(tw, "  %s\t%s\t%s\n", f.Path, f.State, hint)
 				unsent = unsent || f.Unsent
 			}
 			for _, m := range s.Mirrors() {

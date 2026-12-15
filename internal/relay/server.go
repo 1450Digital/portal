@@ -59,7 +59,7 @@ func NewServer(store Store, cfg Config) *Server {
 		s.log = slog.Default()
 	}
 	m := http.NewServeMux()
-	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
+	m.HandleFunc("GET /healthz", s.healthz)
 	m.HandleFunc("POST /v1/accounts", s.createAccount)
 	m.HandleFunc("GET /v1/accounts/{account}/chain", s.authenticated(s.getChain))
 	m.HandleFunc("POST /v1/accounts/{account}/chain", s.authenticated(s.appendLink))
@@ -828,4 +828,19 @@ func writeConflict(w http.ResponseWriter, head uint64) {
 func (s *Server) internal(w http.ResponseWriter, err error) {
 	s.log.Error("internal error", "err", err)
 	writeError(w, http.StatusInternalServerError, "internal", "internal error")
+}
+
+// healthz answers ok when the relay can serve: for a store that can tell,
+// its database answers too. Uptime checks poll it.
+func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
+	if h, ok := s.store.(interface{ Healthy(context.Context) error }); ok {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		if err := h.Healthy(ctx); err != nil {
+			s.log.Error("health check: database", "err", err)
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	w.Write([]byte("ok\n"))
 }

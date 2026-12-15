@@ -149,6 +149,12 @@ func (k *DeviceKeys) Open(sealed, aad []byte) ([]byte, error) {
 	return openSealed(k.box, sealed, aad)
 }
 
+// Renamed returns the same keys under another name: for a machine whose
+// keys were made but never registered, so no signed record names it yet.
+func (d *DeviceKeys) Renamed(name string) (*DeviceKeys, error) {
+	return deviceFromParts(d.sign.Seed(), d.box.Bytes(), name)
+}
+
 // MarshalSecret serialises the private keys as device_secret (PROTOCOL.md §6).
 // Store the result only in the OS keystore.
 func (k *DeviceKeys) MarshalSecret() []byte {

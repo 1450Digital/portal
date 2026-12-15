@@ -158,3 +158,42 @@ func TestWorktreesShareTheProject(t *testing.T) {
 		t.Fatalf("worktree: %+v vs %+v (%v)", a, b, err)
 	}
 }
+
+func TestIgnore(t *testing.T) {
+	root := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("init", "-q")
+	os.WriteFile(filepath.Join(root, ".gitignore"), []byte("node_modules"), 0o644)
+	os.MkdirAll(filepath.Join(root, "apps", "web"), 0o755)
+	for _, f := range []string{"apps/web/.env", ".env.tracked"} {
+		os.WriteFile(filepath.Join(root, f), []byte("A=1\n"), 0o600)
+	}
+	if added, err := Ignore(root, "apps/web/.env"); err != nil || !added || !Ignored(root, "apps/web/.env") {
+		t.Fatalf("first: %v %v", added, err)
+	}
+	if added, err := Ignore(root, "apps/web/.env"); err != nil || added {
+		t.Fatalf("again: %v %v", added, err)
+	}
+	// A tracked file stays unignored: listed once, not on every call.
+	run("add", "-f", ".env.tracked")
+	for range 2 {
+		if _, err := Ignore(root, ".env.tracked"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := os.ReadFile(filepath.Join(root, ".gitignore"))
+	if want := "node_modules\n# Secrets synced by Portal: never commit them\n/apps/web/.env\n/.env.tracked\n"; string(b) != want {
+		t.Fatalf(".gitignore:\n%s", b)
+	}
+	// Outside git there's nothing to do.
+	if added, err := Ignore(t.TempDir(), ".env"); err != nil || added {
+		t.Fatalf("outside git: %v %v", added, err)
+	}
+}

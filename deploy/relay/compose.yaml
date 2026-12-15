@@ -14,6 +14,7 @@ services:
       PORTAL_RELAY_REGISTRATION_TOKEN: ${PORTAL_RELAY_REGISTRATION_TOKEN:?set it in .env}
     volumes:
       - relay-data:/data
+      - relay-backups:/backups
     expose:
       - "8740"
 
@@ -34,5 +35,6 @@ services:
 
 volumes:
   relay-data:
+  relay-backups:
   caddy-data:
   caddy-config:

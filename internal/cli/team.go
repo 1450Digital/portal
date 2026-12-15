@@ -99,6 +99,15 @@ func personName() string {
 	return os.Getenv("USER")
 }
 
+// needName refuses to go on without a name for the team to see: with no
+// git user.name and no $USER, it would reach teammates blank.
+func needName(name string) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("say who you are, as your team will see it: --as \"Your Name\" (or set git's user.name)")
+	}
+	return nil
+}
+
 func newTeamInviteCommand(project *string) *cobra.Command {
 	var role, name string
 	var service bool
@@ -116,6 +125,9 @@ history, and never your machines' own values.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
+			if err := needName(name); err != nil && !service {
+				return err
+			}
 			s, err := openSession(cmd.Context(), *project)
 			if err != nil {
 				return err
@@ -167,6 +179,9 @@ func newTeamAcceptCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
 			in := bufio.NewReader(cmd.InOrStdin())
+			if err := needName(name); err != nil && !yes {
+				return err
+			}
 			opts := engine.AcceptOptions{
 				Name: name, Inject: inject,
 				Decide: func(i pairing.Invite) bool {
@@ -174,7 +189,11 @@ func newTeamAcceptCommand() *cobra.Command {
 					if i.Service {
 						role = "reader, team-owned machine (inject-only)"
 					}
-					fmt.Fprintf(out, "\n  project   %s\n  from      %s\n  role      %s\n\n", i.Project, i.Name, role)
+					from := i.Name
+					if strings.TrimSpace(from) == "" {
+						from = "(no name given) account " + i.Account[:min(8, len(i.Account))]
+					}
+					fmt.Fprintf(out, "\n  project   %s\n  from      %s\n  role      %s\n\n", i.Project, from, role)
 					return yes || confirm(out, in, "Join it?")
 				},
 			}
@@ -430,6 +449,9 @@ before using it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
+			if err := needName(name); err != nil {
+				return err
+			}
 			e, err := loadEngine(cmd.Context())
 			if err != nil {
 				return err

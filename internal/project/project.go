@@ -252,6 +252,52 @@ func FindRepos(dir string, depth int) []string {
 	return out
 }
 
+// Ignore adds rel (relative to root, slash-separated) to the repository's
+// .gitignore at root, so the secret file it names isn't committed by
+// accident. It creates .gitignore if there is none, and does nothing
+// outside a git repository or when git already ignores rel.
+func Ignore(root, rel string) (bool, error) {
+	if Ignored(root, rel) {
+		return false, nil
+	}
+	f := filepath.Join(root, ".gitignore")
+	b, err := os.ReadFile(f)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	line := "/" + strings.TrimPrefix(rel, "/")
+	for l := range strings.Lines(string(b)) {
+		if strings.TrimSpace(l) == line {
+			// Listed, and still not ignored: git tracks the file. Adding
+			// it again wouldn't help; `git rm --cached` would.
+			return false, nil
+		}
+	}
+	var add strings.Builder
+	if len(b) > 0 && !bytes.HasSuffix(b, []byte("\n")) {
+		add.WriteString("\n")
+	}
+	if !bytes.Contains(b, []byte(ignoreHeader)) {
+		add.WriteString(ignoreHeader + "\n")
+	}
+	add.WriteString(line + "\n")
+	mode := fs.FileMode(0o644)
+	if fi, err := os.Stat(f); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	out, err := os.OpenFile(f, os.O_WRONLY|os.O_APPEND|os.O_CREATE, mode)
+	if err != nil {
+		return false, err
+	}
+	if _, err := out.WriteString(add.String()); err != nil {
+		out.Close()
+		return false, err
+	}
+	return true, out.Close()
+}
+
+const ignoreHeader = "# Secrets synced by Portal: never commit them"
+
 // Ignored reports whether git ignores path (relative to root). Outside a git
 // repo it reports true: there is nothing to accidentally commit to.
 func Ignored(root, rel string) bool {

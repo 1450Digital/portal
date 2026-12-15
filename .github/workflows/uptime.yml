@@ -1,0 +1,32 @@
+# Checks the hosted relay every 15 minutes. A failed run means the relay
+# (or its database) didn't answer three times in a row; GitHub emails
+# whoever last changed this schedule. Set the repository variable
+# RELAY_URL to check another relay.
+name: uptime
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: GET /healthz
+        env:
+          RELAY_URL: ${{ vars.RELAY_URL || 'https://portal.1450.digital' }}
+        run: |
+          for i in 1 2 3; do
+            if out="$(curl -fsS --max-time 10 "$RELAY_URL/healthz")" && [ "$out" = "ok" ]; then
+              echo "$RELAY_URL is up"
+              exit 0
+            fi
+            echo "try $i failed: ${out:-no answer}"
+            sleep 20
+          done
+          echo "::error::$RELAY_URL/healthz didn't answer ok three times"
+          exit 1

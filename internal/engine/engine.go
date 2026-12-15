@@ -81,7 +81,7 @@ func Load(ctx context.Context, h *home.Home) (*Engine, error) {
 }
 
 func build(h *home.Home, cfg *home.Config, name string) (*Engine, error) {
-	dev, err := loadOrCreateDevice(h, name)
+	dev, err := loadOrCreateDevice(h, name, cfg.AccountID == "")
 	if err != nil {
 		return nil, err
 	}
@@ -92,14 +92,27 @@ func build(h *home.Home, cfg *home.Config, name string) (*Engine, error) {
 	return &Engine{Home: h, Config: cfg, Device: dev, Client: c, Now: time.Now}, nil
 }
 
-func loadOrCreateDevice(h *home.Home, name string) (*pcrypto.DeviceKeys, error) {
+// loadOrCreateDevice returns this machine's keys, making them the first
+// time. With rename (no account yet), keys an earlier sign-up made that the
+// relay refused take the name asked for now: no signed record names them.
+func loadOrCreateDevice(h *home.Home, name string, rename bool) (*pcrypto.DeviceKeys, error) {
 	ks, err := h.Keystore()
 	if err != nil {
 		return nil, err
 	}
 	secret, err := ks.Load()
 	if err == nil {
-		return pcrypto.UnmarshalDeviceSecret(secret)
+		dev, err := pcrypto.UnmarshalDeviceSecret(secret)
+		if err != nil || !rename || name == "" || name == dev.Public().Name {
+			return dev, err
+		}
+		if name == RecoveryKitName {
+			return nil, fmt.Errorf("%q is reserved for recovery kits: pick another name with --name", name)
+		}
+		if dev, err = dev.Renamed(name); err != nil {
+			return nil, err
+		}
+		return dev, ks.Save(dev.MarshalSecret())
 	}
 	if !errors.Is(err, keystore.ErrNotFound) {
 		return nil, err

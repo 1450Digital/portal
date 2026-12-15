@@ -3,11 +3,19 @@ package engine
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/1450digital/portal/internal/project"
+	"github.com/1450digital/portal/internal/relay"
 	"github.com/1450digital/portal/internal/relayclient"
 )
 
@@ -79,5 +87,63 @@ func TestTamperedChainCacheIsNotTrustedOffline(t *testing.T) {
 	}
 	if _, err := Load(ctx, vps.h); errors.Is(err, ErrChainInvalid) {
 		t.Fatal(err)
+	}
+}
+
+// A relay restored from an older backup has lost entries machines have
+// seen. They say so and stop syncing the project, instead of reporting it
+// up to date and failing every push.
+func TestRelayRestoredFromBackup(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store, err := relay.OpenSQLite(filepath.Join(dir, "relay.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	var serving atomic.Value
+	serving.Store(http.Handler(relay.NewServer(store, relay.Config{OpenRegistration: true, Logger: logger})))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serving.Load().(http.Handler).ServeHTTP(w, r) }))
+	t.Cleanup(srv.Close)
+
+	laptop, vps := newPairAt(t, ctx, srv.URL)
+	writeFile(t, laptop.root, ".env", "A=1\n")
+	if _, err := laptop.session(ctx).Add(ctx, []string{".env"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vps.session(ctx).Pull(ctx); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := store.Backup(ctx, filepath.Join(dir, "backups"), 3, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, laptop.root, ".env", "A=2\n")
+	if _, err := laptop.session(ctx).Push(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vps.session(ctx).Pull(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	restored, err := relay.OpenSQLite(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { restored.Close() })
+	serving.Store(http.Handler(relay.NewServer(restored, relay.Config{OpenRegistration: true, Logger: logger})))
+	for _, m := range []*machine{laptop, vps} {
+		e, err := Load(ctx, m.h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _ := project.Detect(m.root, "")
+		if _, err := e.OpenProject(ctx, p); !errors.Is(err, ErrRelayBehind) || !strings.Contains(err.Error(), "restored from an older backup") {
+			t.Fatalf("open on a restored relay: %v", err)
+		}
+	}
+	if got := readFile(t, vps.root, ".env"); got != "A=2\n" {
+		t.Fatalf("disk changed: %q", got)
 	}
 }

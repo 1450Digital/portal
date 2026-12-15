@@ -295,7 +295,7 @@ func TestLaptopAndVPSStayInSync(t *testing.T) {
 
 func TestAddRules(t *testing.T) {
 	ctx := context.Background()
-	laptop, _ := newPair(t, ctx)
+	laptop, vps := newPair(t, ctx)
 	s := laptop.session(ctx)
 
 	writeFile(t, laptop.root, "config/.env.staging", "A=1\n") // not ignored
@@ -310,8 +310,17 @@ func TestAddRules(t *testing.T) {
 	if actions(ch) != "config/.env.staging:added,.gitignore:skipped,.env:skipped" {
 		t.Fatalf("add: %v", actions(ch))
 	}
-	if !strings.Contains(ch[0].Detail, "WARNING") {
-		t.Error("an un-ignored secret file must warn")
+	// An un-ignored secret file goes into .gitignore, so it isn't committed.
+	if !strings.Contains(ch[0].Detail, "added to .gitignore") || !project.Ignored(laptop.root, "config/.env.staging") {
+		t.Fatalf("not ignored after add: %+v", ch[0])
+	}
+	if gi := readFile(t, laptop.root, ".gitignore"); !strings.Contains(gi, "\n# Secrets synced by Portal: never commit them\n/config/.env.staging\n") {
+		t.Fatalf(".gitignore:\n%s", gi)
+	}
+	// Pulled on a machine whose .gitignore doesn't have it: added there too.
+	ch, err = vps.session(ctx).Pull(ctx)
+	if err != nil || !strings.Contains(actions(ch), "config/.env.staging:gitignore") || !project.Ignored(vps.root, "config/.env.staging") {
+		t.Fatalf("pull: %s %v", actions(ch), err)
 	}
 	for _, bad := range []string{"../outside", "/etc/passwd", ".portal/project.json"} {
 		if _, err := s.Add(ctx, []string{bad}); err == nil {
@@ -372,5 +381,38 @@ func TestDeviceCards(t *testing.T) {
 	}
 	if _, err := ParseCard("portal-device:aaaa"); err == nil {
 		t.Error("damaged card accepted")
+	}
+}
+
+// A sign-up the relay refused (no registration token) leaves keys behind;
+// signing up again with a name gives the machine that name, not the one
+// the first try took from the hostname.
+func TestSignUpAgainTakesTheName(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	t.Setenv(keystore.EnvBackend, "file")
+	store, err := relay.OpenSQLite(filepath.Join(t.TempDir(), "relay.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(relay.NewServer(store, relay.Config{RegistrationToken: "t0ken", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}))
+	t.Cleanup(func() { srv.Close(); store.Close() })
+	h := home.At(filepath.Join(t.TempDir(), "portal"))
+	if _, err := CreateAccount(ctx, h, srv.URL, "", ""); err == nil {
+		t.Fatal("signed up without the token")
+	}
+	e, err := CreateAccount(ctx, h, srv.URL, "mo-macbook", "t0ken")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := e.Device.Public().Name; n != "mo-macbook" {
+		t.Fatalf("machine name %q", n)
+	}
+	if d, ok := e.Chain.Device(e.Device.ID()); !ok || d.Name != "mo-macbook" {
+		t.Fatalf("on the chain: %+v", d)
+	}
+	e, err = Load(ctx, h)
+	if err != nil || e.Device.Public().Name != "mo-macbook" {
+		t.Fatalf("reloaded: %v", err)
 	}
 }

@@ -119,7 +119,8 @@ func (d *doctor) install(ctx context.Context) {
 		d.add(c)
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// Two downloads from GitHub, each of which can take seconds.
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	m, err := update.New().Latest(ctx)
 	switch {
