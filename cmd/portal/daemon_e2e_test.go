@@ -89,8 +89,13 @@ func TestDaemonFillsNewWorktree(t *testing.T) {
 		return err == nil && string(b) == env
 	})
 
-	out := laptop.ok("daemon", "status")
-	for _, want := range []string{"running (pid", "macbook-pro (files)", "storefront-api-feature", "pulled"} {
+	// The daemon records a pull just after it writes the file.
+	var out string
+	waitFor(t, "the pull in daemon status", func() bool {
+		out = laptop.ok("daemon", "status")
+		return strings.Contains(out, "pulled")
+	})
+	for _, want := range []string{"running (pid", "macbook-pro (files)", "storefront-api-feature"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("daemon status missing %q:\n%s", want, out)
 		}
