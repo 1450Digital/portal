@@ -372,6 +372,38 @@ export type EnvRequest =
   | { vault_id: string; action: "revoke"; env: string; member: string }
   | { vault_id: string; action: "use"; root: string; env: string };
 
+/** What the Settings screen shows (GET /v1/settings). Names, IDs and versions only. */
+export interface Settings {
+  machine: {
+    id: string;
+    name: string;
+    mode: "files" | "inject";
+    /** For projects whose rules don't name it. */
+    role: "source" | "follower";
+    /** Projects where it follows now. */
+    follows: string[];
+    projects: number;
+    new_projects: boolean;
+    keystore: string;
+  };
+  account: { id: string; relay: string; live: boolean; offline?: string; machines: number; recovery_kit?: string };
+  update: SettingsUpdate;
+  service: { service: boolean; pid: number; started: string; exe: string; hook_seen?: string };
+  roots: string[];
+  home: string;
+}
+
+export interface SettingsUpdate {
+  version: string;
+  latest?: string;
+  newer?: boolean;
+  checked?: string;
+  error?: string;
+  auto: boolean;
+  /** Who updates it when the daemon can't: the app, a dev build, a package manager, or a daemon not run as a service. */
+  managed?: "app" | "dev" | "readonly" | "foreground";
+}
+
 /** Thrown when no daemon is listening. */
 export class NotRunning extends Error {}
 
@@ -449,6 +481,11 @@ export const api = {
     transport("POST", `/v1/devices/${encodeURIComponent(device)}/new-projects`, { on }),
   /** Changes a project's environments; vault_id is the project's (development's). */
   envs: (r: EnvRequest) => transport("POST", "/v1/envs", r) as Promise<{ member?: Member; readable?: string[] }>,
+  settings: () => transport("GET", "/v1/settings") as Promise<Settings>,
+  changeSettings: (c: { auto_update?: boolean; role?: "source" | "follower" }) => transport("POST", "/v1/settings", c),
+  /** Checks for the newest release; with install, installs it and restarts the daemon. */
+  checkUpdate: (install = false) => transport("POST", "/v1/update", { install }) as Promise<SettingsUpdate>,
+  removeRoot: (path: string) => transport("POST", "/v1/roots/remove", { path }),
   deleteProject: (vault_id: string) => transport("POST", `/v1/projects/${encodeURIComponent(vault_id)}/delete`),
   sessions: () => transport("GET", "/v1/sessions") as Promise<AgentSessions>,
   newSession: (r: { name: string; vault_id: string; keys?: string[]; reveal?: string[]; ttl?: string }) =>

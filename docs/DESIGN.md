@@ -105,4 +105,7 @@ Labels are lowercase mono (`machines`, `where it lives`, `applies to`). Section 
 ## Screens (v2)
 
 Tray menu · Fleet · Project detail · Add machine (pairing) · VPS terminal · Onboarding import · Conflict resolve · Agent access.
-Not yet designed: Team / sharing, Settings, History, web dashboard.
+Built in code on these tokens, without a Kite frame yet: Team, Settings, a project's environments.
+Not yet designed: web dashboard.
+
+**Settings** (built 2026-12-15) follows the page pattern: title and description, then numbered sections (`01 This machine`, `02 Account`, `03 Updates`, `04 Background`, `05 Folders`, `06 Something wrong?`). Each section is a list of 50px rows split by hairlines: a 150px mono label, the value with a secondary note, and the control on the right (segmented, checkbox, ghost button, or a text-only destructive link). A command the app can't run for you sits in a command box under its row.

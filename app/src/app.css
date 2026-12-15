@@ -1751,3 +1751,75 @@ button {
 .invite-envs .p-secondary {
   margin-left: 6px;
 }
+
+/* ---- Settings ---- */
+.settings section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-rows {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+}
+
+.settings-row {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  min-height: 50px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.settings-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.settings-note {
+  white-space: normal;
+  flex: 1 1 260px;
+  min-width: 0;
+  max-width: 68ch;
+}
+
+.settings-command {
+  width: 100%;
+  max-width: 460px;
+}
+
+.settings-path {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.settings-input {
+  flex: 0 1 360px;
+  font-size: 13px;
+}
+
+.settings-confirm {
+  flex-wrap: wrap;
+}
+
+.settings-error {
+  color: var(--danger);
+  white-space: normal;
+}

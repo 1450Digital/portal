@@ -52,9 +52,14 @@ func newDaemonRunCommand() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			log := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
-			d := &daemon.Daemon{Home: h, Log: log}
 			ctx, restart := context.WithCancel(ctx)
 			defer restart()
+			d := &daemon.Daemon{Home: h, Log: log}
+			if os.Getenv("PORTAL_SERVICE") == "1" {
+				// After the app installs an update: the service manager
+				// starts the new binary.
+				d.Restart = restart
+			}
 			go autoUpdate(ctx, h, log, restart)
 			err = d.Start(ctx)
 			if errors.Is(err, engine.ErrPending) {
@@ -290,7 +295,11 @@ it didn't write, a warning about the relay.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, cancel := context.WithTimeout(cmd.Context(), 300*time.Millisecond)
 			defer cancel()
-			_, st, err := dialDaemon(ctx)
+			h, err := home.Open()
+			if err != nil {
+				return nil
+			}
+			st, err := daemon.Dial(h).HookStatus(ctx)
 			if err != nil {
 				return nil // no daemon, no noise
 			}

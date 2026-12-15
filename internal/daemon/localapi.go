@@ -51,8 +51,46 @@ func readJSON(r *http.Request, v any) error {
 func (d *Daemon) handler() http.Handler {
 	d.init()
 	m := http.NewServeMux()
-	m.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
+	m.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("from") == "hook" {
+			d.mu.Lock()
+			d.hookSeen = time.Now()
+			d.mu.Unlock()
+		}
 		reply(w, d.Snapshot(), nil)
+	})
+	m.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, r *http.Request) {
+		s, err := d.Settings(r.Context())
+		reply(w, s, err)
+	})
+	m.HandleFunc("POST /v1/settings", func(w http.ResponseWriter, r *http.Request) {
+		var req SettingsRequest
+		err := readJSON(r, &req)
+		if err == nil {
+			err = d.ChangeSettings(r.Context(), req)
+		}
+		reply(w, map[string]bool{"ok": err == nil}, err)
+	})
+	m.HandleFunc("POST /v1/update", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Install bool `json:"install"`
+		}
+		var res SettingsUpdate
+		err := readJSON(r, &req)
+		if err == nil {
+			res, err = d.CheckUpdate(r.Context(), req.Install)
+		}
+		reply(w, res, err)
+	})
+	m.HandleFunc("POST /v1/roots/remove", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Path string `json:"path"`
+		}
+		err := readJSON(r, &req)
+		if err == nil {
+			err = d.RemoveRoot(r.Context(), req.Path)
+		}
+		reply(w, map[string]bool{"ok": err == nil}, err)
 	})
 	m.HandleFunc("GET /v1/model", func(w http.ResponseWriter, _ *http.Request) {
 		m := d.Model()
@@ -383,6 +421,14 @@ func (c *Client) do(ctx context.Context, method, path string, out any) error {
 func (c *Client) Status(ctx context.Context) (Status, error) {
 	var s Status
 	err := c.do(ctx, http.MethodGet, "/v1/status", &s)
+	return s, err
+}
+
+// HookStatus is Status for the shell hook: the daemon notes that the hook
+// is set up, for the app's Settings.
+func (c *Client) HookStatus(ctx context.Context) (Status, error) {
+	var s Status
+	err := c.do(ctx, http.MethodGet, "/v1/status?from=hook", &s)
 	return s, err
 }
 

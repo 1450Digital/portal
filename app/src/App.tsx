@@ -1,4 +1,4 @@
-import { Activity as ActivityIcon, Bot, ChevronsUpDown, Plus, Server, Users } from "lucide-react";
+import { Activity as ActivityIcon, Bot, ChevronsUpDown, Plus, Server, Settings as SettingsIcon, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Logo, StatusSquare } from "@portal/ui";
 import { type ConflictRef, type Machine, type Model, type Project, useDaemon } from "./api";
@@ -14,9 +14,16 @@ import { Fleet } from "./screens/Fleet";
 import { NotRunning } from "./screens/NotRunning";
 import { Onboarding } from "./screens/Onboarding";
 import { ProjectView } from "./screens/Project";
+import { SettingsView } from "./screens/Settings";
 import { TeamView } from "./screens/Team";
 
-export type Route = { view: "fleet" } | { view: "activity" } | { view: "agents" } | { view: "team" } | { view: "project"; id: string };
+export type Route =
+  | { view: "fleet" }
+  | { view: "activity" }
+  | { view: "agents" }
+  | { view: "team" }
+  | { view: "settings" }
+  | { view: "project"; id: string };
 
 export type Overlay =
   | { kind: "add-machine" }
@@ -94,6 +101,7 @@ export function App() {
           )}
           {route.view === "activity" && <ActivityView status={status} model={m} />}
           {route.view === "team" && <TeamView model={m} go={setRoute} />}
+          {route.view === "settings" && <SettingsView go={setRoute} />}
           {route.view === "agents" && <AgentsView model={m} status={status} newSession={() => setOverlay({ kind: "new-session" })} />}
           {route.view === "project" &&
             (project ? (
@@ -225,6 +233,10 @@ function Sidebar({
         </button>
       ))}
       <div style={{ flex: 1 }} />
+      <button className={route.view === "settings" ? "nav nav-active" : "nav"} onClick={() => go({ view: "settings" })}>
+        <SettingsIcon size={15} />
+        Settings
+      </button>
       <div className="p-hairline" />
       <div className="sidebar-status">
         <StatusSquare tone={offline ? "warn" : "ok"} />

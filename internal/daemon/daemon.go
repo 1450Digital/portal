@@ -47,6 +47,9 @@ type Daemon struct {
 	// ScanHome is where the onboarding import looks (default: the user's
 	// home directory).
 	ScanHome string
+	// Restart, if set, stops the daemon so its service manager starts it
+	// again: after the app installs an update.
+	Restart func()
 
 	e        *engine.Engine
 	sessions map[string]*engine.Session // by checkout root
@@ -58,18 +61,22 @@ type Daemon struct {
 	// For branch watching (watchBranches), by checkout root: the
 	// environment wanted at the last tick, why a switch is held, and when
 	// each checkout last switched.
-	wantSeen map[string]string
+	wantSeen    map[string]string
+	envHeld     map[string]string
+	envSwitched map[string]time.Time
 	// envTeams is, per project, EnvTeamMark when its environments' member
 	// lists were last brought in line with its team.
 	envTeams map[string]string
 	// branches caches each checkout's default branch (git's origin/HEAD).
-	branches    map[string]string
-	envHeld     map[string]string
-	envSwitched map[string]time.Time
-	pending     map[string]string // root/path -> content hash seen last tick
-	last        map[string]string // root/path -> last recorded action, to skip repeats
-	kick        chan struct{}
-	ops         chan func(context.Context)
+	branches map[string]string
+	// hookSeen is when the shell hook last asked; update, the last release
+	// check from the app. Both under mu.
+	hookSeen time.Time
+	update   updateInfo
+	pending  map[string]string // root/path -> content hash seen last tick
+	last     map[string]string // root/path -> last recorded action, to skip repeats
+	kick     chan struct{}
+	ops      chan func(context.Context)
 
 	// rotatedThrough is the newest revoke this daemon has rotated every
 	// vault it holds for.
