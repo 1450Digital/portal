@@ -623,12 +623,17 @@ func (s *Server) getReceipts(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
-	out := relayproto.ReceiptsMessage{Receipts: make([]vaultlog.Receipt, len(raw))}
+	// Served as stored, so fields this relay doesn't know (a receipt's
+	// version, from alpha.7) reach the clients that do.
+	out := struct {
+		Receipts []json.RawMessage `json:"receipts"`
+	}{Receipts: make([]json.RawMessage, len(raw))}
 	for i, b := range raw {
-		if err := json.Unmarshal(b, &out.Receipts[i]); err != nil {
-			s.internal(w, err)
+		if !json.Valid(b) {
+			s.internal(w, errors.New("a stored receipt isn't JSON"))
 			return
 		}
+		out.Receipts[i] = b
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/1450digital/portal/internal/relayclient"
 	"github.com/1450digital/portal/internal/vaultlog"
+	"github.com/1450digital/portal/internal/version"
 )
 
 // ErrForked means another machine has verified a different history for a
@@ -55,6 +57,7 @@ func (v *Vault) crossCheck(ctx context.Context) error {
 	me := v.e.Device.ID()
 	v.Withheld = nil
 	v.receipts = map[string]vaultlog.Receipt{}
+	v.machineVersions = map[string]string{}
 	refetched := false
 	for i := range rs {
 		r := &rs[i]
@@ -81,6 +84,10 @@ func (v *Vault) crossCheck(ctx context.Context) error {
 		}
 		v.seen[r.DeviceID] = claimed
 		v.receipts[r.DeviceID] = *r
+		if ver := r.VerifiedVersion(v.e.chains()); ver != "" {
+			v.machineVersions[r.DeviceID] = ver
+			v.versionsServed = true
+		}
 	}
 	return v.publishReceipt(ctx)
 }
@@ -96,21 +103,51 @@ func (v *Vault) publishReceipt(ctx context.Context) error {
 	// other machines know this one is still around (the app's "offline 3h").
 	mine, ok := v.receipts[me]
 	stale := ok && v.e.Now().Unix()-mine.IssuedAt > int64(ReceiptHeartbeat/time.Second)
-	if v.head.Seq <= v.seen[me] && !stale {
+	// A receipt from another version (before an update) is republished at
+	// once, so other machines see this one's version.
+	moved := ok && mine.Version != version.Version
+	if v.head.Seq <= v.seen[me] && !stale && !moved {
 		return nil
 	}
+	r := vaultlog.SignReceipt(v.e.Device, v.ID, v.head, v.e.Now())
+	r.SignVersion(v.e.Device, version.Version)
 	// 409: the relay holds a newer receipt from us (another process on
 	// this machine got there first). Nothing to do.
-	err := v.e.Client.PutReceipt(ctx, vaultlog.SignReceipt(v.e.Device, v.ID, v.head, v.e.Now()))
+	err := v.e.Client.PutReceipt(ctx, r)
 	var api *relayclient.APIError
 	if err != nil && !(errors.As(err, &api) && api.Status == 409) {
 		return err
 	}
 	v.seen[me] = v.head.Seq
 	if v.receipts != nil {
-		v.receipts[me] = vaultlog.Receipt{VaultID: v.ID, DeviceID: me, Seq: v.head.Seq, Hash: v.head.Hash, IssuedAt: v.e.Now().Unix()}
+		v.receipts[me] = r
 	}
 	return nil
+}
+
+// MachineVersions returns the Portal version each machine's receipt on v
+// reports (machines from before alpha.7 report none), and whether the
+// relay passes versions on: if not, nothing can be said either way.
+func (v *Vault) MachineVersions() (map[string]string, bool) {
+	return maps.Clone(v.machineVersions), v.versionsServed
+}
+
+// OlderMachines lists the machines with access to v whose receipts report
+// no version: they run Portal from before environments (alpha.6 or
+// earlier), and a revocation from them moves only the project's own vault
+// to a new key (SYNC-RULES §4.10). Nil when the relay doesn't pass
+// versions on. Machines that never synced v aren't listed.
+func (v *Vault) OlderMachines() []string {
+	if !v.versionsServed {
+		return nil
+	}
+	var out []string
+	for _, id := range v.Access() {
+		if _, ok := v.receipts[id]; ok && v.machineVersions[id] == "" {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // ReceiptHeartbeat is how old this machine's receipt may get before a sync

@@ -90,8 +90,13 @@ type Vault struct {
 	grants   []vault.Grant
 	seen     map[string]uint64
 	receipts map[string]vaultlog.Receipt
-	entries  []vaultlog.Entry
-	head     vaultlog.Head
+	// machineVersions are the Portal versions machines' receipts report, verified;
+	// versionsServed says the relay passes them on at all (one from before
+	// alpha.7 drops them).
+	machineVersions map[string]string
+	versionsServed  bool
+	entries         []vaultlog.Entry
+	head            vaultlog.Head
 	// epochStart is the chain seq at which the current epoch began: the first
 	// entry's, or the newest rotate's. epochStarts has it per account: the
 	// newest chain seq of each account the log had seen by then.

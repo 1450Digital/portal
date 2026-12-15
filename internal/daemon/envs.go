@@ -13,8 +13,9 @@ import (
 type EnvRequest struct {
 	// VaultID is the project's (development's) vault.
 	VaultID string `json:"vault_id"`
-	// Action: add, remove, map, unmap, restrict, open, grant, revoke, or
-	// use (pin the checkout at Root to Env; "" follows its branch again).
+	// Action: add, remove, map, unmap, restrict, open, grant, revoke,
+	// mirror (write From again at To, only Keys if given), unmirror (To),
+	// or use (pin the checkout at Root to Env; "" follows its branch again).
 	Action string `json:"action"`
 	Env    string `json:"env,omitempty"`
 	// For add: start as a copy of From (default development), or Empty;
@@ -25,6 +26,9 @@ type EnvRequest struct {
 	Map        string `json:"map,omitempty"`
 	// Pattern is the branch or pattern for map and unmap.
 	Pattern string `json:"pattern,omitempty"`
+	// To and Keys, for mirror and unmirror.
+	To   string   `json:"to,omitempty"`
+	Keys []string `json:"keys,omitempty"`
 	// Member (account ID or name) and Role, for grant and revoke.
 	Member string `json:"member,omitempty"`
 	Role   string `json:"role,omitempty"`
@@ -73,6 +77,10 @@ func (d *Daemon) ChangeEnvs(ctx context.Context, r EnvRequest) (EnvResult, error
 			err = d.e.MapBranch(ctx, dev, r.Pattern, r.Env)
 		case "unmap":
 			err = d.e.UnmapBranch(ctx, dev, r.Pattern)
+		case "mirror":
+			err = d.e.MirrorFile(ctx, dev, r.From, r.To, r.Keys)
+		case "unmirror":
+			err = d.e.UnmirrorFile(ctx, dev, r.To)
 		case "restrict", "open":
 			err = d.e.RestrictEnv(ctx, dev, r.Env, r.Action == "restrict")
 		case "grant":

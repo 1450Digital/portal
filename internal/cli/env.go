@@ -36,6 +36,7 @@ when no rule matches:
   portal env use staging             # this checkout keeps staging, whatever its branch
   portal env use --branch            # follow the branch again
   portal env diff development production
+  portal env mirror .env .env.local  # write .env again for a tool that reads .env.local
 
 The daemon switches a checkout's files when its branch changes, once git is
 idle, and never over edits that haven't been sent.`,
@@ -51,7 +52,8 @@ idle, and never over edits that haven't been sent.`,
 	cmd.PersistentFlags().StringVar(&name, "name", "", "project name, if the repo has no git remote")
 	cmd.AddCommand(newEnvAddCommand(&name), newEnvMapCommand(&name, true), newEnvMapCommand(&name, false),
 		newEnvUseCommand(&name), newEnvDiffCommand(&name), newEnvGrantCommand(&name), newEnvRevokeCommand(&name),
-		newEnvRestrictCommand(&name, true), newEnvRestrictCommand(&name, false), newEnvEditCommand(&name), newEnvRemoveCommand(&name))
+		newEnvRestrictCommand(&name, true), newEnvRestrictCommand(&name, false), newEnvEditCommand(&name), newEnvRemoveCommand(&name),
+		newEnvMirrorCommand(&name), newEnvUnmirrorCommand(&name))
 	return cmd
 }
 
@@ -116,19 +118,140 @@ func printEnvs(cmd *cobra.Command, s *engine.Session) error {
 	fmt.Fprintln(out)
 	if len(l.Envs) == 0 {
 		fmt.Fprintln(out, "Only development so far: `portal env add production` makes another.")
-		return nil
+		return printMirrors(out, s)
 	}
 	if len(l.Branches) == 0 {
 		fmt.Fprintln(out, "No branch is mapped yet, so every checkout has development values: `portal env map main production`.")
+	} else {
+		fmt.Fprintln(out, "Branches:")
+		tw = tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+		for _, r := range l.Branches {
+			fmt.Fprintf(tw, "  %s\t→ %s\n", r.Pattern, r.Env)
+		}
+		fmt.Fprintf(tw, "  anything else\t→ %s\n", engine.DefaultEnv)
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+	}
+	printOlder(out, s.Dev)
+	return printMirrors(out, s)
+}
+
+func printMirrors(out io.Writer, s *engine.Session) error {
+	ms := s.Mirrors()
+	if len(ms) == 0 {
 		return nil
 	}
-	fmt.Fprintln(out, "Branches:")
-	tw = tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
-	for _, r := range l.Branches {
-		fmt.Fprintf(tw, "  %s\t→ %s\n", r.Pattern, r.Env)
+	fmt.Fprintln(out, "\nMirrors, written in every checkout from its own file:")
+	tw := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+	for _, m := range ms {
+		fmt.Fprintf(tw, "  %s\t%s\n", m.To, mirrorHint(m))
 	}
-	fmt.Fprintf(tw, "  anything else\t→ %s\n", engine.DefaultEnv)
 	return tw.Flush()
+}
+
+// mirrorHint says what a mirror is and how it stands here.
+func mirrorHint(m engine.MirrorStatus) string {
+	what := "of " + m.From
+	if len(m.Keys) > 0 {
+		what = strings.Join(m.Keys, ", ") + " " + what
+	}
+	switch m.State {
+	case "written":
+		return what
+	case "edited":
+		return what + " · edited here, so Portal stopped writing it: put the edits in " + m.From + ", then delete it"
+	case "exists":
+		return what + " · already here and not from Portal: delete it and Portal writes it"
+	case "tracked":
+		return what + " · not written: add it to .gitignore"
+	case "no-source":
+		return what + " · this checkout has no " + m.From
+	case "inject":
+		return what + " · not on an inject-only machine"
+	}
+	return what + " → portal pull writes it"
+}
+
+func newEnvMirrorCommand(name *string) *cobra.Command {
+	var keys []string
+	cmd := &cobra.Command{
+		Use:   "mirror <file> <copy>",
+		Short: "Also write a file at another path in every checkout",
+		Long: `Write a file again at another path, in every checkout of the project, with
+that checkout's values: for a tool that reads another file, or a package of a
+monorepo. --keys writes only some keys of a .env file.
+
+  portal env mirror .env .env.local
+  portal env mirror .env apps/web/.env --keys 'NEXT_PUBLIC_*'
+
+A mirror is written, never read: edit the file it comes from. Portal writes it
+only where git ignores the path, and never over an edit made to it.`,
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := openSession(cmd.Context(), *name)
+			if err != nil {
+				return err
+			}
+			if err := s.Engine().MirrorFile(cmd.Context(), s.Dev, args[0], args[1], keys); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Every checkout now writes %s from %s.\n", args[1], args[0])
+			if s.InjectOnly() {
+				return nil
+			}
+			changes, err := s.Pull(cmd.Context())
+			printChanges(out, changes)
+			return err
+		},
+	}
+	cmd.Flags().StringSliceVar(&keys, "keys", nil, "only these keys (names or globs such as NEXT_PUBLIC_*)")
+	return cmd
+}
+
+func newEnvUnmirrorCommand(name *string) *cobra.Command {
+	return &cobra.Command{
+		Use:   "unmirror <copy>",
+		Short: "Stop writing a mirror; checkouts delete it unless it was edited",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := openSession(cmd.Context(), *name)
+			if err != nil {
+				return err
+			}
+			if err := s.Engine().UnmirrorFile(cmd.Context(), s.Dev, args[0]); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s is no longer a mirror.\n", args[0])
+			if s.InjectOnly() {
+				return nil
+			}
+			changes, err := s.Pull(cmd.Context())
+			printChanges(cmd.OutOrStdout(), changes)
+			return err
+		},
+	}
+}
+
+// printOlder warns about the project's machines that run Portal from
+// before environments (SYNC-RULES §4.10, older clients).
+func printOlder(out io.Writer, dev *engine.Vault) {
+	older := dev.OlderMachines()
+	if len(older) == 0 {
+		return
+	}
+	var names []string
+	for _, id := range older {
+		names = append(names, dev.DeviceName(id))
+	}
+	fmt.Fprintf(out, "\n! %s %s Portal from before environments (alpha.6 or earlier).\n", joinAnd(names), plural(len(names), "runs", "run"))
+	who, them := "one of them", "them: `portal update` on each"
+	if len(names) == 1 {
+		who, them = "it", "it: `portal update` there"
+	}
+	fmt.Fprintf(out, "  If %s revokes a machine or removes someone, only development moves to a new\n", who)
+	fmt.Fprintf(out, "  key until a newer machine syncs. Update %s.\n", them)
 }
 
 // printEnvLine says which environment the checkout has, on projects that
@@ -542,4 +665,12 @@ func editPrivately(dir, base string, content []byte) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w (nothing was shared)", editor, err)
 	}
 	return os.ReadFile(f)
+}
+
+// joinAnd lists names as "a, b and c".
+func joinAnd(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }

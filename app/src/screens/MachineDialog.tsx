@@ -89,6 +89,8 @@ export function MachineDialog({
             {m.self ? "This machine" : machineOnline(m) ? `Seen ${ago(m.last_seen)} ago` : m.last_seen && !m.last_seen.startsWith("0001") ? `Offline for ${ago(m.last_seen)}` : "Not synced yet"}
             <span className="dot-sep">·</span>
             reads {plural(readCount, "project")}
+            {(m.version || m.older) && <span className="dot-sep">·</span>}
+            {m.older ? <span style={{ color: "var(--warn)" }}>Portal from before alpha.7: update it</span> : m.version && <span className="p-mono">portal {m.version}</span>}
           </p>
         </div>
         <Esc onClick={close} />

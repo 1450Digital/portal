@@ -36,6 +36,7 @@ export interface Checkout {
   branch?: string;
   /** Keeps env whatever its branch (`portal env use`). */
   env_pinned?: boolean;
+  mirrors?: MirrorStatus[];
 }
 
 export interface ActivityItem {
@@ -70,6 +71,10 @@ export interface Machine {
   last_seen?: string;
   /** Gets every new project, rather than only those it's given. */
   new_projects?: boolean;
+  /** The Portal version its newest receipt reports. */
+  version?: string;
+  /** It reports none: Portal from before environments (alpha.6 or earlier). */
+  older?: boolean;
 }
 
 export interface Cell {
@@ -237,6 +242,9 @@ export interface ProjectEnvs {
   /** This machine may add and remove environments (the owner's). */
   adds: boolean;
   default_branch?: string;
+  /** The project's machines on Portal from before environments, by name. */
+  older?: string[];
+  mirrors: Mirror[];
 }
 
 export const DEV = "development";
@@ -370,7 +378,21 @@ export type EnvRequest =
   | { vault_id: string; action: "unmap"; pattern: string }
   | { vault_id: string; action: "grant"; env: string; member: string; role?: Member["role"] }
   | { vault_id: string; action: "revoke"; env: string; member: string }
-  | { vault_id: string; action: "use"; root: string; env: string };
+  | { vault_id: string; action: "use"; root: string; env: string }
+  | { vault_id: string; action: "mirror"; from: string; to: string; keys?: string[] }
+  | { vault_id: string; action: "unmirror"; to: string };
+
+/** A file every checkout also writes at another path, only Keys if set. */
+export interface Mirror {
+  from: string;
+  to: string;
+  keys?: string[];
+}
+
+/** How a mirror stands in one checkout. */
+export interface MirrorStatus extends Mirror {
+  state: "written" | "edited" | "exists" | "tracked" | "no-source" | "inject" | "pending";
+}
 
 /** What the Settings screen shows (GET /v1/settings). Names, IDs and versions only. */
 export interface Settings {

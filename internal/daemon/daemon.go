@@ -136,6 +136,8 @@ type Checkout struct {
 	// the branch (`portal env use`).
 	Branch    string `json:"branch,omitempty"`
 	EnvPinned bool   `json:"env_pinned,omitempty"`
+	// Mirrors are the project's mirrors and how each stands here.
+	Mirrors []engine.MirrorStatus `json:"mirrors,omitempty"`
 }
 
 // Activity is one thing the daemon did.
@@ -423,6 +425,7 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 		st.Error = eerr.Error()
 	}
 	st.Sends = s.Sends()
+	st.Mirrors = s.Mirrors()
 	if s.HasEnvs() {
 		w := s.Wants()
 		st.Env, st.EnvWhy, st.EnvWanted = s.EnvName(), w.Why, w.Wanted

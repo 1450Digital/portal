@@ -41,6 +41,9 @@ const (
 type EnvList struct {
 	Envs     []EnvEntry   `json:"environments,omitempty"`
 	Branches []BranchRule `json:"branches,omitempty"`
+	// Mirrors are files every checkout also writes at other paths
+	// (mirror.go), whatever its environment.
+	Mirrors []Mirror `json:"mirrors,omitempty"`
 }
 
 // EnvEntry is one environment: its name and vault.
@@ -75,7 +78,11 @@ func (l EnvList) entry(name string) *EnvEntry {
 }
 
 func (l EnvList) clone() EnvList {
-	return EnvList{Envs: slices.Clone(l.Envs), Branches: slices.Clone(l.Branches)}
+	ms := slices.Clone(l.Mirrors)
+	for i := range ms {
+		ms[i].Keys = slices.Clone(ms[i].Keys)
+	}
+	return EnvList{Envs: slices.Clone(l.Envs), Branches: slices.Clone(l.Branches), Mirrors: ms}
 }
 
 // Match returns the environment for branch and the pattern that chose it.
@@ -568,7 +575,7 @@ func (s *Session) SwitchEnv(ctx context.Context, unattended bool) (*Change, erro
 		}
 	}
 	co := &home.Checkout{Root: s.co.Root, ProjectID: s.co.ProjectID, VaultID: target.ID, Personal: personal,
-		Origin: s.co.Origin, EnvPin: s.co.EnvPin, Files: map[string]*home.FileState{}}
+		Origin: s.co.Origin, EnvPin: s.co.EnvPin, Files: map[string]*home.FileState{}, Mirrors: s.co.Mirrors}
 	if target.Kind == kindEnvironment {
 		co.Env = target.Environment
 	}
@@ -601,6 +608,7 @@ func (s *Session) SwitchEnv(ctx context.Context, unattended bool) (*Change, erro
 		}
 	}
 	s.Vault, s.Shared, s.co, s.replaces, s.envLost = src, target, co, "", false
+	s.mirror() // what it can't write, the next pull reports
 	if err := s.save(); err != nil {
 		return nil, err
 	}

@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,5 +170,45 @@ func TestAppEnvironments(t *testing.T) {
 	eventually(t, "production gone, with its branch rule", func() bool {
 		p := project()
 		return p != nil && len(p.Envs.List) == 1 && len(p.Envs.Branches) == 0
+	})
+}
+
+// A mirror set from the app is written in the checkout, and listed with how
+// it stands there.
+func TestAppMirrors(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	r := newRig(t, ctx)
+	os.WriteFile(filepath.Join(r.root, ".gitignore"), []byte(".env\n.env.local\n"), 0o600)
+	d := start(t, r.laptop)
+	var dev string
+	eventually(t, "the project", func() bool {
+		if m := d.Model(); m != nil && len(m.Projects) == 1 && m.Projects[0].Envs != nil {
+			dev = m.Projects[0].VaultID
+			return true
+		}
+		return false
+	})
+	if _, err := d.ChangeEnvs(ctx, EnvRequest{VaultID: dev, Action: "mirror", From: ".env", To: ".env.local", Keys: []string{"STRIPE_*"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ChangeEnvs(ctx, EnvRequest{VaultID: dev, Action: "mirror", From: ".env", To: "../x"}); err == nil {
+		t.Fatal("mirrored outside the project")
+	}
+	eventually(t, "the mirror written and listed", func() bool {
+		b, err := os.ReadFile(filepath.Join(r.root, ".env.local"))
+		if err != nil || !strings.Contains(string(b), "STRIPE_KEY=") || strings.Contains(string(b), "PORT=") {
+			return false
+		}
+		m := d.Model()
+		cos := d.Snapshot().Checkouts
+		return m != nil && len(m.Projects[0].Envs.Mirrors) == 1 && len(cos) == 1 && len(cos[0].Mirrors) == 1 && cos[0].Mirrors[0].State == "written"
+	})
+	if _, err := d.ChangeEnvs(ctx, EnvRequest{VaultID: dev, Action: "unmirror", To: ".env.local"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the mirror gone", func() bool {
+		_, err := os.Stat(filepath.Join(r.root, ".env.local"))
+		return errors.Is(err, fs.ErrNotExist)
 	})
 }

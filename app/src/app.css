@@ -1823,3 +1823,33 @@ button {
   color: var(--danger);
   white-space: normal;
 }
+
+/* ---- Mirrors (Files tab) ---- */
+.mirrors {
+  display: flex;
+  flex-direction: column;
+  margin-top: 28px;
+}
+
+.mirrors-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.mirrors-head .p-secondary {
+  white-space: normal;
+}
+
+.mirror-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 1.2fr) minmax(160px, 1.2fr) minmax(180px, 1.2fr) 90px;
+  gap: 16px;
+  align-items: center;
+}
+
+.mirror-form {
+  padding-left: 0;
+}

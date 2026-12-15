@@ -19,6 +19,7 @@ import {
   api,
   envOf,
   envTone,
+  type MirrorStatus,
   plural,
   shortPath,
 } from "../api";
@@ -403,6 +404,7 @@ export function ProjectView({
                 })}
               </div>
             )}
+            {!locked && tab === "files" && p.envs && <Mirrors project={p} files={files.map((f) => f.path)} refresh={refresh} />}
 
             {!locked && tab === "machines" && (
               <>
@@ -908,6 +910,16 @@ function Environments({ project: p, current, choose, refresh }: { project: Proje
         </div>
       )}
 
+      {hasEnvs && (envs.older?.length ?? 0) > 0 && (
+        <div className="banner banner-warn banner-share">
+          <Chip tone="warn">older portal</Chip>
+          <span className="p-secondary" style={{ whiteSpace: "normal" }}>
+            <span style={{ color: "var(--text)" }}>{andList(envs.older!)}</span> {envs.older!.length === 1 ? "runs" : "run"} Portal from before environments. If{" "}
+            {envs.older!.length === 1 ? "it revokes" : "one of them revokes"} a machine or removes someone, only development moves to a new key until a newer
+            machine syncs. Update {envs.older!.length === 1 ? "it" : "them"}: <span className="p-mono">portal update</span>.
+          </span>
+        </div>
+      )}
       {mapping && <MapBranch project={p} current={current} busy={busy !== null} run={run} close={() => setMapping(false)} />}
       {adding && (
         <AddEnv
@@ -926,6 +938,157 @@ function Environments({ project: p, current, choose, refresh }: { project: Proje
 }
 
 type Run = (key: string, fn: () => Promise<unknown>) => Promise<boolean>;
+
+const mirrorNote: Record<MirrorStatus["state"], { tone: Tone; text: string }> = {
+  written: { tone: "ok", text: "written" },
+  pending: { tone: "empty", text: "the next sync writes it" },
+  edited: { tone: "warn", text: "edited here: Portal stopped writing it" },
+  exists: { tone: "warn", text: "already here, not from Portal" },
+  tracked: { tone: "warn", text: "not in .gitignore: not written" },
+  "no-source": { tone: "empty", text: "no source file here" },
+  inject: { tone: "empty", text: "inject-only: not written" },
+};
+
+/** Files every checkout also writes at other paths: one environment into several files. */
+function Mirrors({ project: p, files, refresh }: { project: Project; files: string[]; refresh: () => void }) {
+  const envs = p.envs!;
+  const here = (p.checkouts ?? []).flatMap((c) => c.mirrors ?? []);
+  const [adding, setAdding] = useState(false);
+  const [from, setFrom] = useState(files.find((f) => f === ".env") ?? files[0] ?? "");
+  const [to, setTo] = useState("");
+  const [keys, setKeys] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (key: string, fn: () => Promise<unknown>) => {
+    setBusy(key);
+    setError(null);
+    try {
+      await fn();
+      refresh();
+      return true;
+    } catch (e) {
+      setError(errText(e));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+  if (envs.mirrors.length === 0 && !envs.runs) return null;
+  const isEnv = /(^|\/)\.env(\.|$)/.test(from);
+  const submit = async () => {
+    const ks = isEnv ? keys.split(/[\s,]+/).filter(Boolean) : [];
+    if (await run("add", () => api.envs({ vault_id: p.vault_id, action: "mirror", from, to: to.trim(), keys: ks.length ? ks : undefined }))) {
+      setAdding(false);
+      setTo("");
+      setKeys("");
+    }
+  };
+  return (
+    <div className="mirrors">
+      <div className="mirrors-head">
+        <span className="p-label">mirrors</span>
+        <span className="p-secondary">written again at another path in every checkout, with its values. Edit the source, not the mirror.</span>
+        <span style={{ flex: 1 }} />
+        {envs.runs && !adding && (
+          <button className="link" onClick={() => setAdding(true)}>
+            + Mirror a file
+          </button>
+        )}
+      </div>
+      {envs.mirrors.map((m) => {
+        const st = here.find((x) => x.to === m.to);
+        const note = st ? mirrorNote[st.state] : null;
+        return (
+          <div key={m.to} className="table-row mirror-row">
+            <span className="p-mono" style={{ color: "var(--text)" }}>
+              {m.to}
+            </span>
+            <span className="p-secondary">
+              {m.keys?.length ? <span className="p-mono">{m.keys.join(", ")}</span> : "all"} of <span className="p-mono">{m.from}</span>
+            </span>
+            <span className="state">
+              {note ? (
+                <>
+                  <StatusSquare tone={note.tone} />
+                  <span className="p-label" style={note.tone === "warn" ? { color: "var(--warn)" } : undefined}>
+                    {note.text}
+                  </span>
+                </>
+              ) : (
+                <span className="p-label">no checkout</span>
+              )}
+            </span>
+            <span style={{ textAlign: "right" }}>
+              {envs.runs && (
+                <button
+                  className="link danger-link"
+                  disabled={busy !== null}
+                  title="Checkouts delete it, unless it was edited there"
+                  onClick={() => run(`rm:${m.to}`, () => api.envs({ vault_id: p.vault_id, action: "unmirror", to: m.to }))}
+                >
+                  {busy === `rm:${m.to}` ? "Removing…" : "Stop"}
+                </button>
+              )}
+            </span>
+          </div>
+        );
+      })}
+      {adding && (
+        <div className="envform mirror-form">
+          <div className="envform-row">
+            <span className="p-label envform-label">file</span>
+            <select className="input p-mono envform-input" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="File to mirror">
+              {files.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="envform-row">
+            <span className="p-label envform-label">also at</span>
+            <input
+              className="input p-mono envform-input"
+              value={to}
+              autoFocus
+              aria-label="Path of the mirror"
+              placeholder=".env.local"
+              spellCheck={false}
+              onChange={(e) => setTo(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && to.trim() && submit()}
+            />
+          </div>
+          {isEnv && (
+            <div className="envform-row">
+              <span className="p-label envform-label">only keys</span>
+              <input
+                className="input p-mono envform-input"
+                value={keys}
+                aria-label="Only these keys"
+                placeholder="all, or NEXT_PUBLIC_*"
+                spellCheck={false}
+                onChange={(e) => setKeys(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && to.trim() && submit()}
+              />
+            </div>
+          )}
+          <p className="p-secondary envform-note">Portal writes it only where git ignores the path, and never over an edit made to it.</p>
+          <div className="envform-row" style={{ marginLeft: 80 }}>
+            <Button variant="primary" onClick={submit} disabled={busy !== null || !to.trim() || !from}>
+              {busy === "add" ? "Adding…" : "Mirror"}
+            </Button>
+            <Button variant="ghost" onClick={() => setAdding(false)} disabled={busy !== null}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+      {error && <p className="p-secondary" style={{ color: "var(--danger)" }}>{error}</p>}
+    </div>
+  );
+}
+
+const andList = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
 function MapBranch({ project: p, current, busy, run, close }: { project: Project; current: string; busy: boolean; run: Run; close: () => void }) {
   const envs = p.envs!;

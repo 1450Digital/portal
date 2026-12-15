@@ -223,7 +223,7 @@ Paths under `.portal/` hold Portal's own metadata. Clients never write them to d
 - `.portal/machine/<device id>/<path>` holds that device's own values for an env file (SYNC-RULES R4). Only versions written by that device count.
 - `.portal/members.json` (`{"owner_name": "Mo", "members": [{account, name, role}…]}`) lists the other accounts a vault is shared with (§5.7). Only versions written by the owner's devices count.
 - `.portal/bases.json` (`{path: seq…}`), in a personal vault only (`{"kind": "personal", "shared": <vault id>}`), records which version of each shared file the personal copy is based on (§5.7).
-- `.portal/environments.json` (`{"environments": [{name, vault, from}…], "branches": [{pattern, env}…]}`), in a project's own vault only, lists the project's environments other than development and which branches get which (§5.8). Versions count only if written by an account that runs the project, from a device that isn't a follower.
+- `.portal/environments.json` (`{"environments": [{name, vault, from}…], "branches": [{pattern, env}…], "mirrors": [{from, to, keys}…]}`), in a project's own vault only, lists the project's environments other than development, which branches get which (§5.8), and the mirrors: files every checkout writes again at another path, all of `from` or only `keys` (names or `*` globs), from what it has on disk. Versions count only if written by an account that runs the project, from a device that isn't a follower.
 - `.portal/access.json` (`{"devices": [id…]}`) is the vault's access list: the devices that hold its current key. The relay serves each device only its own grants, so this is how a device knows whom to seal the next epoch to. The newest of the access list and the last `rotate`'s grants is authoritative. A device added to the chain after it was written is counted in (builds before access lists granted every vault to every new device), so approving a device for some vaults only rewrites the access list of every other vault the approver holds.
 - The **account vault** holds no files: its access list names the devices that get every new vault. A vault is created for this device, every recovery kit, and the account vault's holders. A device left out of it (approved for chosen vaults, or turned off) gets only the vaults it is given; it can't read the account vault, so it can't put itself back. Without an account vault, every device gets new vaults.
 
@@ -235,6 +235,15 @@ After every sync and every write, a device signs what it has verified. If its he
 receipt = { vault_id, device_id, seq, hash = H(entry[seq]), issued_at }
 sig     = Sign(device, "portal/v1/receipt", enc("portal/v1/receipt", vault_id, device_id, seq, hash, issued_at))
 ```
+
+From 0.1.0-alpha.7 a receipt also says which Portal the device runs, signed apart so that older clients still verify the receipt itself:
+
+```
+version     = the device's Portal version
+version_sig = Sign(device, "portal/v1/receipt-version", enc("portal/v1/receipt-version", vault_id, device_id, seq, issued_at, version))
+```
+
+A device republishes its receipt as soon as its version differs from the one in its stored receipt. A receipt without a verified version comes from a device older than alpha.7; clients can tell only once they get some versioned receipts at all, since a relay from before alpha.7 drops the field when it serves receipts (it now serves them as stored).
 
 The relay keeps the latest receipt per device and vault (`PUT`/`GET /v1/accounts/{a}/vaults/{v}/receipts`). It accepts only a device's own, correctly signed receipt, and never replaces one with a lower `seq` (an equal one is a heartbeat). Clients verify every receipt against the chain (active devices only) and compare it with their own verified log:
 

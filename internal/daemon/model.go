@@ -11,6 +11,7 @@ import (
 	"github.com/1450digital/portal/internal/engine"
 	"github.com/1450digital/portal/internal/home"
 	"github.com/1450digital/portal/internal/project"
+	"github.com/1450digital/portal/internal/version"
 )
 
 // Model is everything the desktop app shows, rebuilt on every sync and
@@ -33,6 +34,11 @@ type Machine struct {
 	LastSeen time.Time `json:"last_seen,omitempty"` // newest signed receipt
 	// NewProjects: it gets every new project, rather than only those given.
 	NewProjects bool `json:"new_projects"`
+	// Version is the Portal version its newest receipt reports. Older: it
+	// reports none, so it runs alpha.6 or earlier (known only once the
+	// relay passes versions on).
+	Version string `json:"version,omitempty"`
+	Older   bool   `json:"older,omitempty"`
 }
 
 // Cell is one project on one machine in the sync map.
@@ -225,10 +231,12 @@ func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error)
 		m.History = append(m.History, p.History...)
 		m.Projects = append(m.Projects, p)
 	}
+	machineVersions(m, vs)
 	for i := range m.Machines {
 		m.Machines[i].LastSeen = seen[m.Machines[i].ID]
 		if m.Machines[i].Self {
 			m.Machines[i].LastSeen = time.Now()
+			m.Machines[i].Version, m.Machines[i].Older = version.Version, false
 		}
 	}
 	sort.Slice(m.Projects, func(i, j int) bool { return m.Projects[i].Name < m.Projects[j].Name })
@@ -237,6 +245,32 @@ func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error)
 		m.History = m.History[:historyLimit]
 	}
 	return m, nil
+}
+
+// machineVersions sets each machine's version from its newest receipt
+// across the projects.
+func machineVersions(m *Model, vs []*engine.Vault) {
+	newest := map[string]int64{}
+	served := false
+	for _, v := range vs {
+		vers, ok := v.MachineVersions()
+		served = served || ok
+		for id, r := range v.Receipts() {
+			if r.IssuedAt < newest[id] {
+				continue
+			}
+			newest[id] = r.IssuedAt
+			for i := range m.Machines {
+				if m.Machines[i].ID == id {
+					m.Machines[i].Version = vers[id]
+				}
+			}
+		}
+	}
+	for i := range m.Machines {
+		_, synced := newest[m.Machines[i].ID]
+		m.Machines[i].Older = served && synced && m.Machines[i].Version == ""
+	}
 }
 
 // projectOf is vault v (a project, or one of its environments, env) as the
@@ -309,6 +343,12 @@ type ProjectEnvs struct {
 	// DefaultBranch is the repository's default branch, from a checkout
 	// here: the branch suggested for production.
 	DefaultBranch string `json:"default_branch,omitempty"`
+	// Older names the project's machines that run Portal from before
+	// environments: a revocation from one of them leaves the other
+	// environments on their old key until a newer machine syncs.
+	Older []string `json:"older,omitempty"`
+	// Mirrors are files every checkout also writes at other paths.
+	Mirrors []engine.Mirror `json:"mirrors"`
 }
 
 // EnvView is one environment of a project.
@@ -341,6 +381,15 @@ func (d *Daemon) envsOf(ctx context.Context, dev *engine.Vault, m *Model, cos []
 		Runs:     d.e.MayChangeEnvs(dev),
 	}
 	out.Adds = out.Runs && dev.Mine()
+	out.Mirrors = l.Mirrors
+	if out.Mirrors == nil {
+		out.Mirrors = []engine.Mirror{}
+	}
+	if len(l.Envs) > 0 {
+		for _, id := range dev.OlderMachines() {
+			out.Older = append(out.Older, dev.DeviceName(id))
+		}
+	}
 	if out.Branches == nil {
 		out.Branches = []engine.BranchRule{}
 	}

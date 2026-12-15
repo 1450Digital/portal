@@ -225,6 +225,10 @@ type Checkout struct {
 	// EnvPin, if set, is the environment this checkout keeps whatever its
 	// branch (`portal env use`).
 	EnvPin string `json:"env_pin,omitempty"`
+	// Mirrors are the files Portal wrote as mirrors of others (engine
+	// mirror.go), each with the hash of what it wrote: a mirror that no
+	// longer has that was edited here, and Portal leaves it alone.
+	Mirrors map[string]string `json:"mirrors,omitempty"`
 }
 
 // Checkout origins.

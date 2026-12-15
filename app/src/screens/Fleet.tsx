@@ -31,6 +31,7 @@ export function Fleet({
     `${online.length} online`,
     offline.length > 0 && `${offline.length} offline ${ago(offline[0].last_seen)}`,
     fresh.length > 0 && `${fresh.length} not synced yet`,
+    machines.some((m) => m.older) && `${machines.filter((m) => m.older).length} on an older portal`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -131,6 +132,7 @@ export function Fleet({
                   <span className="p-label">
                     {m.self ? (status.role === "follower" ? "this machine · follower" : "this machine") : machineOnline(m) ? `seen ${ago(m.last_seen)} ago` : m.last_seen && !m.last_seen.startsWith("0001") ? `offline ${ago(m.last_seen)}` : "not synced yet"}
                     {m.new_projects === false && " · chosen projects"}
+                    {m.older && <span style={{ color: "var(--warn)" }}> · older portal</span>}
                   </span>
                 </div>
               ))}

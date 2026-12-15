@@ -154,6 +154,13 @@ portal env edit production               # change production's .env without swit
 
 In the app, the project page has the same: an environment switcher above the tabs, the branch rules under it, who reads each environment in its People tab, and each checkout's branch and environment, which you can pin.
 
+A tool that reads another file, or a package of a monorepo, can get the same values written again elsewhere. A mirror is written, never read, and only where git ignores it:
+
+```bash
+portal env mirror .env .env.local
+portal env mirror .env apps/web/.env --keys 'NEXT_PUBLIC_*'
+```
+
 ## Agents: use secrets without seeing them
 
 Give an agent a session instead of the values. It can list the keys and run commands with them set, and their values are masked in what it reads back. It can read a value only if you allow that key.

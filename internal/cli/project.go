@@ -285,6 +285,9 @@ func newStatusCommand() *cobra.Command {
 				fmt.Fprintf(tw, "  %s\t%s\t%s\n", f.Path, f.State, statusHint(f))
 				unsent = unsent || f.Unsent
 			}
+			for _, m := range s.Mirrors() {
+				fmt.Fprintf(tw, "  %s\tmirror\t%s\n", m.To, mirrorHint(m))
+			}
 			defer printClashes(out, s)
 			switch {
 			case s.InjectOnly():

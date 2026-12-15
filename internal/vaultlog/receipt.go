@@ -8,7 +8,10 @@ import (
 	"github.com/1450digital/portal/internal/devicechain"
 )
 
-const receiptSigCtx = "portal/v1/receipt"
+const (
+	receiptSigCtx        = "portal/v1/receipt"
+	receiptVersionSigCtx = "portal/v1/receipt-version"
+)
 
 // ErrReceipt marks a head receipt that does not verify.
 var ErrReceipt = errors.New("vaultlog: bad head receipt")
@@ -25,6 +28,38 @@ type Receipt struct {
 	Hash     []byte `json:"hash"`
 	IssuedAt int64  `json:"issued_at"`
 	Sig      []byte `json:"sig"`
+	// Version is the Portal version the device runs, signed apart
+	// (VersionSig) so that older clients still verify the receipt itself.
+	// Devices before 0.1.0-alpha.7 leave it out.
+	Version    string `json:"version,omitempty"`
+	VersionSig []byte `json:"version_sig,omitempty"`
+}
+
+func (r *Receipt) versionBody() []byte {
+	return pcrypto.Enc(receiptVersionSigCtx, r.VaultID, r.DeviceID, r.Seq, uint64(r.IssuedAt), r.Version)
+}
+
+// SignVersion adds the version dev runs to a receipt dev signed.
+func (r *Receipt) SignVersion(dev *pcrypto.DeviceKeys, version string) {
+	r.Version = version
+	r.VersionSig = dev.Sign(receiptVersionSigCtx, r.versionBody())
+}
+
+// VerifiedVersion is the version a receipt reports, "" if it reports none
+// or its signature doesn't verify. Call it on a receipt VerifyReceipt took.
+func (r *Receipt) VerifiedVersion(chains devicechain.Chains) string {
+	if r.Version == "" {
+		return ""
+	}
+	chain, ok := chains.ChainOf(r.DeviceID)
+	if !ok {
+		return ""
+	}
+	d, ok := chain.Device(r.DeviceID)
+	if !ok || !pcrypto.Verify(d.SignPub, receiptVersionSigCtx, r.versionBody(), r.VersionSig) {
+		return ""
+	}
+	return r.Version
 }
 
 // Body is the signed encoding.

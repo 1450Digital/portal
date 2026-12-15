@@ -161,3 +161,46 @@ func TestReceiptHeartbeat(t *testing.T) {
 		t.Fatalf("idle machine's receipt not refreshed: %d", got)
 	}
 }
+
+// Machines say which Portal they run in their receipts, signed; one that
+// says nothing runs Portal from before environments (SYNC-RULES §4.10).
+func TestReceiptsReportVersions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	laptop, vps := newPair(t, ctx)
+	if _, err := vps.session(ctx).Pull(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ls := laptop.session(ctx)
+	if err := ls.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	vers, served := ls.Vault.MachineVersions()
+	if !served || vers[vps.e.Device.ID()] == "" || len(ls.Vault.OlderMachines()) != 0 {
+		t.Fatalf("versions %v (served %v), older %v", vers, served, ls.Vault.OlderMachines())
+	}
+
+	// The VPS goes back to an older Portal: its receipt has no version.
+	v := vps.session(ctx).Vault
+	old := vaultlog.SignReceipt(vps.e.Device, v.ID, v.head, vps.e.Now().Add(time.Second))
+	if err := vps.e.Client.PutReceipt(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if o := ls.Vault.OlderMachines(); len(o) != 1 || o[0] != vps.e.Device.ID() {
+		t.Fatalf("older machines: %v", o)
+	}
+
+	// A version the machine didn't sign doesn't count.
+	forged := old
+	forged.Version, forged.VersionSig = "9.9.9", bytes.Repeat([]byte{1}, 64)
+	if got := forged.VerifiedVersion(laptop.e.chains()); got != "" {
+		t.Fatalf("a forged version verified: %q", got)
+	}
+	forged.SignVersion(laptop.e.Device, "9.9.9") // signed by another machine
+	if got := forged.VerifiedVersion(laptop.e.chains()); got != "" {
+		t.Fatalf("a version signed by another machine verified: %q", got)
+	}
+}

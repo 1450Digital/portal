@@ -311,7 +311,7 @@ In the app, the project page gets an environment switcher above the tabs. Secret
 - Keeping an admin out of an environment.
 - Per-environment branch protection. For example, "only CI may write production": possible later as a rule that production has no writers but service machines.
 - Environments without git (a folder with no repository): those stay on development, or use a pin.
-- Rendering one environment's values into several files, such as `.env` and `.env.local` at once.
+- ~~Rendering one environment's values into several files~~: built after E1c as mirrors (below).
 
 #### Order of work and tests
 
@@ -339,7 +339,7 @@ In the app, the project page gets an environment switcher above the tabs. Secret
 - **`portal env edit production [.env]`** opens the file in `$EDITOR` from a mode-0600 copy under Portal's own folder, shares it on save (refused if it moved meanwhile), and deletes the copy. **`portal env remove staging`** (owner) unlists it with its branch rules; checkouts on it go back to development.
 - **Revocations** move environments to a new key too: the daemon's rotation after a revoked machine now covers environment vaults.
 - **Team commands act on the project**, whichever environment the checkout has: `portal team` and `portal delete` always mean the project.
-- **Not built:** marking a copied key as meant to be the same (the count of keys still equal to their source is shown), and the warning about machines on older versions (machines don't report their version yet; it needs a relay change).
+- **Not built:** marking a copied key as meant to be the same (the count of keys still equal to their source is shown). The warning about machines on older versions came after E1c (below).
 - Tests: `TestRestrictedEnvironment` (a writer not let into production gets development on `main` and can't fetch its grants from the relay; granted as a reader she reads it and can't share to it; revoked, a new key and development again; removed from the project, out of staging too), `TestServiceMachineNeverFallsBack` (a deploy box invited to production uses it on any branch and can't read staging; a CI runner on `main` stops instead of falling back, and reads staging when chosen), `TestAdminRunsEnvironments` (an admin reads production, grants it to a writer who reads it on her word, and loses it when unmade).
 
 #### As built in E1c
@@ -354,6 +354,16 @@ In the app, the project page gets an environment switcher above the tabs. Secret
 - **The Team screen** lists each restricted environment and who reads it.
 - **LocalAPI:** the model has each project's `envs` (environments, each with its own view, branch rules, what this machine may change), each checkout its `branch` and `env_pinned`; `POST /v1/envs` adds, removes, maps, unmaps, restricts, opens, grants, revokes and pins; `POST /v1/invite` takes `envs` for a service machine.
 - Tests: `TestAppEnvironments` (daemon: an environment added from the app with its branch, the model's views, copy count and checkouts, a pin back to development, refusals, and removal).
+
+#### Built after E1c (2026-12-15)
+
+- **Machines on older versions.** Each machine's receipts now say which Portal it runs, signed (PROTOCOL §5.6), and the relay serves receipts as stored so the field reaches clients. A machine whose receipt reports no version runs alpha.6 or earlier. On a project with environments, `portal env` and the app's environment bar name the project's machines that do, and say what it means: a revocation or removal made from one of them moves only development to a new key until a newer machine syncs, so update them. The Fleet screen marks such a machine "older portal" and its dialog shows each machine's version. Nothing is said while the relay doesn't pass versions on (a relay from before alpha.7), nor about machines that never synced the project.
+- **One environment into several files: mirrors.** `portal env mirror .env .env.local` makes every checkout of the project write `.env` again at `.env.local`; `--keys 'NEXT_PUBLIC_*'` writes only those keys of a `.env` file, for a package of a monorepo (`portal env mirror .env apps/web/.env --keys 'NEXT_PUBLIC_*'`). `portal env unmirror .env.local` stops it. The owner and admins set mirrors, like branch rules; they're part of `environments.json`, so every checkout gets the same ones, and they work on projects with development only.
+  - A mirror follows the file as it is on disk in that checkout, whatever its environment: on `main` it has production values. It's written after each pull, push and switch, with a first line saying where it comes from.
+  - A mirror is output only: Portal never reads it back, sends it or merges it. So Portal writes one only where git ignores the path, and only over what it wrote itself (or a file that already has exactly that). A mirror edited by hand, or a file that was there before, is left alone and `portal status` says so; deleting it lets Portal write it again. Unmirrored, a mirror is deleted where it is still what Portal wrote.
+  - A path that's a mirror can't also be synced (`portal add` refuses it), a mirror can't be mirrored, and paths stay inside the checkout, out of `.git` and `.portal`. Inject-only machines write none.
+  - `portal status` and `portal env` list each mirror and how it stands; the app's Files tab lists them with their state here, and the owner and admins add and stop them there.
+- Tests: `TestReceiptsReportVersions` (engine: versions verified, a machine back on an older receipt is listed, a forged or foreign version doesn't count), `TestMirrors` (engine: whole and some keys, production values after a switch, an edit left alone until deleted, a tracked path never written, refusals, removal), `TestAppMirrors` (daemon: set and stopped from the app).
 
 ---
 

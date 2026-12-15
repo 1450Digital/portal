@@ -696,6 +696,7 @@ func (s *Session) pull(ctx context.Context, unattended bool) ([]Change, error) {
 			break
 		}
 	}
+	out = append(out, s.mirror()...)
 	return out, s.save()
 }
 
@@ -902,6 +903,7 @@ func (s *Session) Push(ctx context.Context) ([]Change, error) {
 			break
 		}
 	}
+	out = append(out, s.mirror()...)
 	return out, s.save()
 }
 
@@ -992,6 +994,10 @@ func (s *Session) Add(ctx context.Context, paths []string) ([]Change, error) {
 		}
 		if tracked[p] {
 			out = append(out, Change{Path: p, Action: "skipped", Detail: "tracked by git, so it is already shared"})
+			continue
+		}
+		if i := slices.IndexFunc(s.mirrorRules(), func(m Mirror) bool { return m.To == p }); i >= 0 {
+			out = append(out, Change{Path: p, Action: "skipped", Detail: "a mirror of " + s.mirrorRules()[i].From + ": Portal writes it from that file"})
 			continue
 		}
 		disk, err := s.read(p)
