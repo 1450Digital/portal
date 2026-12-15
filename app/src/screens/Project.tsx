@@ -1,10 +1,29 @@
-import { FolderGit2, GitBranch, RefreshCw } from "lucide-react";
+import { FolderGit2, GitBranch, Lock, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { Button, Chip, Mosaic, SectionHeader, StatusSquare, type Tone } from "@portal/ui";
 import type { Overlay } from "../App";
-import { type FileState, type KeyInfo, type Member, machinesOf, type Model, type Project, type Status, type TeamClash, type TeamInvite, ago, api, plural, shortPath } from "../api";
+import {
+  type Checkout,
+  DEV,
+  type EnvView,
+  type FileState,
+  type KeyInfo,
+  type Member,
+  machinesOf,
+  type Model,
+  type Project,
+  type Status,
+  type TeamClash,
+  type TeamInvite,
+  ago,
+  api,
+  envOf,
+  envTone,
+  plural,
+  shortPath,
+} from "../api";
 import { ActivityList } from "./Fleet";
-import { CommandBox, Segmented, Topbar } from "./common";
+import { Checkbox, CommandBox, Segmented, Topbar } from "./common";
 
 type Tab = "secrets" | "files" | "machines" | "people" | "history";
 
@@ -32,21 +51,31 @@ export function ProjectView({
   refresh: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("secrets");
-  const files = p.files ?? [];
+  // The environment shown: at first the one this machine's checkout has.
+  const allCheckouts = p.checkouts ?? [];
+  const envs = p.envs;
+  const hasEnvs = (envs?.list.length ?? 0) > 1;
+  const [envName, setEnvName] = useState<string>(() => (allCheckouts[0] ? envOf(allCheckouts[0]) : DEV));
+  const ev: EnvView | undefined = envs?.list.find((e) => e.name === envName) ?? envs?.list[0];
+  const env = ev?.name ?? DEV;
+  // The project as the chosen environment has it: development is the project itself.
+  const v: Project = ev?.view ?? { ...p, checkouts: hasEnvs ? allCheckouts.filter((c) => envOf(c) === DEV) : allCheckouts };
+  const locked = ev?.locked;
+  const files = v.files ?? [];
   const envFiles = files.filter((f) => f.keys && f.keys.length > 0);
   const [file, setFile] = useState<string | null>(null);
   const current = envFiles.find((f) => f.path === file) ?? envFiles[0];
   const machines = machinesOf(model);
-  const synced = machines.filter((m) => p.sync[m.id]?.state === "synced").length;
-  const there = machines.filter((m) => (p.sync[m.id]?.state ?? "none") !== "none").length;
-  const checkouts = p.checkouts ?? [];
+  const synced = machines.filter((m) => v.sync[m.id]?.state === "synced").length;
+  const there = machines.filter((m) => (v.sync[m.id]?.state ?? "none") !== "none").length;
+  const checkouts = v.checkouts ?? [];
   const conflict = (model.conflicts ?? []).find((c) => c.project === p.id);
   const held = checkouts.some((c) => (c.files ?? []).some((f) => f.path === conflict?.path && f.held));
   const inject = status.mode === "inject";
-  const access = p.access ?? [];
+  const access = v.access ?? [];
   // The checkout on this machine a key is kept in: the first with the file.
   const keepRoot = current && !inject ? checkouts.find((c) => (c.files ?? []).some((f) => f.path === current.path))?.root : undefined;
-  const pol = p.policy;
+  const pol = v.policy;
   const followers = pol?.followers ?? [];
   const settlers = pol?.settlers ?? [];
   const sources = machines.filter((m) => (access.length === 0 || access.includes(m.id)) && !followers.includes(m.id) && !m.kit);
@@ -56,7 +85,7 @@ export function ProjectView({
     setRuleBusy(true);
     setRuleError(null);
     try {
-      await api.setSettlers(p.vault_id, ids);
+      await api.setSettlers(v.vault_id, ids);
       refresh();
     } catch (e) {
       setRuleError(String(e instanceof Error ? e.message : e));
@@ -64,7 +93,8 @@ export function ProjectView({
       setRuleBusy(false);
     }
   };
-  const team = p.team;
+  const team = v.team;
+  const projectTeam = p.team;
   // Keys a teammate changed since get their own banner (clashes below).
   const clashed = new Set((team?.clashes ?? []).filter((c) => !c.machine).map((c) => `${c.path}:${c.key}`));
   const unshared = Object.entries(team?.unshared ?? {});
@@ -75,7 +105,7 @@ export function ProjectView({
     setSharing(true);
     setShareError(null);
     try {
-      await api.share(p.vault_id);
+      await api.share(v.vault_id);
       refresh();
     } catch (e) {
       setShareError(String(e instanceof Error ? e.message : e));
@@ -93,7 +123,7 @@ export function ProjectView({
     setShareError(null);
     try {
       if (side === "mine" || side === "theirs") {
-        await api.share(p.vault_id, [name], { [side]: [name] });
+        await api.share(v.vault_id, [name], { [side]: [name] });
       } else {
         const root = checkouts.find((co) => (co.files ?? []).some((f) => f.path === c.path))?.root;
         if (!root) throw new Error(`${c.path} has no checkout on this machine`);
@@ -124,7 +154,7 @@ export function ProjectView({
 
   return (
     <>
-      <Topbar crumbs={[team && (team.members.length > 0 || !team.mine) ? "team" : "personal", "projects", p.name]}>
+      <Topbar crumbs={[projectTeam && (projectTeam.members.length > 0 || !projectTeam.mine) ? "team" : "personal", "projects", p.name, ...(hasEnvs ? [env] : [])]}>
         <Button variant="ghost" icon={<RefreshCw size={13} />} onClick={refresh}>
           Sync now
         </Button>
@@ -135,15 +165,37 @@ export function ProjectView({
           <p className="p-desc">
             <span className="p-mono" style={{ color: "var(--text-3)" }}>{p.id}</span>
             <span className="dot-sep">·</span>
-            synced on {synced} of {there}
-            {team && !team.mine && (
+            {locked ? `${env} isn't readable here` : `synced on ${synced} of ${there}`}
+            {projectTeam && !projectTeam.mine && (
               <>
                 <span className="dot-sep">·</span>
-                {team.owner_name || "a teammate"}'s project, you're a {team.role}
+                {projectTeam.owner_name || "a teammate"}'s project, you're a {projectTeam.role}
               </>
             )}
           </p>
         </div>
+
+        {envs && (hasEnvs || envs.adds) && <Environments project={p} current={env} choose={setEnvName} refresh={refresh} />}
+
+        {ev?.view && (ev.copied?.length ?? 0) > 0 && (
+          <div className="banner banner-warn banner-share">
+            <Chip tone="warn">copied</Chip>
+            <span className="p-mono">
+              {ev.copied!.slice(0, 4).join(", ")}
+              {ev.copied!.length > 4 ? ` +${ev.copied!.length - 4}` : ""}
+            </span>
+            <span className="p-secondary banner-text">
+              {ev.copied!.length === 1 ? "still has" : `${ev.copied!.length} keys still have`} {ev.from}'s values
+              {ev.view.team?.role === "reader" ? (
+                "."
+              ) : (
+                <>
+                  . Change {ev.copied!.length === 1 ? "it" : "them"} in a checkout on {env}, or with <span className="p-mono">portal env edit {env}</span>.
+                </>
+              )}
+            </span>
+          </div>
+        )}
 
         {conflict && (
           <button className="banner banner-danger" onClick={() => open({ kind: "conflict", ref: conflict })}>
@@ -222,13 +274,14 @@ export function ProjectView({
         )}
         {shareError && <p className="p-secondary" style={{ color: "var(--danger)" }}>{shareError}</p>}
 
+        {locked ? null : (
         <div className="tabs" role="tablist">
           {(
             [
-              ["secrets", "Secrets", p.secrets],
+              ["secrets", "Secrets", v.secrets],
               ["files", "Files", files.length],
               ["machines", "Machines", access.length ? machines.filter((m) => access.includes(m.id)).length : there],
-              ["people", "People", (team?.members.length ?? 0) + 1],
+              ["people", "People", env !== DEV && ev?.restricted && ev.readers ? ev.readers.length : (projectTeam?.members.length ?? 0) + 1],
               ["history", "History", null],
             ] as const
           ).map(([id, label, n]) => (
@@ -238,10 +291,12 @@ export function ProjectView({
             </button>
           ))}
         </div>
+        )}
 
         <div className="project-body">
           <div className="project-main">
-            {tab === "secrets" &&
+            {locked && ev && <LockedEnv project={p} env={ev} />}
+            {!locked && tab === "secrets" &&
               (current ? (
                 <>
                   <div className="filebar">
@@ -311,7 +366,7 @@ export function ProjectView({
                 </div>
               ))}
 
-            {tab === "files" && (
+            {!locked && tab === "files" && (
               <div className="table">
                 <div className="table-head table-4">
                   <span className="p-label">file</span>
@@ -349,7 +404,7 @@ export function ProjectView({
               </div>
             )}
 
-            {tab === "machines" && (
+            {!locked && tab === "machines" && (
               <>
               <div className="rules">
                 <div className="rules-row">
@@ -406,7 +461,7 @@ export function ProjectView({
               <div className="rows">
                 {machines.map((m) => {
                   const reads = access.length === 0 || access.includes(m.id);
-                  const c = p.sync[m.id] ?? { state: "none" as const };
+                  const c = v.sync[m.id] ?? { state: "none" as const };
                   const tone: Tone = !reads ? "empty" : c.state === "synced" ? "ok" : c.state === "behind" ? "warn" : c.state === "conflict" ? "danger" : "empty";
                   return (
                     <button key={m.id} className="row row-button" onClick={() => open({ kind: "machine", machine: m })}>
@@ -429,9 +484,9 @@ export function ProjectView({
               </>
             )}
 
-            {tab === "people" && <People project={p} refresh={refresh} />}
+            {!locked && tab === "people" && (env === DEV || !ev ? <People project={p} refresh={refresh} /> : <EnvPeople project={p} env={ev} refresh={refresh} />)}
 
-            {tab === "history" && <ActivityList items={p.history ?? []} showProject={false} undone={refresh} />}
+            {!locked && tab === "history" && <ActivityList items={v.history ?? []} showProject={false} undone={refresh} />}
           </div>
 
           <aside className="project-side">
@@ -439,15 +494,16 @@ export function ProjectView({
               <div className="side-title">
                 <span className="p-label">on this machine</span>
               </div>
-              {checkouts.length === 0 ? (
+              {allCheckouts.length === 0 ? (
                 <p className="p-secondary">No checkout here.</p>
               ) : (
-                checkouts.map((c) => {
+                allCheckouts.map((c) => {
                   const fs = c.files ?? [];
                   const worst = fs.find((f) => f.state === "conflict") ?? fs.find((f) => f.state !== "synced");
                   return (
-                    <div key={c.root} className="side-row">
-                      {c.root === checkouts[0].root ? <FolderGit2 size={13} color="var(--text-4)" /> : <GitBranch size={13} color="var(--text-4)" />}
+                    <div key={c.root} className={hasEnvs ? "side-checkout" : undefined}>
+                    <div className="side-row">
+                      {c.root === allCheckouts[0].root ? <FolderGit2 size={13} color="var(--text-4)" /> : <GitBranch size={13} color="var(--text-4)" />}
                       <span className="p-mono side-path" title={c.root}>{shortPath(c.root)}</span>
                       <span style={{ flex: 1 }} />
                       {!c.sends && fs.some((f) => f.unsent) ? (
@@ -459,18 +515,20 @@ export function ProjectView({
                       )}
                       <StatusSquare tone={worst ? fileTone[worst.state] : "ok"} />
                     </div>
+                    {hasEnvs && <CheckoutEnv project={p} checkout={c} refresh={refresh} />}
+                    </div>
                   );
                 })
               )}
-              {checkouts.some((c) => !c.sends && (c.files ?? []).some((f) => f.unsent)) && (
+              {allCheckouts.some((c) => !c.sends && (c.files ?? []).some((f) => f.unsent)) && (
                 <p className="p-secondary" style={{ marginTop: 8, whiteSpace: "normal" }}>
                   {status.role === "follower" ? "This machine is a follower: " : "Portal filled in this checkout, so "}
                   its edits stay here until you run <span className="p-mono">portal push</span> in it.
                 </p>
               )}
-              {checkouts.some((c) => c.warnings?.length) && (
+              {allCheckouts.some((c) => c.warnings?.length) && (
                 <p className="p-label" style={{ color: "var(--warn)", marginTop: 8, whiteSpace: "normal" }}>
-                  {checkouts.flatMap((c) => c.warnings ?? [])[0]}
+                  {allCheckouts.flatMap((c) => c.warnings ?? [])[0]}
                 </p>
               )}
             </div>
@@ -480,15 +538,19 @@ export function ProjectView({
               <div className="agent-panel">
                 <Mosaic width={320} height={64} cell={16} palette="agent" seed={p.name.length * 7 + 3} />
                 <div className="agent-command">
-                  <CommandBox command="portal run -- claude" />
+                  <CommandBox command={env === DEV || locked || allCheckouts.some((c) => envOf(c) === env) ? "portal run -- claude" : `portal run --env ${env} -- claude`} />
                 </div>
               </div>
               <p className="p-secondary" style={{ whiteSpace: "normal", marginTop: 10 }}>
                 Injected into that one process. Nothing touches disk, so it works on machines that only run agents.
               </p>
             </div>
-            <p className="p-label">{plural(files.length, "file")} · {plural(p.secrets, "secret")} · end-to-end encrypted</p>
-            {(!team || team.mine) && (
+            <p className="p-label" style={{ whiteSpace: "normal" }}>
+              {hasEnvs && `${env} · `}
+              {locked ? "locked" : `${plural(files.length, "file")} · ${plural(v.secrets, "secret")}`} · end-to-end encrypted
+            </p>
+            {env !== DEV && envs?.adds && <RemoveEnv project={p} env={env} done={() => setEnvName(DEV)} refresh={refresh} />}
+            {env === DEV && (!projectTeam || projectTeam.mine) && (
               <div className="danger-zone">
                 <button className="link danger-link" onClick={() => open({ kind: "delete-project", project: p })}>
                   Delete project…
@@ -641,13 +703,16 @@ function Invite({ project: p, invite, refresh }: { project: Project; invite?: Te
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [started, setStarted] = useState<TeamInvite | null>(null);
+  // A service machine can be invited to chosen environments (SYNC-RULES §4.10).
+  const envNames = (p.envs?.list ?? []).filter((e) => e.name !== DEV && !e.locked).map((e) => e.name);
+  const [svcEnvs, setSvcEnvs] = useState<string[]>([]);
   // The model follows the invite; until the next sync, the reply has it.
   const inv = invite ?? started ?? undefined;
   const start = async () => {
     setBusy(true);
     setError(null);
     try {
-      setStarted(await api.invite(p.vault_id, kind === "service" ? "reader" : kind, kind === "service"));
+      setStarted(await api.invite(p.vault_id, kind === "service" ? "reader" : kind, kind === "service", kind === "service" ? svcEnvs : undefined));
       refresh();
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
@@ -707,9 +772,599 @@ function Invite({ project: p, invite, refresh }: { project: Project; invite?: Te
               {busy ? "Starting…" : "Create invite code"}
             </Button>
           </div>
+          {kind === "service" && envNames.length > 0 && (
+            <div className="invite-envs">
+              <span className="p-label">reads</span>
+              {envNames.map((n) => {
+                const on = svcEnvs.includes(n);
+                return (
+                  <button
+                    key={n}
+                    className={on ? "kept-chip kept-chip-here chip-button" : "kept-chip chip-button"}
+                    aria-pressed={on}
+                    onClick={() => setSvcEnvs(on ? svcEnvs.filter((x) => x !== n) : [...svcEnvs, n])}
+                  >
+                    {n}
+                  </button>
+                );
+              })}
+              <span className="p-secondary">
+                {svcEnvs.length === 0
+                  ? "every open environment, following the branch"
+                  : svcEnvs.length === 1
+                    ? `${svcEnvs[0]} on any branch, and development`
+                    : "these, following the branch, and development"}
+              </span>
+            </div>
+          )}
           {error && <p className="p-secondary" style={{ color: "var(--danger)" }}>{error}</p>}
         </>
       )}
+    </div>
+  );
+}
+
+/** An environment's name, in the warning colour for production. */
+export function EnvTag({ name, restricted, dim }: { name: string; restricted?: boolean; dim?: boolean }) {
+  const warn = envTone(name, restricted) === "warn";
+  return (
+    <span className={`env-tag${warn ? " env-tag-warn" : ""}${dim ? " env-tag-dim" : ""}`}>
+      {name}
+      {restricted && <Lock size={9} strokeWidth={2.4} />}
+    </span>
+  );
+}
+
+const errText = (e: unknown) => String(e instanceof Error ? e.message : e);
+
+/** The environment switcher, the branch rules, and adding an environment
+ * (SYNC-RULES §4.10). */
+function Environments({ project: p, current, choose, refresh }: { project: Project; current: string; choose: (name: string) => void; refresh: () => void }) {
+  const envs = p.envs!;
+  const checkouts = p.checkouts ?? [];
+  const [adding, setAdding] = useState(false);
+  const [mapping, setMapping] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (key: string, fn: () => Promise<unknown>) => {
+    setBusy(key);
+    setError(null);
+    try {
+      await fn();
+      refresh();
+      return true;
+    } catch (e) {
+      setError(errText(e));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+  const hasEnvs = envs.list.length > 1;
+  return (
+    <div className="envs">
+      <div className="envbar" role="tablist" aria-label="Environment">
+        <span className="p-label envbar-label">environment</span>
+        {envs.list.map((e) => {
+          const here = checkouts.filter((c) => envOf(c) === e.name).length;
+          const warn = envTone(e.name, e.restricted) === "warn";
+          return (
+            <button
+              key={e.name}
+              role="tab"
+              aria-selected={e.name === current}
+              className={`envchip${e.name === current ? " envchip-on" : ""}${warn ? " envchip-warn" : ""}${e.locked ? " envchip-locked" : ""}`}
+              onClick={() => choose(e.name)}
+              title={e.locked ? `${e.name}: ${e.locked}` : here ? `${plural(here, "checkout")} here ${here === 1 ? "has" : "have"} ${e.name} values` : undefined}
+            >
+              {e.name}
+              {(e.restricted || e.locked) && <Lock size={10} strokeWidth={2.2} />}
+              {here > 0 && <span className="envchip-here" aria-label={`${here} here`} />}
+            </button>
+          );
+        })}
+        <span style={{ flex: 1 }} />
+        {envs.adds && !adding && (
+          <button className="link" onClick={() => setAdding(true)}>
+            + Add environment
+          </button>
+        )}
+      </div>
+
+      {hasEnvs && (
+        <div className="branchrules">
+          <span className="p-label envbar-label">branches</span>
+          <span className="branchrules-list">
+            {envs.branches.map((r) => (
+              <span key={r.pattern} className="branchrule">
+                <GitBranch size={11} color="var(--text-4)" />
+                <span className="p-mono">{r.pattern}</span>
+                <span className="branchrule-arrow">→</span>
+                <EnvTag name={r.env} restricted={envs.list.find((e) => e.name === r.env)?.restricted} />
+                {envs.runs && (
+                  <button
+                    className="branchrule-x"
+                    aria-label={`Remove the rule for ${r.pattern}`}
+                    title={`Checkouts on ${r.pattern} get development`}
+                    disabled={busy !== null}
+                    onClick={() => run(`unmap:${r.pattern}`, () => api.envs({ vault_id: p.vault_id, action: "unmap", pattern: r.pattern }))}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+            ))}
+            <span className="branchrule branchrule-rest">
+              <span className="p-secondary">{envs.branches.length ? "anything else" : "every branch"}</span>
+              <span className="branchrule-arrow">→</span>
+              <EnvTag name={DEV} />
+            </span>
+          </span>
+          {envs.runs && !mapping && (
+            <button className="link" onClick={() => setMapping(true)}>
+              + Map a branch
+            </button>
+          )}
+        </div>
+      )}
+
+      {mapping && <MapBranch project={p} current={current} busy={busy !== null} run={run} close={() => setMapping(false)} />}
+      {adding && (
+        <AddEnv
+          project={p}
+          busy={busy !== null}
+          run={run}
+          close={(made) => {
+            setAdding(false);
+            if (made) choose(made);
+          }}
+        />
+      )}
+      {error && <p className="p-secondary" style={{ color: "var(--danger)" }}>{error}</p>}
+    </div>
+  );
+}
+
+type Run = (key: string, fn: () => Promise<unknown>) => Promise<boolean>;
+
+function MapBranch({ project: p, current, busy, run, close }: { project: Project; current: string; busy: boolean; run: Run; close: () => void }) {
+  const envs = p.envs!;
+  const names = envs.list.map((e) => e.name);
+  const [pattern, setPattern] = useState("");
+  const [env, setEnv] = useState(current !== DEV ? current : (names.find((n) => n !== DEV) ?? DEV));
+  const submit = async () => {
+    if (await run("map", () => api.envs({ vault_id: p.vault_id, action: "map", pattern: pattern.trim(), env }))) close();
+  };
+  return (
+    <div className="envform">
+      <div className="envform-row">
+        <span className="p-label envform-label">branch</span>
+        <input
+          className="input p-mono envform-input"
+          autoFocus
+          value={pattern}
+          onChange={(e) => setPattern(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && pattern.trim() && !busy && submit()}
+          placeholder="main, or release/*"
+          spellCheck={false}
+        />
+        <span className="branchrule-arrow">→</span>
+        <Segmented label="Environment" value={env} options={names.map((n) => ({ value: n, label: n }))} onChange={setEnv} />
+      </div>
+      <p className="p-secondary envform-note">
+        The first rule that matches wins; a new one goes first. Checkouts here switch within a few seconds, unless they have edits not sent yet.
+      </p>
+      <div className="envform-foot">
+        <Button variant="ghost" onClick={close} disabled={busy}>
+          Cancel
+        </Button>
+        <Button variant="primary" onClick={submit} disabled={busy || !pattern.trim()}>
+          {busy ? "Mapping…" : "Map"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function AddEnv({ project: p, busy, run, close }: { project: Project; busy: boolean; run: Run; close: (made?: string) => void }) {
+  const envs = p.envs!;
+  const shared = !!p.team && (p.team.members.length > 0 || !p.team.mine);
+  const [name, setName] = useState(envs.list.some((e) => e.name === "production") ? "" : "production");
+  const [from, setFrom] = useState<string>(DEV);
+  const [restricted, setRestricted] = useState(false);
+  const n = name.trim();
+  const branch = envs.default_branch;
+  // As in `portal env add production`: offer the default branch, if no rule has it.
+  const offerMap = !!branch && n === "production" && !envs.branches.some((r) => r.pattern === branch);
+  const [map, setMap] = useState(true);
+  const valid = /^[a-z][a-z0-9-]*$/.test(n) && !envs.list.some((e) => e.name === n);
+  const readable = envs.list.filter((e) => !e.locked).map((e) => e.name);
+  const submit = async () => {
+    const ok = await run("add", () =>
+      api.envs({
+        vault_id: p.vault_id,
+        action: "add",
+        env: n,
+        ...(from === "" ? { empty: true } : { from }),
+        restricted,
+        ...(offerMap && map ? { map: branch } : {}),
+      }),
+    );
+    if (ok) close(n);
+  };
+  return (
+    <div className="envform">
+      <div className="envform-row">
+        <span className="p-label envform-label">name</span>
+        <input
+          className="input p-mono envform-input"
+          autoFocus
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && valid && !busy && submit()}
+          placeholder="staging"
+          spellCheck={false}
+        />
+      </div>
+      <div className="envform-row">
+        <span className="p-label envform-label">starts as</span>
+        <Segmented
+          label="Starts as"
+          value={from}
+          options={[...readable.map((e) => ({ value: e, label: `copy of ${e}` })), { value: "", label: "empty" }]}
+          onChange={setFrom}
+        />
+      </div>
+      <p className="p-secondary envform-note">
+        {from === ""
+          ? "No files: add them from a checkout on it."
+          : `The same files and values as ${from}, to change from there. Until each key is changed, Portal shows which still have ${from}'s values.`}
+      </p>
+      <div className="envform-check">
+        <Checkbox checked={restricted} onChange={setRestricted} label="Restricted" />
+        <span>
+          <span style={{ color: "var(--text)" }}>Restricted.</span>{" "}
+          <span className="p-secondary">
+            {shared ? "Read by you, the admins and the people you grant. " : "Read by you, and the people you grant once the project is shared. "}
+            Of your machines, this one only; give it to others from its Machines tab.
+          </span>
+        </span>
+      </div>
+      {offerMap && (
+        <div className="envform-check">
+          <Checkbox checked={map} onChange={setMap} label={`Map ${branch}`} />
+          <span>
+            Give checkouts on <span className="p-mono">{branch}</span> production values.
+          </span>
+        </div>
+      )}
+      <div className="envform-foot">
+        <span className="p-secondary" style={{ flex: 1 }}>
+          {n && !valid && (envs.list.some((e) => e.name === n) ? `${n} already exists.` : "Lowercase letters, digits and dashes, starting with a letter.")}
+        </span>
+        <Button variant="ghost" onClick={() => close()} disabled={busy}>
+          Cancel
+        </Button>
+        <Button variant="primary" onClick={submit} disabled={busy || !valid}>
+          {busy ? "Making…" : `Make ${n || "environment"}`}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** A checkout's branch and environment, and choosing to pin it. */
+function CheckoutEnv({ project: p, checkout: c, refresh }: { project: Project; checkout: Checkout; refresh: () => void }) {
+  const envs = p.envs!;
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const env = envOf(c);
+  const restricted = envs.list.find((e) => e.name === env)?.restricted;
+  const use = async (to: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.envs({ vault_id: p.vault_id, action: "use", root: c.root, env: to });
+      setOpen(false);
+      refresh();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const held = c.env_held && !c.env_held.startsWith("switching");
+  return (
+    <div className="side-env">
+      <div className="side-env-line">
+        <span className="p-label side-env-why">{c.env_pinned ? (c.branch ? `${c.branch} · pinned` : "pinned") : c.branch || c.env_why || "no branch"}</span>
+        <span className="branchrule-arrow">→</span>
+        <EnvTag name={env} restricted={restricted} />
+        {c.env_held?.startsWith("switching") && <span className="p-label">switching…</span>}
+        <span style={{ flex: 1 }} />
+        <button className="link side-env-change" onClick={() => setOpen(!open)} aria-expanded={open}>
+          {open ? "Done" : "Change"}
+        </button>
+      </div>
+      {c.env_wanted && (
+        <p className="p-label side-env-note">
+          {c.branch} → {c.env_wanted}, which isn't on this machine: {env} values here.
+        </p>
+      )}
+      {held && <p className="p-label side-env-note side-env-held">{c.env_held}</p>}
+      {c.error && <p className="p-label side-env-note side-env-held">{c.error}</p>}
+      {open && (
+        <div className="side-env-pick">
+          <button className={!c.env_pinned ? "kept-chip kept-chip-here chip-button" : "kept-chip chip-button"} disabled={busy} onClick={() => use("")} aria-pressed={!c.env_pinned}>
+            follow branch
+          </button>
+          {envs.list
+            .filter((e) => !e.locked)
+            .map((e) => {
+              const on = !!c.env_pinned && env === e.name;
+              return (
+                <button key={e.name} className={on ? "kept-chip kept-chip-here chip-button" : "kept-chip chip-button"} disabled={busy} onClick={() => use(e.name)} aria-pressed={on}>
+                  {e.name}
+                </button>
+              );
+            })}
+        </div>
+      )}
+      {open && <p className="p-secondary side-env-explain">Pinned, it keeps those values on any branch. Edits not sent yet hold a switch back.</p>}
+      {error && <p className="p-label side-env-note side-env-held">{error}</p>}
+    </div>
+  );
+}
+
+/** In place of an environment this machine can't read. */
+function LockedEnv({ project: p, env: e }: { project: Project; env: EnvView }) {
+  const owner = p.team && !p.team.mine ? p.team.owner_name || "the owner" : "you";
+  const letIn = e.locked === "not let in";
+  return (
+    <div className="env-locked">
+      <Lock size={18} strokeWidth={1.6} color="var(--text-4)" />
+      <div className="env-locked-text">
+        <span style={{ fontWeight: 500 }}>{letIn ? `${e.name} is restricted, and you're not in it.` : `${e.name} isn't on this machine.`}</span>
+        <span className="p-secondary">
+          {letIn
+            ? `Its values stay with ${owner === "you" ? "the owner" : owner}, the admins and those they grant. Checkouts here on a branch mapped to ${e.name} get development values.`
+            : `${e.restricted ? "A restricted environment starts on the machine that made it. " : ""}Give this machine access from one that reads ${e.name}: open its Machines tab there, or run this on it. Until then, checkouts here get development values.`}
+        </span>
+        {!letIn && <CommandBox command={`portal access add <this machine> --env ${e.name}`} />}
+      </div>
+    </div>
+  );
+}
+
+/** Who reads an environment: everyone in the project, or for a restricted
+ * one the owner, the admins and those granted (SYNC-RULES §4.10). */
+function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: EnvView; refresh: () => void }) {
+  const envs = p.envs!;
+  const team = p.team;
+  const members = team?.members ?? [];
+  const shared = !!team && (members.length > 0 || !team.mine);
+  const runs = envs.runs;
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const run = async (key: string, fn: () => Promise<unknown>) => {
+    setBusy(key);
+    setError(null);
+    try {
+      await fn();
+      setConfirm(null);
+      refresh();
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const setRestricted = (on: boolean) =>
+    run("restrict", async () => {
+      await api.envs({ vault_id: p.vault_id, action: on ? "restrict" : "open", env: e.name });
+      setNote(on ? `${e.name} is restricted, with a new key: the admins read it, and those you grant.` : `Everyone in the project reads ${e.name} now.`);
+    });
+  const readers = e.readers ?? [];
+  const reads = new Set(readers.map((r) => r.account));
+  const outside = members.filter((m) => !reads.has(m.account) && m.role !== "admin");
+  const ownerName = team?.owner_name || (team?.mine ? "You" : "Owner");
+  return (
+    <>
+      <div className="rules">
+        <div className="rules-row">
+          <span className="p-label">read by</span>
+          <Segmented
+            label={`Who reads ${e.name}`}
+            value={e.restricted ? "restricted" : "open"}
+            options={[
+              { value: "open", label: "everyone in the project" },
+              { value: "restricted", label: "admins and those granted" },
+            ]}
+            disabled={!runs || busy !== null}
+            title={!runs ? "The owner and the admins choose who reads it" : undefined}
+            onChange={(val) => (val === "restricted" && shared ? setConfirm("restrict") : setRestricted(val === "restricted"))}
+          />
+          <span className="p-secondary rules-note">
+            {e.restricted ? "Each person granted reads it with a role no higher than in the project." : "With the role each has in the project."}
+          </span>
+        </div>
+        {confirm === "restrict" && (
+          <div className="rules-row">
+            <span className="p-label" />
+            <span className="person-confirm" style={{ gridColumn: "2 / 4" }}>
+              <span className="p-secondary">Only you and the admins keep it, and it moves to a new key. Grant others after.</span>
+              <Button variant="ghost" onClick={() => setConfirm(null)} disabled={busy !== null}>
+                Cancel
+              </Button>
+              <Button variant="danger" onClick={() => setRestricted(true)} disabled={busy !== null}>
+                {busy ? "Restricting…" : `Restrict ${e.name}`}
+              </Button>
+            </span>
+          </div>
+        )}
+      </div>
+
+      {!shared ? (
+        <p className="p-secondary people-note">
+          Only you read {e.name} so far. Invite people to the project from development's People tab
+          {e.restricted ? `; then choose here who of them reads ${e.name}.` : `: they read ${e.name} too.`}
+        </p>
+      ) : !e.restricted ? (
+        <div className="rows">
+          <div className="row">
+            <span className="person-mark">{ownerName.slice(0, 1).toUpperCase()}</span>
+            <span style={{ fontWeight: 500 }}>{ownerName}</span>
+            {team?.mine && <span className="p-secondary">you</span>}
+            <span style={{ flex: 1 }} />
+            <span className="kept-chip kept-chip-here">owner</span>
+          </div>
+          {members
+            .filter((m) => !m.service || !m.envs?.length || m.envs.includes(e.name))
+            .map((m) => (
+              <div key={m.account} className="row">
+                <span className="person-mark">{m.name.slice(0, 1).toUpperCase()}</span>
+                <span style={{ fontWeight: 500 }}>{m.name}</span>
+                {m.account === team?.me && <span className="p-secondary">you</span>}
+                <span style={{ flex: 1 }} />
+                <span className={m.role === "reader" ? "kept-chip" : "kept-chip role-source"}>{m.service ? "service" : m.role}</span>
+              </div>
+            ))}
+        </div>
+      ) : (
+        <>
+          <div className="rows">
+            {readers.map((r) => {
+              const admin = r.role === "owner" || r.role === "admin";
+              const svc = members.find((m) => m.account === r.account)?.service;
+              const canRevoke = runs && !admin && !svc && r.account !== team?.me;
+              return (
+                <div key={r.account} className="row">
+                  <span className="person-mark">{r.name.slice(0, 1).toUpperCase()}</span>
+                  <span style={{ fontWeight: 500 }}>{r.name}</span>
+                  {r.account === team?.me && <span className="p-secondary">you</span>}
+                  {admin && <span className="p-secondary">reads every environment</span>}
+                  <span style={{ flex: 1 }} />
+                  {confirm === r.account ? (
+                    <span className="person-confirm">
+                      <span className="p-secondary">New key for {e.name}; they keep what they read.</span>
+                      <Button variant="ghost" onClick={() => setConfirm(null)} disabled={busy !== null}>
+                        Cancel
+                      </Button>
+                      <Button
+                        variant="danger"
+                        disabled={busy !== null}
+                        onClick={() =>
+                          run(r.account, async () => {
+                            const res = await api.envs({ vault_id: p.vault_id, action: "revoke", env: e.name, member: r.account });
+                            const keys = res.readable ?? [];
+                            setNote(
+                              `${r.name} is out of ${e.name}, and it has a new key.${keys.length ? ` They could read ${keys.join(", ")}: change ${keys.length === 1 ? "it where it's" : "them where they're"} issued.` : ""}`,
+                            );
+                          })
+                        }
+                      >
+                        {busy === r.account ? "Taking out…" : `Take ${r.name} out`}
+                      </Button>
+                    </span>
+                  ) : (
+                    <>
+                      <span className={r.role === "owner" || r.role === "admin" ? "kept-chip kept-chip-here" : r.role === "reader" ? "kept-chip" : "kept-chip role-source"}>
+                        {svc ? "service" : r.role}
+                      </span>
+                      {canRevoke && (
+                        <button className="link danger-link" onClick={() => setConfirm(r.account)}>
+                          Take out…
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {outside.length > 0 && (
+            <div className="people-section">
+              <SectionHeader index="+" tone="brand" title={`Not in ${e.name}`} hint={runs ? "grant with a role no higher than theirs in the project" : undefined} />
+              <div className="rows">
+                {outside.map((m) => (
+                  <div key={m.account} className="row">
+                    <span className="person-mark person-mark-off">{m.name.slice(0, 1).toUpperCase()}</span>
+                    <span style={{ fontWeight: 500, color: "var(--text-3)" }}>{m.name}</span>
+                    <span className="p-label">{m.service ? "service" : `${m.role} in the project`}</span>
+                    <span style={{ flex: 1 }} />
+                    {runs && !m.service && (
+                      <>
+                        <Button variant="ghost" disabled={busy !== null} onClick={() => run(m.account, () => api.envs({ vault_id: p.vault_id, action: "grant", env: e.name, member: m.account, role: "reader" }))}>
+                          Grant as reader
+                        </Button>
+                        {m.role === "writer" && (
+                          <Button variant="primary" disabled={busy !== null} onClick={() => run(m.account, () => api.envs({ vault_id: p.vault_id, action: "grant", env: e.name, member: m.account, role: "writer" }))}>
+                            Grant as writer
+                          </Button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {outside.some((m) => m.service) && (
+                <p className="p-secondary people-note">
+                  A service machine reads the environments it was invited to: <span className="p-mono">portal team invite --service --env {e.name}</span>.
+                </p>
+              )}
+            </div>
+          )}
+        </>
+      )}
+      {note && <p className="p-secondary people-note" style={{ color: "var(--warn)" }}>{note}</p>}
+      {error && <p className="p-secondary" style={{ color: "var(--danger)" }}>{error}</p>}
+      {!runs && shared && (
+        <p className="p-secondary people-note">{team?.owner_name || "The owner"} and the admins choose who reads {e.name}.</p>
+      )}
+    </>
+  );
+}
+
+function RemoveEnv({ project: p, env, done, refresh }: { project: Project; env: string; done: () => void; refresh: () => void }) {
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const remove = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.envs({ vault_id: p.vault_id, action: "remove", env });
+      done();
+      refresh();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="danger-zone">
+      {confirm ? (
+        <span className="person-confirm">
+          <Button variant="ghost" onClick={() => setConfirm(false)} disabled={busy}>
+            Cancel
+          </Button>
+          <Button variant="danger" onClick={remove} disabled={busy}>
+            {busy ? "Removing…" : `Remove ${env}`}
+          </Button>
+        </span>
+      ) : (
+        <button className="link danger-link" onClick={() => setConfirm(true)}>
+          Remove {env}…
+        </button>
+      )}
+      <span className="p-secondary" style={{ whiteSpace: "normal" }}>
+        Its branch rules go, and checkouts on it go back to development once nothing would be lost.
+      </span>
+      {error && <span className="p-secondary" style={{ color: "var(--danger)" }}>{error}</span>}
     </div>
   );
 }

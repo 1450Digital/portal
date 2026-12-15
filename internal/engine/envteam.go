@@ -32,6 +32,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/1450digital/portal/internal/project"
 	"github.com/1450digital/portal/internal/vaultlog"
 )
 
@@ -443,6 +444,34 @@ func (e *Engine) ownDevices(ids []string) []string {
 	for _, id := range ids {
 		if _, ok := e.Chain.Device(id); ok {
 			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// --- for the app ---------------------------------------------------------------
+
+// MayChangeEnvs reports whether this machine may map branches, restrict,
+// open, grant and revoke dev's environments: the owner's or an admin's,
+// and not following there.
+func (e *Engine) MayChangeEnvs(dev *Vault) bool { return e.mayChangeEnvs(dev) == nil }
+
+// StillCopied lists the keys of environment ev's env files that still have
+// the values they were copied with from the environment it started from.
+// Names only.
+func (e *Engine) StillCopied(ctx context.Context, dev, ev *Vault) []string {
+	en := dev.Environments().entry(ev.Environment)
+	if en == nil || en.From == "" {
+		return nil
+	}
+	src, err := e.EnvVault(ctx, dev, en.From)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, d := range diffVaults(src, ev) {
+		if project.IsEnvFormat(d.Path) {
+			out = append(out, d.Same...)
 		}
 	}
 	return out

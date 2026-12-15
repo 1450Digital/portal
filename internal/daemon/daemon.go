@@ -61,7 +61,9 @@ type Daemon struct {
 	wantSeen map[string]string
 	// envTeams is, per project, EnvTeamMark when its environments' member
 	// lists were last brought in line with its team.
-	envTeams    map[string]string
+	envTeams map[string]string
+	// branches caches each checkout's default branch (git's origin/HEAD).
+	branches    map[string]string
 	envHeld     map[string]string
 	envSwitched map[string]time.Time
 	pending     map[string]string // root/path -> content hash seen last tick
@@ -122,6 +124,11 @@ type Checkout struct {
 	EnvWanted   string    `json:"env_wanted,omitempty"`
 	EnvHeld     string    `json:"env_held,omitempty"`
 	EnvSwitched time.Time `json:"env_switched,omitzero"`
+	// Branch is the checkout's git branch, on a project with environments
+	// ("" if detached or not git); EnvPinned, that it keeps Env whatever
+	// the branch (`portal env use`).
+	Branch    string `json:"branch,omitempty"`
+	EnvPinned bool   `json:"env_pinned,omitempty"`
 }
 
 // Activity is one thing the daemon did.
@@ -204,6 +211,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.invites = map[string]*TeamInvite{}
 	d.wantSeen, d.envHeld, d.envSwitched = map[string]string{}, map[string]string{}, map[string]time.Time{}
 	d.envTeams = map[string]string{}
+	d.branches = map[string]string{}
 	d.sessions, d.pending, d.last, d.kick = map[string]*engine.Session{}, map[string]string{}, map[string]string{}, make(chan struct{}, 1)
 	d.init()
 
@@ -411,6 +419,7 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 	if s.HasEnvs() {
 		w := s.Wants()
 		st.Env, st.EnvWhy, st.EnvWanted = s.EnvName(), w.Why, w.Wanted
+		st.Branch, st.EnvPinned = w.Branch, w.Why == "pinned"
 		st.EnvHeld, st.EnvSwitched = d.envHeld[co.Root], d.envSwitched[co.Root]
 		if s.NeedsSwitch() && st.EnvHeld == "" {
 			st.EnvHeld = "switching to " + w.Name + " values (" + w.Why + ")"

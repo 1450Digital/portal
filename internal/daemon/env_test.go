@@ -88,3 +88,85 @@ func TestBranchSwitchesEnvironment(t *testing.T) {
 	eventually(t, "the feature branch's development .env again", fileIs(wtEnv, env1))
 	stays(t, mainEnv, prod, "main lost its production values")
 }
+
+// E1c: what the app shows of a project's environments, and the changes it
+// makes through the LocalAPI (SYNC-RULES §4.10).
+func TestAppEnvironments(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	r := newRig(t, ctx)
+	d := start(t, r.laptop)
+	project := func() *Project {
+		m := d.Model()
+		if m == nil {
+			return nil
+		}
+		for i := range m.Projects {
+			if m.Projects[i].Envs != nil {
+				return &m.Projects[i]
+			}
+		}
+		return nil
+	}
+	eventually(t, "the project with development only", func() bool {
+		p := project()
+		return p != nil && len(p.Envs.List) == 1 && p.Envs.Adds && p.Envs.Runs
+	})
+	dev := project().VaultID
+	checkout := func() Checkout {
+		for _, co := range d.Snapshot().Checkouts {
+			if co.Root == r.root {
+				return co
+			}
+		}
+		return Checkout{}
+	}
+
+	// Added from the app, with main mapped to it at once.
+	if _, err := d.ChangeEnvs(ctx, EnvRequest{VaultID: dev, Action: "add", Env: "production", Map: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "production in the model, a copy of development", func() bool {
+		p := project()
+		if p == nil || len(p.Envs.List) != 2 {
+			return false
+		}
+		e := p.Envs.List[1]
+		return e.Name == "production" && e.From == engine.DefaultEnv && e.View != nil && e.View.Secrets == 2 &&
+			len(e.Copied) == 2 && len(p.Envs.Branches) == 1 && p.Envs.Branches[0] == engine.BranchRule{Pattern: "main", Env: "production"}
+	})
+	eventually(t, "the checkout on main switched to production", func() bool {
+		co := checkout()
+		return co.Env == "production" && co.Branch == "main" && !co.EnvPinned
+	})
+	eventually(t, "production's view listing the checkout on it", func() bool {
+		p := project()
+		v := p.Envs.List[1].View
+		return v != nil && len(v.Checkouts) == 1 && v.Checkouts[0].Root == r.root
+	})
+
+	// Pinned from the app: development whatever the branch.
+	if _, err := d.ChangeEnvs(ctx, EnvRequest{Action: "use", Root: r.root, Env: engine.DefaultEnv}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the pinned checkout back on development", func() bool {
+		co := checkout()
+		return co.Env == engine.DefaultEnv && co.EnvPinned && co.Branch == "main"
+	})
+	eventually(t, "development values on disk", fileIs(filepath.Join(r.root, ".env"), env1))
+
+	// Restricting, granting and revoking need a team: refused with a reason.
+	if _, err := d.ChangeEnvs(ctx, EnvRequest{VaultID: dev, Action: "grant", Env: "production", Member: "sara"}); err == nil {
+		t.Fatal("granted on a project shared with no one")
+	}
+	if _, err := d.ChangeEnvs(ctx, EnvRequest{VaultID: dev, Action: "launch"}); err == nil {
+		t.Fatal("an unknown action did something")
+	}
+	if _, err := d.ChangeEnvs(ctx, EnvRequest{VaultID: dev, Action: "remove", Env: "production"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "production gone, with its branch rule", func() bool {
+		p := project()
+		return p != nil && len(p.Envs.List) == 1 && len(p.Envs.Branches) == 0
+	})
+}

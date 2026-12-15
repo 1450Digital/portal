@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"path"
 	"slices"
 	"sort"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/1450digital/portal/internal/engine"
 	"github.com/1450digital/portal/internal/home"
+	"github.com/1450digital/portal/internal/project"
 )
 
 // Model is everything the desktop app shows, rebuilt on every sync and
@@ -50,7 +52,10 @@ type Project struct {
 	Access  []string        `json:"access"` // machines that can read it
 	Policy  ProjectPolicy   `json:"policy"`
 	// Team is set for a project shared with other accounts (T1).
-	Team      *ProjectTeam `json:"team,omitempty"`
+	Team *ProjectTeam `json:"team,omitempty"`
+	// Envs is the project's environments (not set on an environment's own
+	// view).
+	Envs      *ProjectEnvs `json:"envs,omitempty"`
 	Checkouts []Checkout   `json:"checkouts"`
 	History   []Event      `json:"history"` // newest first
 }
@@ -182,6 +187,8 @@ type Event struct {
 	engine.FileChange
 	Project string `json:"project"`
 	VaultID string `json:"vault_id"` // for undo
+	// Env is the environment changed, other than development.
+	Env string `json:"env,omitempty"`
 }
 
 const historyLimit = 50
@@ -213,48 +220,9 @@ func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error)
 		}
 	}
 	for _, v := range vs {
-		p := Project{ID: v.ProjectID, Name: path.Base(v.ProjectID), VaultID: v.ID, Sync: map[string]Cell{}, Checkouts: byProject[v.ProjectID], Access: v.Access(), Policy: policyOf(d.e, v), Team: d.teamOf(ctx, v)}
-		if p.ID == "" {
-			p.Name = v.ID[:8]
-		}
-		for _, f := range v.Paths() {
-			l := v.Latest(f)
-			pf := ProjectFile{Path: f, Version: v.FileVersion(f, l.Seq), By: v.Person(l.Author), At: l.At, Keys: v.Keys(f)}
-			p.Secrets += len(pf.Keys)
-			p.Files = append(p.Files, pf)
-		}
-		hist := v.History()
-		for i := len(hist) - 1; i >= 0 && len(p.History) < historyLimit; i-- {
-			p.History = append(p.History, Event{FileChange: hist[i], Project: p.Name, VaultID: v.ID})
-		}
+		p := d.projectOf(ctx, v, m, byProject[v.ProjectID], seen, "")
+		p.Envs = d.envsOf(ctx, v, m, byProject[v.ProjectID], seen)
 		m.History = append(m.History, p.History...)
-
-		rs := v.Receipts()
-		for _, mc := range m.Machines {
-			r, ok := rs[mc.ID]
-			switch {
-			case !ok, len(p.Access) > 0 && !contains(p.Access, mc.ID):
-				// Never there, or its access was taken away: its last
-				// receipt may still say it saw the head.
-				p.Sync[mc.ID] = Cell{State: "none"}
-			case r.Seq >= v.Head():
-				p.Sync[mc.ID] = Cell{State: "synced"}
-			default:
-				p.Sync[mc.ID] = Cell{State: "behind", Behind: v.Head() - r.Seq}
-			}
-			if ok {
-				if t := time.Unix(r.IssuedAt, 0); t.After(seen[mc.ID]) {
-					seen[mc.ID] = t
-				}
-			}
-		}
-		for _, co := range p.Checkouts {
-			for _, f := range co.Files {
-				if f.State == engine.Conflict {
-					p.Sync[me] = Cell{State: "conflict"}
-				}
-			}
-		}
 		m.Projects = append(m.Projects, p)
 	}
 	for i := range m.Machines {
@@ -269,4 +237,148 @@ func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error)
 		m.History = m.History[:historyLimit]
 	}
 	return m, nil
+}
+
+// projectOf is vault v (a project, or one of its environments, env) as the
+// app shows it: its files, who has synced it, its rules and team, and its
+// history. cos are the project's checkouts here; those on env are kept.
+func (d *Daemon) projectOf(ctx context.Context, v *engine.Vault, m *Model, cos []Checkout, seen map[string]time.Time, env string) Project {
+	me := d.e.Device.ID()
+	var here []Checkout
+	for _, co := range cos {
+		if co.Env == env || (env == "" || env == engine.DefaultEnv) && (co.Env == "" || co.Env == engine.DefaultEnv) {
+			here = append(here, co)
+		}
+	}
+	p := Project{ID: v.ProjectID, Name: path.Base(v.ProjectID), VaultID: v.ID, Sync: map[string]Cell{}, Checkouts: here, Access: v.Access(), Policy: policyOf(d.e, v), Team: d.teamOf(ctx, v)}
+	if p.ID == "" {
+		p.Name = v.ID[:8]
+	}
+	if env == "" {
+		p.Checkouts = cos // the project page lists every checkout, whatever its environment
+	}
+	for _, f := range v.Paths() {
+		l := v.Latest(f)
+		pf := ProjectFile{Path: f, Version: v.FileVersion(f, l.Seq), By: v.Person(l.Author), At: l.At, Keys: v.Keys(f)}
+		p.Secrets += len(pf.Keys)
+		p.Files = append(p.Files, pf)
+	}
+	hist := v.History()
+	for i := len(hist) - 1; i >= 0 && len(p.History) < historyLimit; i-- {
+		p.History = append(p.History, Event{FileChange: hist[i], Project: p.Name, VaultID: v.ID, Env: env})
+	}
+	rs := v.Receipts()
+	for _, mc := range m.Machines {
+		r, ok := rs[mc.ID]
+		switch {
+		case !ok, len(p.Access) > 0 && !contains(p.Access, mc.ID):
+			// Never there, or its access was taken away: its last
+			// receipt may still say it saw the head.
+			p.Sync[mc.ID] = Cell{State: "none"}
+		case r.Seq >= v.Head():
+			p.Sync[mc.ID] = Cell{State: "synced"}
+		default:
+			p.Sync[mc.ID] = Cell{State: "behind", Behind: v.Head() - r.Seq}
+		}
+		if ok {
+			if t := time.Unix(r.IssuedAt, 0); t.After(seen[mc.ID]) {
+				seen[mc.ID] = t
+			}
+		}
+	}
+	for _, co := range here {
+		for _, f := range co.Files {
+			if f.State == engine.Conflict {
+				p.Sync[me] = Cell{State: "conflict"}
+			}
+		}
+	}
+	return p
+}
+
+// ProjectEnvs is a project's environments (SYNC-RULES §4.10).
+type ProjectEnvs struct {
+	// List is every environment, development first.
+	List     []EnvView           `json:"list"`
+	Branches []engine.BranchRule `json:"branches"`
+	// Runs: this machine may map branches, restrict, open, grant and
+	// revoke (the owner's or an admin's, not following).
+	Runs bool `json:"runs"`
+	// Adds: this machine may add and remove environments (the owner's).
+	Adds bool `json:"adds"`
+	// DefaultBranch is the repository's default branch, from a checkout
+	// here: the branch suggested for production.
+	DefaultBranch string `json:"default_branch,omitempty"`
+}
+
+// EnvView is one environment of a project.
+type EnvView struct {
+	Name       string `json:"name"`
+	VaultID    string `json:"vault_id"`
+	From       string `json:"from,omitempty"`
+	Restricted bool   `json:"restricted,omitempty"`
+	// Locked says why this machine can't read it: "not let in" (a
+	// restricted environment this account isn't in) or "not on this
+	// machine".
+	Locked string `json:"locked,omitempty"`
+	// Copied lists the keys that still have the values they were copied
+	// with from From. Names only.
+	Copied []string `json:"copied,omitempty"`
+	// Readers, for a restricted environment of a shared project, is who
+	// reads it, the owner first.
+	Readers []engine.Member `json:"readers,omitempty"`
+	// View is the environment as the project page shows it (not set for
+	// development, which is the project itself, nor when Locked).
+	View *Project `json:"view,omitempty"`
+}
+
+// envsOf lists dev's environments, each with its own view.
+func (d *Daemon) envsOf(ctx context.Context, dev *engine.Vault, m *Model, cos []Checkout, seen map[string]time.Time) *ProjectEnvs {
+	l := dev.Environments()
+	out := &ProjectEnvs{
+		List:     []EnvView{{Name: engine.DefaultEnv, VaultID: dev.ID}},
+		Branches: l.Branches,
+		Runs:     d.e.MayChangeEnvs(dev),
+	}
+	out.Adds = out.Runs && dev.Mine()
+	if out.Branches == nil {
+		out.Branches = []engine.BranchRule{}
+	}
+	for _, co := range cos {
+		if !out.Adds {
+			break
+		}
+		b, ok := d.branches[co.Root]
+		if !ok {
+			b = project.DefaultBranch(co.Root)
+			d.branches[co.Root] = b
+		}
+		if b != "" {
+			out.DefaultBranch = b
+			break
+		}
+	}
+	for _, en := range l.Envs {
+		ev := EnvView{Name: en.Name, VaultID: en.Vault, From: en.From, Restricted: en.Restricted}
+		v, err := d.e.EnvVaultHere(ctx, dev, en.Name)
+		switch {
+		case errors.Is(err, engine.ErrNoAccess):
+			ev.Locked = "not on this machine"
+			if en.Restricted && !dev.Manages() {
+				ev.Locked = "not let in"
+			}
+		case err != nil:
+			ev.Locked = err.Error()
+		default:
+			view := d.projectOf(ctx, v, m, cos, seen, en.Name)
+			ev.View = &view
+			m.History = append(m.History, view.History...)
+			ev.Copied = d.e.StillCopied(ctx, dev, v)
+			if en.Restricted && dev.EverShared() {
+				ev.Readers = v.EnvReaders()
+			}
+		}
+		out.List = append(out.List, ev)
+	}
+	return out
 }

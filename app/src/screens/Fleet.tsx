@@ -244,7 +244,7 @@ export function ActivityList({ items, showProject = true, undone }: { items: Fil
               <span className="p-mono">{d.subject}</span>
               <span className="p-secondary">
                 {d.verb}
-                {showProject && <> · {c.project}</>}
+                {showProject && <> · {c.project}{c.env && ` (${c.env})`}</>}
               </span>
               <span style={{ flex: 1 }} />
               {!c.machine && !c.policy && (

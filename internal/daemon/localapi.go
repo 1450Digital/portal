@@ -133,6 +133,15 @@ func (d *Daemon) handler() http.Handler {
 		}
 		reply(w, res, err)
 	})
+	m.HandleFunc("POST /v1/envs", func(w http.ResponseWriter, r *http.Request) {
+		var req EnvRequest
+		var res EnvResult
+		err := readJSON(r, &req)
+		if err == nil {
+			res, err = d.ChangeEnvs(r.Context(), req)
+		}
+		reply(w, res, err)
+	})
 	m.HandleFunc("POST /v1/undo", func(w http.ResponseWriter, r *http.Request) {
 		var req UndoRequest
 		var c engine.Change

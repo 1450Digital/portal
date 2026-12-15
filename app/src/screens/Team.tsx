@@ -2,6 +2,7 @@ import { Button, SectionHeader } from "@portal/ui";
 import type { Route } from "../App";
 import { type Model, type Project, type Role, ago, plural } from "../api";
 import { CommandBox, Stat, Topbar } from "./common";
+import { EnvTag } from "./Project";
 
 /** One person or service machine, with their place in each project. */
 interface Person {
@@ -35,6 +36,8 @@ export function TeamView({ model, go }: { model: Model; go: (r: Route) => void }
   const requests = projects.flatMap((p) => (p.team?.manages ? (p.team.requests ?? []).map((r) => ({ ...r, project: p })) : []));
   const clashes = shared.reduce((n, p) => n + (p.team?.clashes?.length ?? 0), 0);
   const runs = shared.filter((p) => p.team?.manages).length;
+  // Restricted environments: who of the team reads each (SYNC-RULES §4.10).
+  const restricted = shared.flatMap((p) => (p.envs?.list ?? []).filter((e) => e.restricted).map((e) => ({ project: p, env: e })));
 
   const row = (person: Person) => (
     <div key={person.account} className="table-row table-team">
@@ -144,6 +147,39 @@ export function TeamView({ model, go }: { model: Model; go: (r: Route) => void }
             </div>
           )}
         </section>
+
+        {restricted.length > 0 && (
+          <section>
+            <SectionHeader index="03" tone="warn" title="Restricted environments" hint="read by the owner, the admins and those granted" />
+            <div className="table">
+              <div className="table-head table-team">
+                <span className="p-label">environment</span>
+                <span className="p-label">read by</span>
+              </div>
+              {restricted.map(({ project, env }) => (
+                <div key={env.vault_id} className="table-row table-team">
+                  <span className="team-cell">
+                    <button className="team-project" onClick={() => go({ view: "project", id: project.id })}>
+                      <span>{project.name}</span>
+                      <EnvTag name={env.name} restricted />
+                    </button>
+                  </span>
+                  <span className="team-envs">
+                    {env.locked ? (
+                      <span className="p-secondary">{env.locked === "not let in" ? "you're not in it" : "not on this machine"}</span>
+                    ) : (
+                      (env.readers ?? []).map((r) => (
+                        <span key={r.account} className={r.role === "owner" || r.role === "admin" ? "kept-chip kept-chip-here" : "kept-chip"} title={`${r.name}: ${r.role}`}>
+                          {r.name} · {r.role}
+                        </span>
+                      ))
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </div>
     </>
   );

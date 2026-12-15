@@ -1462,3 +1462,292 @@ button {
   font: 500 11px/16px var(--font-mono);
   text-align: center;
 }
+
+/* ---- E1c: environments ---- */
+.envs {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  margin-top: -6px;
+}
+
+.envbar,
+.branchrules {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+}
+
+.branchrules {
+  border-top: 1px solid var(--line);
+  gap: 10px;
+}
+
+.envbar-label {
+  width: 96px;
+  flex-shrink: 0;
+}
+
+.envchip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-control);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.envchip:hover {
+  color: var(--text);
+  border-color: #3a3a3a;
+}
+
+.envchip-on {
+  background: var(--surface-hover);
+  border-color: #3a3a3a;
+  color: var(--text);
+}
+
+.envchip-warn {
+  color: rgba(254, 255, 97, 0.7);
+}
+
+.envchip-warn.envchip-on,
+.envchip-warn:hover {
+  color: var(--warn);
+  border-color: rgba(254, 255, 97, 0.45);
+  background: rgba(254, 255, 97, 0.05);
+}
+
+.envchip-locked {
+  color: var(--text-5);
+}
+
+/* A checkout on this machine has it. */
+.envchip-here {
+  width: 5px;
+  height: 5px;
+  background: currentColor;
+}
+
+.branchrules-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  flex: 1;
+  min-width: 0;
+  padding: 8px 0;
+}
+
+.branchrule {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.branchrule-arrow {
+  color: var(--text-5);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.branchrule-x {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  color: var(--text-5);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.branchrule-x:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+.env-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: 500 11px/16px var(--font-mono);
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.env-tag-warn {
+  color: var(--warn);
+  border-color: rgba(254, 255, 97, 0.4);
+}
+
+.env-tag-dim {
+  opacity: 0.5;
+}
+
+.envform {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 0 16px 102px;
+  border-top: 1px solid var(--line);
+}
+
+.envform-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.envform-label {
+  width: 70px;
+  flex-shrink: 0;
+}
+
+.envform-input {
+  flex: 0 1 260px;
+  font-size: 13px;
+}
+
+.envform-note {
+  white-space: normal;
+  max-width: 64ch;
+  margin-left: 80px;
+}
+
+.envform-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 64ch;
+  margin-left: 80px;
+  white-space: normal;
+}
+
+.envform-check .checkbox {
+  margin-top: 2px;
+}
+
+.envform-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 80px;
+  max-width: 64ch;
+  justify-content: flex-end;
+}
+
+.side-checkout {
+  border-bottom: 1px solid var(--line);
+}
+
+.side-checkout .side-row {
+  border-bottom: 0;
+}
+
+.side-env {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 0 10px 21px;
+}
+
+.side-env-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.side-env-why {
+  color: var(--text-3);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-env-change {
+  font-size: 12px;
+  color: var(--text-4);
+}
+
+.side-env-note {
+  white-space: normal;
+  color: var(--text-4);
+}
+
+.side-env-held {
+  color: var(--warn);
+}
+
+.side-env-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.side-env-explain {
+  white-space: normal;
+  font-size: 12px;
+}
+
+.env-locked {
+  display: flex;
+  gap: 16px;
+  padding: 28px 24px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-control);
+}
+
+.env-locked-text {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 62ch;
+  white-space: normal;
+}
+
+.env-locked-text .command {
+  margin-top: 6px;
+  max-width: 460px;
+}
+
+.person-mark-off {
+  border-style: dashed;
+  color: var(--text-5);
+}
+
+.team-envs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.invite-envs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.invite-envs .p-label {
+  margin-right: 4px;
+}
+
+.invite-envs .p-secondary {
+  margin-left: 6px;
+}

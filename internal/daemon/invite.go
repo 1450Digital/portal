@@ -19,7 +19,10 @@ type InviteRequest struct {
 	VaultID string `json:"vault_id"`
 	Role    string `json:"role,omitempty"`    // writer (default) or reader
 	Service bool   `json:"service,omitempty"` // a team-owned machine
-	Name    string `json:"name,omitempty"`    // what the inviter calls themself
+	// Envs, for a service machine, are the environments it reads (empty:
+	// every open one).
+	Envs []string `json:"envs,omitempty"`
+	Name string   `json:"name,omitempty"` // what the inviter calls themself
 }
 
 // TeamInvite is an invite in progress, or just finished.
@@ -64,7 +67,7 @@ func (d *Daemon) Invite(ctx context.Context, r InviteRequest) (TeamInvite, error
 	go func() {
 		defer cancel()
 		m, err := d.e.Invite(ictx, v, engine.InviteOptions{
-			Role: r.Role, Service: r.Service, Name: name,
+			Role: r.Role, Service: r.Service, Envs: r.Envs, Name: name,
 			ShowCode: func(c string) { codes <- c },
 			Commit:   func(step func(context.Context) error) error { return d.do(ictx, step) },
 		})

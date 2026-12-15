@@ -25,6 +25,17 @@ export interface Checkout {
   warnings?: string[];
   sends: boolean; // false: edits stay here until `portal push` (follower, or a filled checkout)
   error?: string;
+  /** On a project with environments: the one this checkout has, and why ("branch main", "pinned"). */
+  env?: string;
+  env_why?: string;
+  /** The environment its branch maps to, when this machine can't read it. */
+  env_wanted?: string;
+  /** Why it hasn't switched to the environment it should have yet. */
+  env_held?: string;
+  env_switched?: string;
+  branch?: string;
+  /** Keeps env whatever its branch (`portal env use`). */
+  env_pinned?: boolean;
 }
 
 export interface ActivityItem {
@@ -96,6 +107,8 @@ export interface FileChange {
   policy?: PolicyChange;
   project: string;
   vault_id: string;
+  /** The environment changed, other than development. */
+  env?: string;
 }
 
 /** One version of a project's rules, by machine name. */
@@ -139,6 +152,8 @@ export interface Member {
   role: Exclude<Role, "owner">;
   /** A team-owned machine (a CI runner, an agent box): a reader that only injects. */
   service?: boolean;
+  /** For a service machine: the environments it was invited to (empty: every open one). */
+  envs?: string[];
 }
 
 /** A key a teammate changed while this account (unshared) or one of its machines (kept) had its own value. */
@@ -191,6 +206,51 @@ export interface ProjectTeam {
   invite?: TeamInvite;
 }
 
+/** A branch rule: checkouts on a matching branch get env. */
+export interface BranchRule {
+  pattern: string;
+  env: string;
+}
+
+/** One environment of a project (SYNC-RULES §4.10). */
+export interface EnvView {
+  name: string;
+  vault_id: string;
+  from?: string;
+  restricted?: boolean;
+  /** Why this machine can't read it: "not let in" or "not on this machine". */
+  locked?: string;
+  /** Keys still with the values they were copied with from `from`. Names only. */
+  copied?: string[];
+  /** For a restricted environment of a shared project: who reads it, the owner first. */
+  readers?: (Omit<Member, "role"> & { role: Role })[];
+  /** The environment as the project page shows it; absent for development and when locked. */
+  view?: Project;
+}
+
+export interface ProjectEnvs {
+  /** Development first. */
+  list: EnvView[];
+  branches: BranchRule[];
+  /** This machine may map branches, restrict, grant and revoke. */
+  runs: boolean;
+  /** This machine may add and remove environments (the owner's). */
+  adds: boolean;
+  default_branch?: string;
+}
+
+export const DEV = "development";
+
+/** The environment a checkout has. */
+export function envOf(c: Checkout): string {
+  return c.env || DEV;
+}
+
+/** Production-like environments are shown in the warning colour everywhere. */
+export function envTone(name: string, restricted?: boolean): "warn" | "neutral" {
+  return name === "production" || name === "prod" || name === "live" || restricted ? "warn" : "neutral";
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -204,6 +264,8 @@ export interface Project {
   access?: string[] | null;
   policy?: ProjectPolicy;
   team?: ProjectTeam;
+  /** The project's environments (not on an environment's own view). */
+  envs?: ProjectEnvs;
 }
 
 export interface ConflictRef {
@@ -301,6 +363,15 @@ export interface AgentSessions {
   log: AgentEvent[]; // newest first
 }
 
+export type EnvRequest =
+  | { vault_id: string; action: "add"; env: string; from?: string; empty?: boolean; restricted?: boolean; map?: string }
+  | { vault_id: string; action: "remove" | "restrict" | "open"; env: string }
+  | { vault_id: string; action: "map"; pattern: string; env: string }
+  | { vault_id: string; action: "unmap"; pattern: string }
+  | { vault_id: string; action: "grant"; env: string; member: string; role?: Member["role"] }
+  | { vault_id: string; action: "revoke"; env: string; member: string }
+  | { vault_id: string; action: "use"; root: string; env: string };
+
 /** Thrown when no daemon is listening. */
 export class NotRunning extends Error {}
 
@@ -355,8 +426,9 @@ export const api = {
   share: (vault_id: string, keys?: string[], settle?: { mine?: string[]; theirs?: string[] }) =>
     transport("POST", "/v1/share", { vault_id, keys, ...settle }) as Promise<Change[]>,
   /** Starts an invite; the code is in the result, and the project's team.invite follows it. */
-  invite: (vault_id: string, role: Member["role"], service = false) =>
-    transport("POST", "/v1/invite", { vault_id, role, service }) as Promise<TeamInvite>,
+  /** envs: for a service machine, the environments it reads (empty: every open one). */
+  invite: (vault_id: string, role: Member["role"], service = false, envs?: string[]) =>
+    transport("POST", "/v1/invite", { vault_id, role, service, envs }) as Promise<TeamInvite>,
   cancelInvite: (vault_id: string) => transport("POST", "/v1/invite/cancel", { vault_id }) as Promise<object>,
   /** Lets someone asking for the project in, or says not now. */
   answer: (vault_id: string, account: string, answer: { role: Member["role"] } | { decline: true }) =>
@@ -375,6 +447,8 @@ export const api = {
   setSettlers: (vault_id: string, settlers: string[]) => transport("POST", "/v1/policy", { vault_id, settlers }),
   setNewProjects: (device: string, on: boolean) =>
     transport("POST", `/v1/devices/${encodeURIComponent(device)}/new-projects`, { on }),
+  /** Changes a project's environments; vault_id is the project's (development's). */
+  envs: (r: EnvRequest) => transport("POST", "/v1/envs", r) as Promise<{ member?: Member; readable?: string[] }>,
   deleteProject: (vault_id: string) => transport("POST", `/v1/projects/${encodeURIComponent(vault_id)}/delete`),
   sessions: () => transport("GET", "/v1/sessions") as Promise<AgentSessions>,
   newSession: (r: { name: string; vault_id: string; keys?: string[]; reveal?: string[]; ttl?: string }) =>
