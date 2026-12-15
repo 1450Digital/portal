@@ -106,14 +106,19 @@ func (d *doctor) run(ctx context.Context) {
 
 func (d *doctor) install(ctx context.Context) {
 	c := check{name: "install", detail: fmt.Sprintf("portal %s, %s/%s", version.Version, runtime.GOOS, runtime.GOARCH)}
+	fix := "portal update"
+	inApp := false
 	if exe, err := update.Executable(); err == nil {
 		if app := update.InApp(exe); app != "" {
+			// It updates with the app, which only asks: say when it's behind.
 			c.detail += ", from " + filepath.Base(app) + " (updates with the app)"
-			d.add(c)
-			return
+			fix, inApp = "in Portal's menu-bar menu, click Update to …", true
 		}
 	}
-	if _, err := update.ReleaseKey(); err != nil {
+	if _, err := update.ReleaseKey(); err != nil && inApp {
+		d.add(c)
+		return
+	} else if err != nil {
 		c.state, c.detail = checkWarn, c.detail+", a build with no release key: it can't update itself"
 		c.fix = "install a release: see the README"
 		d.add(c)
@@ -137,11 +142,11 @@ func (d *doctor) install(ctx context.Context) {
 	case err != nil:
 		c.detail += fmt.Sprintf(" (a development build; latest release is %s)", m.Version)
 	case newer:
-		c.state, c.detail, c.fix = checkWarn, c.detail+fmt.Sprintf("; %s is out", m.Version), "portal update"
+		c.state, c.detail, c.fix = checkWarn, c.detail+fmt.Sprintf("; %s is out", m.Version), fix
 	default:
 		c.detail += ", the newest release"
 	}
-	if cfg, err := d.h.LoadConfig(); err == nil && cfg.NoAutoUpdate {
+	if cfg, err := d.h.LoadConfig(); err == nil && cfg.NoAutoUpdate && !inApp {
 		c.detail += "; automatic updates off"
 	}
 	d.add(c)

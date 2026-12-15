@@ -240,6 +240,10 @@ button {
   text-overflow: ellipsis;
 }
 
+.nav-update {
+  color: var(--warn);
+}
+
 .command {
   display: flex;
   align-items: center;

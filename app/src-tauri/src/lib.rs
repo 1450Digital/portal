@@ -73,6 +73,19 @@ async fn pick_folder(app: AppHandle) -> Option<String> {
     .flatten()
 }
 
+/// A newer signed release of the app, found by the six-hourly check: the
+/// window shows it too, not only the tray menu.
+#[tauri::command]
+fn app_update() -> Option<String> {
+    updates::waiting()
+}
+
+/// Installs the waiting app update and relaunches.
+#[tauri::command]
+async fn install_app_update(app: AppHandle) -> Result<(), String> {
+    updates::install_now(&app).await
+}
+
 /// Starts the daemon as a login service, with the CLI inside the app.
 #[tauri::command]
 async fn start_daemon() -> Result<String, String> {
@@ -390,7 +403,9 @@ pub fn run() {
             daemon,
             setup,
             start_daemon,
-            pick_folder
+            pick_folder,
+            app_update,
+            install_app_update
         ])
         .setup(|app| {
             let menu = tray_menu(

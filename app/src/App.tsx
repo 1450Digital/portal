@@ -1,7 +1,7 @@
 import { Activity as ActivityIcon, Bot, ChevronsUpDown, Plus, Server, Settings as SettingsIcon, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Logo, StatusSquare } from "@portal/ui";
-import { type ConflictRef, type Machine, type Model, type Project, useDaemon } from "./api";
+import { type ConflictRef, type Machine, type Model, type Project, useAppUpdate, useDaemon } from "./api";
 import { RemoveMachine } from "./screens/RemoveMachine";
 import { AgentsView } from "./screens/Agents";
 import { DeleteProject } from "./screens/DeleteProject";
@@ -190,6 +190,7 @@ function Sidebar({
 }) {
   const projects = model.projects ?? [];
   const asking = projects.reduce((n, p) => n + (p.team?.manages ? (p.team.requests?.length ?? 0) : 0), 0);
+  const appWaiting = useAppUpdate();
   return (
     <aside className="sidebar">
       <div className="workspace">
@@ -235,7 +236,12 @@ function Sidebar({
       <div style={{ flex: 1 }} />
       <button className={route.view === "settings" ? "nav nav-active" : "nav"} onClick={() => go({ view: "settings" })}>
         <SettingsIcon size={15} />
-        Settings
+        <span className="nav-project-name">Settings</span>
+        {appWaiting && (
+          <span className="p-label nav-update" title={`Portal ${appWaiting} is ready to install`}>
+            update
+          </span>
+        )}
       </button>
       <div className="p-hairline" />
       <div className="sidebar-status">

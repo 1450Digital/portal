@@ -541,6 +541,36 @@ export async function pickFolder(): Promise<string | null> {
   return (await invoke("pick_folder")) as string | null;
 }
 
+/** A newer signed release of the app waiting to install (the app only). */
+export async function appUpdate(): Promise<string | null> {
+  if (!inApp) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return ((await invoke("app_update")) as string | null) ?? null;
+}
+
+/** The app update waiting to install, rechecked every ten minutes (the app
+ *  itself checks the releases every six hours). */
+export function useAppUpdate(): string | null {
+  const [waiting, setWaiting] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    const look = () => appUpdate().then((v) => live && setWaiting(v), () => {});
+    look();
+    const t = setInterval(look, 10 * 60 * 1000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, []);
+  return waiting;
+}
+
+/** Installs the waiting app update; the app relaunches when it's done. */
+export async function installAppUpdate(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("install_app_update");
+}
+
 /** Installs and starts the daemon service with the CLI inside the app. */
 export async function startDaemon(): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");

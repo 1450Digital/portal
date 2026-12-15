@@ -2,7 +2,7 @@ import { FolderPlus } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button, Chip, SectionHeader, StatusSquare } from "@portal/ui";
 import type { Route } from "../App";
-import { type Settings, type SettingsUpdate, ago, api, pickFolder, plural, tilde } from "../api";
+import { type Settings, type SettingsUpdate, ago, api, installAppUpdate, pickFolder, plural, tilde, useAppUpdate } from "../api";
 import { Checkbox, CommandBox, Segmented, Topbar } from "./common";
 
 const errText = (e: unknown) => String(e instanceof Error ? e.message : e);
@@ -251,7 +251,7 @@ function Account({ s, go }: { s: Settings; go: (r: Route) => void }) {
 }
 
 const managedNote: Record<NonNullable<SettingsUpdate["managed"]>, string> = {
-  app: "This portal came with the Portal app and updates with it: Portal's menu shows Update when a release is out.",
+  app: "This portal came with the Portal app and updates with it. The app checks every six hours and asks before it installs.",
   dev: "A development build: it doesn't check for releases.",
   readonly: "This portal can't replace its own binary (a package manager installed it?): update it the way you installed it.",
   foreground: "The daemon runs in a terminal, not as a service, so it doesn't update itself: portal daemon install runs it at login.",
@@ -261,16 +261,23 @@ function Updates({ s, reload }: { s: Settings; reload: () => void }) {
   const [upd, setUpd] = useState<SettingsUpdate | null>(null);
   const [busy, error, run] = useAction(reload);
   const u = { ...s.update, ...(upd ?? {}) };
+  const appWaiting = useAppUpdate();
+  const forApp = u.managed === "app";
   const installed = busy === null && upd && !upd.error && u.newer === false && upd.latest && upd.version !== s.update.version;
   return (
     <section>
-      <SectionHeader index="03" tone={u.newer ? "warn" : "brand"} title="Updates" />
+      <SectionHeader index="03" tone={u.newer || (forApp && appWaiting) ? "warn" : "brand"} title="Updates" />
       <div className="settings-rows">
         <Row
           label="version"
           action={
             u.managed !== "dev" && (
               <>
+                {forApp && appWaiting && (
+                  <Button variant="primary" disabled={busy !== null} onClick={() => run("app", installAppUpdate)}>
+                    {busy === "app" ? "Updating… Portal will reopen" : `Update Portal to ${appWaiting}`}
+                  </Button>
+                )}
                 {u.newer && !u.managed && (
                   <Button variant="primary" disabled={busy !== null} onClick={() => run("install", async () => setUpd(await api.checkUpdate(true)))}>
                     {busy === "install" ? "Installing…" : `Install ${u.latest}`}
@@ -286,7 +293,9 @@ function Updates({ s, reload }: { s: Settings; reload: () => void }) {
           <span className="p-mono" style={{ color: "var(--text)" }}>
             portal {u.version}
           </span>
-          {u.newer ? (
+          {forApp && appWaiting ? (
+            <Chip tone="warn">{appWaiting} is ready</Chip>
+          ) : u.newer ? (
             <Chip tone="warn">{u.latest} is out</Chip>
           ) : u.latest ? (
             <span className="p-label">the newest release{u.checked ? ` · checked ${ago(u.checked)} ago` : ""}</span>
