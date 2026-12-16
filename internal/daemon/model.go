@@ -374,8 +374,8 @@ type EnvView struct {
 	From       string `json:"from,omitempty"`
 	Restricted bool   `json:"restricted,omitempty"`
 	// Locked says why this machine can't read it: "not let in" (a
-	// restricted environment this account isn't in) or "not on this
-	// machine".
+	// restricted environment this account isn't in, or one its teams don't
+	// reach) or "not on this machine".
 	Locked string `json:"locked,omitempty"`
 	// Copied lists the keys that still have the values they were copied
 	// with from From. Names only.
@@ -429,8 +429,8 @@ func (d *Daemon) envsOf(ctx context.Context, dev *engine.Vault, m *Model, cos []
 		switch {
 		case errors.Is(err, engine.ErrNoAccess):
 			ev.Locked = "not on this machine"
-			if en.Restricted && !dev.Manages() {
-				ev.Locked = "not let in"
+			if !dev.Manages() {
+				ev.Locked = "not let in" // restricted, or their teams don't reach it
 			}
 		case err != nil:
 			ev.Locked = err.Error()

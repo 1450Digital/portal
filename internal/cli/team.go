@@ -39,7 +39,9 @@ it with other people's accounts:
   portal team remove <name>          # moves the project to a new key they don't get
 
 On a shared project your edits reach your own machines at once, and the team
-when you run ` + "`portal share`" + `.`,
+when you run ` + "`portal share`" + `.
+
+To give the same people several projects, make a team: see ` + "`portal teams`" + `.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
@@ -49,7 +51,7 @@ when you run ` + "`portal share`" + `.`,
 			}
 			v := s.Dev
 			members := v.Members()
-			if len(members) == 0 {
+			if len(members) == 0 && len(v.GivenTo()) == 0 {
 				fmt.Fprintf(out, "%s isn't shared with anyone. To share it: portal team invite --role writer\n", s.Project.Name())
 				return nil
 			}
@@ -60,6 +62,7 @@ when you run ` + "`portal share`" + `.`,
 			}
 			fmt.Fprintf(tw, "  %s\towner\t\n", strings.TrimSpace(owner))
 			me := s.Engine().Config.AccountID
+			through := v.Through()
 			for _, m := range members {
 				name := m.Name
 				if m.Account == me {
@@ -68,15 +71,16 @@ when you run ` + "`portal share`" + `.`,
 				role := m.Role
 				if m.Service {
 					role = "service"
-					if len(m.Envs) > 0 {
-						role += " · " + strings.Join(m.Envs, ", ")
-					}
 				}
-				fmt.Fprintf(tw, "  %s\t%s\t%s\n", name, role, m.Account[:8])
+				if len(m.Envs) > 0 {
+					role += " · " + strings.Join(m.Envs, ", ")
+				}
+				fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", name, role, m.Account[:8], throughNote(through, m.Account))
 			}
 			if err := tw.Flush(); err != nil {
 				return err
 			}
+			printProjectTeams(out, v)
 			if n := unsharedCount(s); n > 0 {
 				fmt.Fprintf(out, "\n%s.\n", unsharedNote(n))
 			}
@@ -174,7 +178,7 @@ func newTeamAcceptCommand() *cobra.Command {
 	var yes, inject bool
 	cmd := &cobra.Command{
 		Use:   "accept <code>",
-		Short: "Join a project someone shared with you",
+		Short: "Join a project, or a team, with the code someone sent you",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
@@ -192,6 +196,10 @@ func newTeamAcceptCommand() *cobra.Command {
 					from := i.Name
 					if strings.TrimSpace(from) == "" {
 						from = "(no name given) account " + i.Account[:min(8, len(i.Account))]
+					}
+					if i.ToTeam() {
+						printTeamInvite(out, i, from)
+						return yes || confirm(out, in, "Join it?")
 					}
 					fmt.Fprintf(out, "\n  project   %s\n  from      %s\n  role      %s\n\n", i.Project, from, role)
 					return yes || confirm(out, in, "Join it?")
@@ -235,6 +243,9 @@ func newTeamAcceptCommand() *cobra.Command {
 			ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
 			defer cancel()
 			if _, err := e.AwaitProject(ctx, inv); err != nil {
+				if errors.Is(err, engine.ErrNoAnswer) && inv.ToTeam() {
+					return fmt.Errorf("%s hasn't let you in yet: once they have, `portal teams` lists %s", inv.Name, inv.Team)
+				}
 				if errors.Is(err, engine.ErrNoAnswer) {
 					return fmt.Errorf("%s hasn't added you yet: once they have, run `portal pull` in your clone of %s", inv.Name, inv.Project)
 				}
@@ -245,7 +256,11 @@ func newTeamAcceptCommand() *cobra.Command {
 				fmt.Fprintln(out, "It has no recovery kit: if it's lost, a teammate removes it (`portal team remove`) and adds a new one.")
 				return nil
 			}
-			fmt.Fprintf(out, "You're in %s as a %s. In your clone of it, run `portal pull`.\n", inv.Project, inv.Role)
+			if inv.ToTeam() {
+				fmt.Fprintf(out, "You're in %s. Its projects reach you as their owners' machines let you in: run `portal pull` in your clones.\n`portal teams show %s` says what it reaches.\n", inv.Team, argOf(inv.Team))
+			} else {
+				fmt.Fprintf(out, "You're in %s as a %s. In your clone of it, run `portal pull`.\n", inv.Project, inv.Role)
+			}
 			if newAccount {
 				fmt.Fprintf(out, "\nThis made your own Portal account; this machine is %s.\n", e.Device.Public().Name)
 				kit, err := e.NewRecoveryKit(cmd.Context())
@@ -314,6 +329,11 @@ those secrets where they're issued.`,
 				return err
 			}
 			fmt.Fprintf(out, "%s is out of %s, and it has a new key.\n", m.Name, s.Project.Name())
+			for _, t := range s.Dev.Through() {
+				if t.Account == m.Account && t.Out {
+					fmt.Fprintf(out, "They stay out while their team has it: `portal teams let-in %s` lets them back in.\n", argOf(m.Name))
+				}
+			}
 			if len(keys) > 0 {
 				fmt.Fprintf(out, "\nThey could read %s. Change %s where %s issued.\n",
 					keyList(keys), plural(len(keys), "it", "them"), plural(len(keys), "it's", "they're"))
