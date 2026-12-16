@@ -15,7 +15,7 @@ Reference bar: Linear (density, precision) and Caveman (pure black, hairlines, p
 3. **Squares, not dots or pills.** Status is a 7px square. Chips are 3px-radius rectangles with black text. The pixel is the brand.
 4. **Three type voices.** Condensed display for titles and big numbers, Inter for UI, mono for labels, keys, paths and commands.
 5. **White is the primary action.** Primary button = White Base fill, black text. Purple is reserved for Portal itself.
-6. **Mosaics mark the important moments.** Pixel-mosaic panels sit only behind: pairing words (purple), `portal run` (sky), onboarding brand pane (purple). Nowhere else.
+6. **Mosaics mark the important moments.** Pixel-mosaic panels sit only behind: pairing words (purple), `portal run` (sky), onboarding brand pane (purple). The one other use is waiting: a loading state is a small mosaic resolving (see [Loading](#loading)). Nowhere else, and never as decoration.
 
 ---
 
@@ -87,7 +87,7 @@ Labels are lowercase mono (`machines`, `where it lives`, `applies to`). Section 
 
 - **Status square:** 7px (lists), 14px (sync map cells). Empty = 1px `#333`/`#444` outline.
 - **Chip:** Geist Mono 11/500, padding 2×6, radius 3, signal fill + black text. Numbered section chips: `01`, `02`.
-- **Button primary:** `--text` fill, black text, Inter 13/500, padding 7×12, radius 6, optional 14px icon.
+- **Button primary:** `--text` fill, black text, Inter 13/500, padding 7×12, radius 6, optional 14px icon. While its action runs it keeps its width and shows pixels (`busy`).
 - **Button ghost:** transparent, 1px `--control-border`, `--text`.
 - **Destructive inline action:** text only in `--danger` (e.g. `Revoke`).
 - **Segmented control:** 1px `--control-border` wrapper, radius 6, padding 2; active segment = signal fill + black text.
@@ -99,6 +99,36 @@ Labels are lowercase mono (`machines`, `where it lives`, `applies to`). Section 
 - **Logo:** 5×5 pixel ring in `--brand` with a `--text` center pixel.
 - **Icons:** Lucide, 13–15px, stroke `--text-5` at rest, `--text` when active.
 - **Window chrome:** 38px bar, traffic lights in `#2C2C2C` (quiet).
+
+---
+
+## Loading
+
+One idea: **a mosaic resolving**. Pixels change shade a tick at a time, in a scattered order. Nothing spins, slides smoothly, fades or glows. The pieces are in `ui/src/loaders.tsx`.
+
+| Piece | Use it when | Looks like |
+|---|---|---|
+| `Button busy` | A button's action is running | 3×3 pixels and a short label (`Removing…`), in the exact width of the button. If the label doesn't fit, only the pixels show |
+| `Busy` | The same for a link, chip, segment or checkbox | Pixels in place of the words, in their width |
+| `Working` | A row is being changed and has room to say so | Pixels and a mono label (`giving it the key…`) |
+| `PortalLoader` | The window, or a whole screen whose shape isn't known | The logo ring resolving around its white center. Sizes are multiples of 5 |
+| `Skeleton` + `Bone` | Data is on its way and its shape is known | Grey pixel blocks where the values go. Titles, labels and rules are real, not bones |
+| `Progress` | A job of more than a few seconds: a key change, an import, a download | A bar of 4px cells whose front edge thins out. With a `value` it fills; without one a block crosses it. `rows={1}` along a dialog's foot (`ModalFoot`) |
+| `Waiting` | It's someone else's turn: another machine, a person, the daemon | A hollow status square whose center blinks slowly. Quiet, because nothing is working |
+
+**Choosing.** Mark what was pressed, not the whole screen. Controls that can't be used meanwhile dim; the one that is working doesn't. Say who is waited for when it isn't Portal. Keep a control busy until the result is on screen, not only until the request returned.
+
+**Never over data.** A skeleton is only for a first load. Background syncs and refreshes keep what is on screen and show nothing. If the daemon stops answering, the screens stay for 10 seconds with `reconnecting to Portal…` in the sidebar, then the "not running" screen takes over.
+
+**Timing.** Nothing shows for the first 160 ms; what did show stays at least 480 ms, so nothing flashes. That is `usePending`, and `--px-delay` for dimming in CSS. Ticks: pixels 100 ms, logo ring 80 ms, waiting 2.4 s a blink.
+
+**Colour.** Purple only when Portal itself is the subject: opening, starting, updating (`tone="brand"`). Work on the user's things is white or grey. Pixels inside a control take its text colour. Waiting is grey. Signal colours never mean "loading".
+
+**Motion.** CSS only: `steps()` on `transform`, `opacity` or a whole number of cells, so it costs next to nothing and keeps going while React works. With reduced motion everything stands still and still reads as loading: the pixels become a row like an ellipsis, the ring stays half resolved, bones keep their texture, a bar with no value rests in the middle.
+
+**Accessibility.** Each state is a `role="status"` with words, visible or for screen readers; the pixels are `aria-hidden`. A busy button is `aria-busy` and `aria-disabled` and keeps its focus.
+
+**No layout shift.** A skeleton has the row heights of what it stands for. Only the number of rows can differ.
 
 ---
 
