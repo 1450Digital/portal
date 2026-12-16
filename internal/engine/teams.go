@@ -804,6 +804,8 @@ type TeamReach struct {
 	// Older names machines that run the project on a Portal from before
 	// teams.
 	Older []string `json:"older,omitempty"`
+	// Undone is Why, for the app.
+	Undone string `json:"undone,omitempty"`
 }
 
 // Done reports whether the project is as the team says it should be.
@@ -893,6 +895,9 @@ func (e *Engine) TeamInfo(ctx context.Context, t *Vault, o *Opened, failed map[s
 			r.Error, r.Waiting = err.Error(), ""
 		}
 		out.Reach = append(out.Reach, r)
+	}
+	for i := range out.Reach {
+		out.Reach[i].Undone = out.Reach[i].Why()
 	}
 	sort.SliceStable(out.Reach, func(i, j int) bool { return out.Reach[i].Project < out.Reach[j].Project })
 	return out

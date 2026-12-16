@@ -359,7 +359,7 @@ func (d *Daemon) syncAll(ctx context.Context) {
 	if o == nil {
 		return
 	}
-	teams := d.teamsOf(ctx, o, failed)
+	teams, person := d.teamsOf(ctx, o, failed), gitUserName()
 	m, err := d.buildModel(ctx, out, o)
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -372,7 +372,7 @@ func (d *Daemon) syncAll(ctx context.Context) {
 			*m = *d.model
 		}
 	}
-	m.Teams = teams
+	m.Teams, m.Person = teams, person
 	d.model = m
 }
 

@@ -157,8 +157,105 @@ export interface Member {
   role: Exclude<Role, "owner">;
   /** A team-owned machine (a CI runner, an agent box): a reader that only injects. */
   service?: boolean;
-  /** For a service machine: the environments it was invited to (empty: every open one). */
+  /** The environments it's limited to (empty: every open one): a service
+   *  machine's, or a person's whose teams reach only some. */
   envs?: string[];
+}
+
+/** A team a project is given to (SYNC-RULES §4.11). */
+export interface GivenTeam {
+  id: string;
+  name: string;
+  role: "writer" | "reader";
+  /** The environments it reads, development first. */
+  reads: string[];
+  /** That's every open one, those added later included. */
+  all: boolean;
+}
+
+/** How someone is in a project: by name, through teams, or kept out. */
+export interface Through {
+  account: string;
+  name: string;
+  /** The role given by name, if any. */
+  direct?: Member["role"];
+  teams: { id: string; name: string }[];
+  /** Taken out by hand, and kept out until let back in. */
+  out?: boolean;
+}
+
+/** A project a team has, and what isn't done yet. People by name. */
+export interface TeamReach {
+  vault_id: string;
+  project: string;
+  owner: string;
+  role?: "writer" | "reader";
+  reads: string[];
+  all: boolean;
+  /** This machine may change what the team has of it. */
+  runs: boolean;
+  joining?: string[];
+  leaving?: string[];
+  kept_out?: string[];
+  rekeying?: boolean;
+  /** This machine can't read it (yet). */
+  unread?: boolean;
+  error?: string;
+  waiting?: string;
+  /** Machines that run it on a Portal from before teams. */
+  older?: string[];
+  /** What's left to do, in a sentence. */
+  undone?: string;
+}
+
+/** A team: people who are given projects together. */
+export interface Team {
+  id: string;
+  name: string;
+  owner: string;
+  owner_name: string;
+  me: string;
+  role: "owner" | "admin" | "member";
+  /** This machine may change its people, name and projects. */
+  runs: boolean;
+  mine: boolean;
+  /** Deleted, with projects still to leave it. */
+  deleted?: boolean;
+  people: { account: string; name: string; role: "owner" | "admin" | "member" }[];
+  projects: TeamReach[];
+  error?: string;
+  invite?: TeamInvite;
+}
+
+export type TeamChange =
+  | { action: "create"; name: string; as: string }
+  | { action: "rename"; team: string; name: string }
+  | { action: "delete"; team: string }
+  | { action: "remove"; team: string; member: string }
+  | { action: "role"; team: string; member: string; role: "admin" | "member" }
+  | { action: "give"; team: string; vault_id: string; role: GivenTeam["role"]; limited: boolean; envs?: string[] }
+  | { action: "take"; team: string; vault_id: string }
+  | { action: "let-in"; vault_id: string; member: string };
+
+/** What a change to a team did. */
+export interface TeamChanged {
+  team: string;
+  /** Per project, keys people could read until now and no longer do. */
+  exposed?: Record<string, string[]>;
+  rotated?: string[];
+  pending?: { project: string; why: string }[];
+}
+
+/** An invite someone typed the code of, before they answer it. */
+export interface JoinOffer {
+  id: string;
+  from: string;
+  owner_name?: string;
+  team?: string;
+  project?: string;
+  role?: Member["role"];
+  projects?: { project: string; role: string; envs?: string[] }[];
+  more?: number;
 }
 
 /** A key a teammate changed while this account (unshared) or one of its machines (kept) had its own value. */
@@ -209,6 +306,11 @@ export interface ProjectTeam {
   clashes?: TeamClash[];
   requests?: TeamRequest[];
   invite?: TeamInvite;
+  /** The teams it's given to, and the people who came with them. */
+  teams?: GivenTeam[];
+  through?: Through[];
+  /** Machines that run it on a Portal from before teams, when a team has it. */
+  older?: string[];
 }
 
 /** A branch rule: checkouts on a matching branch get env. */
@@ -290,6 +392,10 @@ export interface Model {
   projects: Project[] | null;
   conflicts: ConflictRef[] | null;
   history: FileChange[] | null;
+  /** The teams this account is in. */
+  teams?: Team[] | null;
+  /** What this person is called on this machine (git's user.name). */
+  person?: string;
 }
 
 export interface ConflictView {
@@ -489,6 +595,11 @@ export const api = {
     transport("POST", "/v1/answer", { vault_id, account, ...answer }) as Promise<Member>,
   setMember: (vault_id: string, member: string, change: { role?: Member["role"]; remove?: boolean }) =>
     transport("POST", "/v1/member", { vault_id, member, ...change }) as Promise<{ member: Member; readable?: string[] }>,
+  /** Changes a team, or what a project gives one (SYNC-RULES §4.11). */
+  team: (c: TeamChange) => transport("POST", "/v1/teams", c) as Promise<TeamChanged>,
+  /** Answers an invite code, to a project or a team, and shows what it's for. Nothing is joined until decideJoin. */
+  beginJoin: (code: string, name: string) => transport("POST", "/v1/joins", { code, name }) as Promise<JoinOffer>,
+  decideJoin: (id: string, accept: boolean) => transport("POST", `/v1/joins/${id}`, { accept }),
   beginPairing: (code: string) => transport("POST", "/v1/pairings", { code }) as Promise<PairingRequest>,
   decidePairing: (id: string, d: { approve: boolean; vaults?: string[] | null; mode?: string }) =>
     transport("POST", `/v1/pairings/${id}`, d) as Promise<PairingResult>,

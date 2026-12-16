@@ -22,6 +22,9 @@ type Model struct {
 	Machines  []Machine     `json:"machines"`
 	Projects  []Project     `json:"projects"`
 	Teams     []Team        `json:"teams"` // the teams this account is in
+	// Person is what this person is called, as far as the machine knows
+	// (git's user.name): what the app suggests when a team will see it.
+	Person string `json:"person,omitempty"`
 	Conflicts []ConflictRef `json:"conflicts"`
 	History   []Event       `json:"history"` // newest first, across projects
 }
