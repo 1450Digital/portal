@@ -295,7 +295,7 @@ func (d *Daemon) CheckUpdate(ctx context.Context, install bool) (SettingsUpdate,
 	case !info.newer:
 		return out, fmt.Errorf("portal %s is the newest release", version.Version)
 	case out.Managed == "app":
-		return out, errors.New("this portal came with the Portal app: it updates with the app (Update in Portal's menu)")
+		return out, errors.New("this portal came with the Portal app: it updates with the app (Settings → Updates there)")
 	case out.Managed == "readonly":
 		return out, errors.New("this portal can't replace its own binary (a package manager's?): update it the way it was installed")
 	case out.Managed == "foreground" || d.Restart == nil:

@@ -1,5 +1,5 @@
 import { Activity as ActivityIcon, Bot, ChevronsUpDown, Plus, Server, Settings as SettingsIcon, Users } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bone, Logo, PortalLoader, Skeleton, StatusSquare, Waiting, usePending } from "@portal/ui";
 import { type ConflictRef, type Machine, type Model, type Project, isBuilt, useAppUpdate, useDaemon } from "./api";
 import { RemoveMachine } from "./screens/RemoveMachine";
@@ -16,13 +16,14 @@ import { Onboarding } from "./screens/Onboarding";
 import { ProjectView } from "./screens/Project";
 import { SettingsView } from "./screens/Settings";
 import { TeamView } from "./screens/Team";
+import { updateMark } from "./updates";
 
 export type Route =
   | { view: "fleet" }
   | { view: "activity" }
   | { view: "agents" }
   | { view: "team" }
-  | { view: "settings" }
+  | { view: "settings"; at?: "updates" }
   | { view: "project"; id: string };
 
 export type Overlay =
@@ -43,19 +44,22 @@ export function App() {
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [skipped, setSkipped] = useState(() => localStorage.getItem(SKIPPED_IMPORT) === "1");
 
-  // The tray's "Add a machine…" and "Resolve conflict…" open the window here.
-  const model = daemon.state === "up" ? daemon.model : null;
+  // The tray's "Add a machine…", "Resolve conflict…" and "Update to …" open the window here.
+  // One listener for good: registering it again on each change could miss a click.
+  const conflict = useRef<ConflictRef | undefined>(undefined);
+  conflict.current = daemon.state === "up" ? daemon.model.conflicts?.[0] : undefined;
   useEffect(() => {
     if (!window.__TAURI_INTERNALS__) return;
     let off: (() => void) | undefined;
     import("@tauri-apps/api/event").then(({ listen }) =>
       listen<string>("navigate", (e) => {
         if (e.payload === "add-machine") setOverlay({ kind: "add-machine" });
-        if (e.payload === "conflict") setOverlay((o) => (model?.conflicts?.[0] ? { kind: "conflict", ref: model.conflicts[0] } : o));
+        if (e.payload === "updates") setRoute({ view: "settings", at: "updates" });
+        if (e.payload === "conflict") setOverlay((o) => (conflict.current ? { kind: "conflict", ref: conflict.current } : o));
       }).then((u) => (off = u)),
     );
     return () => off?.();
-  }, [model]);
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -127,7 +131,7 @@ export function App() {
           )}
           {!first.on && route.view === "activity" && <ActivityView status={status} model={m} />}
           {!first.on && route.view === "team" && <TeamView model={m} go={setRoute} />}
-          {route.view === "settings" && <SettingsView go={setRoute} />}
+          {route.view === "settings" && <SettingsView route={route} go={setRoute} />}
           {route.view === "agents" && <AgentsView model={m} status={status} newSession={() => setOverlay({ kind: "new-session" })} />}
           {route.view === "project" &&
             (project ? (
@@ -223,7 +227,7 @@ function Sidebar({
 }) {
   const projects = model.projects ?? [];
   const asking = projects.reduce((n, p) => n + (p.team?.manages ? (p.team.requests?.length ?? 0) : 0), 0);
-  const appWaiting = useAppUpdate();
+  const mark = updateMark(useAppUpdate());
   return (
     <aside className="sidebar">
       <div className="workspace">
@@ -281,12 +285,12 @@ function Sidebar({
         </button>
       ))}
       <div style={{ flex: 1 }} />
-      <button className={route.view === "settings" ? "nav nav-active" : "nav"} onClick={() => go({ view: "settings" })}>
+      <button className={route.view === "settings" ? "nav nav-active" : "nav"} onClick={() => go({ view: "settings", at: mark ? "updates" : undefined })}>
         <SettingsIcon size={15} />
         <span className="nav-project-name">Settings</span>
-        {appWaiting && (
-          <span className="p-label nav-update" title={`Portal ${appWaiting} is ready to install`}>
-            update
+        {mark && (
+          <span className="p-label nav-update" title={mark.title}>
+            {mark.text}
           </span>
         )}
       </button>

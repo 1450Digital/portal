@@ -39,6 +39,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build -w app
+      - run: npm test -w app
       - uses: actions/setup-go@v5 # build.rs builds the CLI the app carries
         with:
           go-version-file: go.mod
@@ -49,3 +50,4 @@ jobs:
         with:
           workspaces: app/src-tauri
       - run: cargo clippy --manifest-path app/src-tauri/Cargo.toml -- -D warnings
+      - run: cargo test --manifest-path app/src-tauri/Cargo.toml

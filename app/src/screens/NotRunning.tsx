@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { Button, Logo, PortalLoader, Waiting, usePending } from "@portal/ui";
 import { type Setup, setup as loadSetup, startDaemon } from "../api";
+import { AppUpdateLine } from "./AppUpdateLine";
 import { CommandBox, ErrorLine } from "./common";
 
 /** How long a started daemon gets to answer. */
@@ -135,6 +136,7 @@ function Shell({ busy, children }: { busy?: boolean; children: ReactNode }) {
       <div className="notrunning">
         {busy ? <PortalLoader size={30} /> : <Logo size={30} />}
         {children}
+        <AppUpdateLine />
       </div>
     </div>
   );

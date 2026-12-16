@@ -927,6 +927,22 @@ button {
   max-width: 760px;
 }
 
+.update-line {
+  width: 560px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.update-line-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.update-bar {
+  width: 160px;
+}
+
 .command-wrap {
   height: auto;
   padding-top: 10px;
