@@ -77,7 +77,7 @@ This is an alpha. Things we know:
 
 - **macOS and Linux only**, on Apple silicon, Intel, arm64 and amd64. No Windows yet.
 - Builds may not be notarised by Apple yet (the `xattr` step above).
-- Portal updates itself when it runs as a service: `portal update` does it by hand.
+- **Updates.** The Mac app looks for a new release every six hours and asks before it installs: click **Update to …** in Portal's menu-bar menu, or open Settings → Updates, where **Check now** looks right away. The `portal` command that came with the app updates with it. Installed with `install.sh` instead, Portal updates itself when it runs as a service, and `portal update` does it by hand.
 - If the relay ever had to be restored from a backup, machines that synced since that backup stop syncing the projects concerned, with an error that says so. Your files stay as they are. Tell us if you see it.
 
 ## When something's off

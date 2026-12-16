@@ -112,7 +112,7 @@ func (d *doctor) install(ctx context.Context) {
 		if app := update.InApp(exe); app != "" {
 			// It updates with the app, which only asks: say when it's behind.
 			c.detail += ", from " + filepath.Base(app) + " (updates with the app)"
-			fix, inApp = "in Portal's menu-bar menu, click Update to …", true
+			fix, inApp = "in the Portal app, Settings → Updates", true
 		}
 	}
 	if _, err := update.ReleaseKey(); err != nil && inApp {

@@ -33,7 +33,7 @@ a service; turn that off with ` + "`portal update --auto off`" + `.`,
 			}
 			if exe, err := update.Executable(); err == nil {
 				if app := update.InApp(exe); app != "" {
-					fmt.Fprintf(out, "This portal came with the Portal app (%s), so it updates with the app: use Update in the app's menu.\n", app)
+					fmt.Fprintf(out, "This portal came with the Portal app (%s), so it updates with the app: open it and go to Settings → Updates.\n", app)
 					return nil
 				}
 			}
