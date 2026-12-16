@@ -224,7 +224,7 @@ func (e *Engine) AddEnv(ctx context.Context, dev *Vault, name string, o AddEnvOp
 		}
 	}
 	if dev.everShared() {
-		if err := e.applyEnvTeam(ctx, dev, v, envReaders(dev, EnvEntry{Name: name, Restricted: o.Restricted}, memberList{})); err != nil {
+		if err := e.applyEnv(ctx, dev, v, EnvEntry{Name: name, Vault: v.ID, Restricted: o.Restricted}, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -295,10 +295,9 @@ func (e *Engine) EnvVault(ctx context.Context, dev *Vault, name string) (*Vault,
 	if en == nil {
 		return nil, fmt.Errorf("%s has no environment called %s", dev.ProjectID, name)
 	}
-	if o := dev.owner(); o != e.Config.AccountID {
-		e.Client.SetOwner(en.Vault, o) // a teammate's project's
+	if err := e.noteEnvs(dev); err != nil {
+		return nil, err
 	}
-	e.setVouchers(en.Vault, dev.mem.list.admins())
 	v, err := e.OpenVault(ctx, en.Vault)
 	if isNotFound(err) || errors.Is(err, ErrOutOfTeam) {
 		return nil, fmt.Errorf("%w: %s's %s environment", ErrNoAccess, dev.ProjectID, name) // not let in

@@ -21,6 +21,7 @@ type Model struct {
 	Me        string        `json:"me"`
 	Machines  []Machine     `json:"machines"`
 	Projects  []Project     `json:"projects"`
+	Teams     []Team        `json:"teams"` // the teams this account is in
 	Conflicts []ConflictRef `json:"conflicts"`
 	History   []Event       `json:"history"` // newest first, across projects
 }
@@ -118,6 +119,13 @@ type ProjectTeam struct {
 	Requests []TeamRequest `json:"requests,omitempty"`
 	// Invite is an invite started from the app.
 	Invite *TeamInvite `json:"invite,omitempty"`
+	// Teams are the teams the project is given to (SYNC-RULES §4.11), and
+	// Through the people who came with them.
+	Teams   []engine.GivenTeam `json:"teams,omitempty"`
+	Through []engine.Through   `json:"through,omitempty"`
+	// Older names machines that run the project on a Portal from before
+	// teams, when it's given to one.
+	Older []string `json:"older,omitempty"`
 }
 
 // TeamRequest is someone asking for the project (`portal team ask`).
@@ -147,7 +155,7 @@ func (d *Daemon) clashOf(shared *engine.Vault, c engine.Clash) TeamClash {
 
 func (d *Daemon) teamOf(ctx context.Context, v *engine.Vault) *ProjectTeam {
 	asked := slices.ContainsFunc(d.requests, func(r home.AccessRequest) bool { return r.Vault == v.ID })
-	if !v.Team() && v.Mine() && len(v.Members()) == 0 && !v.EverShared() && !asked && d.inviteOf(v.ID) == nil {
+	if !v.Team() && v.Mine() && len(v.Members()) == 0 && !v.EverShared() && len(v.TeamGrants()) == 0 && !asked && d.inviteOf(v.ID) == nil {
 		return nil
 	}
 	t := &ProjectTeam{Owner: v.OwnerAccount(), OwnerName: v.OwnerName(), Mine: v.Mine(), Role: v.MyRole(), Manages: v.Manages(), Me: d.e.Config.AccountID, Members: v.Members()}
@@ -158,6 +166,14 @@ func (d *Daemon) teamOf(ctx context.Context, v *engine.Vault) *ProjectTeam {
 		t.Unshared = u
 	}
 	t.Invite = d.inviteOf(v.ID)
+	if !v.IsEnvironment() {
+		t.Teams, t.Through = v.GivenTo(), v.Through()
+		if len(t.Teams) > 0 {
+			for _, id := range v.OlderForTeams() {
+				t.Older = append(t.Older, v.Person(id))
+			}
+		}
+	}
 	for _, r := range d.requests {
 		if r.Vault == v.ID && v.Manages() {
 			t.Requests = append(t.Requests, TeamRequest{Account: r.Account, Name: r.Name, At: r.At})
@@ -201,11 +217,11 @@ const historyLimit = 50
 
 // buildModel opens every readable vault and combines it with the local
 // checkouts' state. Runs on the sync loop.
-func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error) {
-	vs, err := d.e.ReadableVaults(ctx)
-	if err != nil {
+func (d *Daemon) buildModel(ctx context.Context, cos []Checkout, o *engine.Opened) (*Model, error) {
+	if err := o.Err(); err != nil {
 		return nil, err
 	}
+	vs := o.Projects()
 	me := d.e.Device.ID()
 	m := &Model{Built: time.Now(), Me: me}
 	seen := map[string]time.Time{}

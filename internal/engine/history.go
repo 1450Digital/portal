@@ -255,8 +255,30 @@ func (e *Engine) KeyedVaults(ctx context.Context) ([]*Vault, error) {
 	return out, err
 }
 
-// openVaults opens every vault this machine holds a key for.
+// openVaults opens every vault this machine holds a key for. Those shared
+// by an account it has no reason to trust are left out.
 func (e *Engine) openVaults(ctx context.Context) ([]*Vault, error) {
+	o, err := e.OpenAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return o.Vaults, o.first
+}
+
+// Opened is every vault this machine holds a key for, opened once, and
+// those it couldn't open now.
+type Opened struct {
+	Vaults []*Vault
+	Failed map[string]error
+	first  error // the first of Failed
+}
+
+// Err is why the first of those that couldn't be opened failed.
+func (o *Opened) Err() error { return o.first }
+
+// OpenAll opens every vault this machine holds a key for. One that can't
+// be opened doesn't stop the others.
+func (e *Engine) OpenAll(ctx context.Context) (*Opened, error) {
 	var ids []string
 	infos, err := e.Client.Vaults(ctx)
 	switch {
@@ -268,34 +290,44 @@ func (e *Engine) openVaults(ctx context.Context) ([]*Vault, error) {
 		for id := range e.Config.Vaults {
 			ids = append(ids, id)
 		}
+		for id := range e.Config.Teams {
+			ids = append(ids, id)
+		}
 		sort.Strings(ids)
 	default:
 		return nil, err
 	}
-	var out []*Vault
-	var failed []string
-	for i := 0; i < len(ids); i++ {
-		id := ids[i]
-		v, err := e.OpenVault(ctx, id)
-		if errors.Is(err, ErrNoAccess) {
-			continue
+	o := &Opened{Failed: map[string]error{}}
+	for opened := true; opened && len(ids) > 0; {
+		// A vault can need another one read first: an environment its
+		// project (noteEnvs), a team's project the team (noteTeam). So those
+		// that fail are tried again as long as others open.
+		var again []string
+		opened = false
+		o.first = nil
+		for _, id := range ids {
+			v, err := e.OpenVault(ctx, id)
+			if errors.Is(err, ErrNoAccess) {
+				continue
+			}
+			if err != nil {
+				again = append(again, id)
+				o.Failed[id] = err
+				if !errors.Is(err, ErrNotTrusted) {
+					o.first = cmpOr(o.first, err)
+				}
+				continue
+			}
+			delete(o.Failed, id)
+			opened = true
+			if err := e.remember(v); err != nil {
+				return nil, err
+			}
+			o.Vaults = append(o.Vaults, v)
 		}
-		if err != nil && !slices.Contains(failed, id) {
-			// Maybe an environment of a project not read yet (noteEnvs):
-			// once more, after the rest.
-			failed = append(failed, id)
-			ids = append(ids, id)
-			continue
-		}
-		if err != nil {
-			return out, err
-		}
-		if err := e.remember(v); err != nil {
-			return out, err
-		}
-		out = append(out, v)
+		ids = again
 	}
-	return out, nil
+	return o, nil
 }
 
 // Env merges env files from the vault (never the disk), later files winning,

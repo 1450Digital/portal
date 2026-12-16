@@ -32,6 +32,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/1450digital/portal/internal/home"
 	"github.com/1450digital/portal/internal/project"
 	"github.com/1450digital/portal/internal/vaultlog"
 )
@@ -44,7 +45,7 @@ type vouchers struct {
 func (e *Engine) vouchersFor(id string) []string {
 	e.envAdmins.mu.Lock()
 	defer e.envAdmins.mu.Unlock()
-	return slices.Clone(e.envAdmins.m[id])
+	return append(slices.Clone(e.envAdmins.m[id]), e.Config.TeamProjects[id].Runners...)
 }
 
 func (e *Engine) setVouchers(id string, admins []string) {
@@ -59,16 +60,28 @@ func (e *Engine) setVouchers(id string, admins []string) {
 // noteEnvs records, for each environment of project v, who its owner is
 // and the project's admins: an environment's vault is read on their word
 // until its own member list is in force (Vault.vouchers).
-func (e *Engine) noteEnvs(v *Vault) {
+//
+// Where a team is why this machine trusts the project's owner, that word
+// covers the environments too, and is kept for the next run.
+func (e *Engine) noteEnvs(v *Vault) error {
 	if v.Kind != "" {
-		return
+		return nil
 	}
+	changed := false
 	for _, en := range v.envs.list.Envs {
 		if o := v.owner(); o != e.Config.AccountID {
 			e.Client.SetOwner(en.Vault, o)
+			if t := e.Config.TeamProjects; t[v.ID].Owner == o && (t[en.Vault].Owner != o || !slices.Equal(t[en.Vault].Runners, v.mem.list.admins())) {
+				t[en.Vault] = home.TeamProject{Owner: o, Runners: v.mem.list.admins()}
+				changed = true
+			}
 		}
 		e.setVouchers(en.Vault, v.mem.list.admins())
 	}
+	if !changed {
+		return nil
+	}
+	return e.Home.SaveConfig(e.Config)
 }
 
 func roleRank(r string) int {
@@ -88,37 +101,10 @@ func roleRank(r string) int {
 // serviceEnvs reports whether account is a service machine of v's project,
 // and the environments it was invited to (empty: every open one).
 func (v *Vault) serviceEnvs(account string) (bool, []string) {
-	for _, m := range v.mem.list.Members {
-		if m.Account == account {
-			return m.Service, m.Envs
-		}
+	if m := v.mem.list.get(account); m != nil && v.isService(m) {
+		return true, m.Envs
 	}
 	return false, nil
-}
-
-// envReaders is who should read environment en of dev's project, given
-// who reads it now (cur): see the top of this file.
-func envReaders(dev *Vault, en EnvEntry, cur memberList) memberList {
-	out := memberList{OwnerName: dev.mem.list.OwnerName}
-	for _, m := range dev.mem.list.Members {
-		invited := m.Service && slices.Contains(m.Envs, en.Name)
-		if m.Service && len(m.Envs) > 0 && !invited {
-			continue
-		}
-		if !en.Restricted || m.Role == RoleAdmin || invited {
-			out.Members = append(out.Members, m)
-			continue
-		}
-		i := slices.IndexFunc(cur.Members, func(x Member) bool { return x.Account == m.Account })
-		if i < 0 || cur.Members[i].Role == RoleAdmin {
-			continue // not granted, or there only as an admin, which they no longer are
-		}
-		if roleRank(cur.Members[i].Role) < roleRank(m.Role) {
-			m.Role = cur.Members[i].Role
-		}
-		out.Members = append(out.Members, m)
-	}
-	return out
 }
 
 // sameTeam reports whether two member lists say the same.
@@ -140,115 +126,47 @@ func accountsOf(l memberList) map[string]bool {
 	return out
 }
 
-// applyEnvTeam makes want the member list of the environment ev, of dev's
-// project: the relay learns it, those taken out lose the key (a new one
-// that their machines don't get), and those let in get the new key on
-// their machines that read the project, and read from now on.
-func (e *Engine) applyEnvTeam(ctx context.Context, dev, ev *Vault, want memberList) error {
-	cur := ev.mem.list
-	if ev.everShared() && sameTeam(cur, want) {
-		return nil
-	}
-	me := e.Config.AccountID
-	if !ev.Mine() && (!slices.Contains(cur.admins(), me) || !slices.Equal(cur.admins(), want.admins())) {
-		return nil // admins come and go by the owner's machines
-	}
-	was, now := accountsOf(cur), accountsOf(want)
-	var added, removed []string
-	for a := range now {
-		if !was[a] {
-			added = append(added, a)
-		}
-	}
-	for a := range was {
-		if !now[a] {
-			removed = append(removed, a)
-		}
-	}
-	sort.Strings(added)
-	if err := ev.setMembers(ctx, func(memberList) memberList { return want }); err != nil {
-		return err
-	}
-	if len(added) > 0 || len(removed) > 0 || !slices.Equal(cur.admins(), want.admins()) {
-		if err := e.setRelayMembers(ctx, ev, want); err != nil {
-			return err
-		}
-	}
-	if len(added) == 0 && len(removed) == 0 {
-		return nil
-	}
-	if err := e.learnMembers(ctx, ev, true); err != nil {
-		return err
-	}
-	gone := map[string]bool{}
-	for _, a := range removed {
-		gone[a] = true
-	}
-	if _, err := ev.rotate(ctx, func() bool { return true }, func() []string {
-		to := slices.DeleteFunc(ev.Access(), func(id string) bool { return gone[e.accountOf(id)] })
-		for _, id := range dev.Access() {
-			if slices.Contains(added, e.accountOf(id)) && !slices.Contains(to, id) {
-				to = append(to, id)
-			}
-		}
-		return to
-	}); err != nil {
-		return err
-	}
-	if len(added) > 0 {
-		// Those let in read from the new key: the member list that names
-		// them comes first there, then everything else again.
-		if err := ev.setMembers(ctx, func(memberList) memberList { return want }); err != nil {
-			return err
-		}
-		return ev.reseal(ctx)
-	}
-	return nil
+// syncEnvTeams brings every environment of dev's project this machine can
+// run in line with the project's team (applyEnv). Only the owner's and
+// admins' machines that send do it; for others it does nothing.
+func (e *Engine) syncEnvTeams(ctx context.Context, dev *Vault) error {
+	return e.syncEnvs(ctx, dev, nil)
 }
 
-// syncEnvTeams brings every environment of dev's project this machine can
-// run in line with the project's team. Only the owner's and admins'
-// machines that send do it; for others it does nothing.
-func (e *Engine) syncEnvTeams(ctx context.Context, dev *Vault) error {
+// syncEnvs is syncEnvTeams with vaults already opened, by ID, to save
+// opening them again. One environment failing doesn't stop the others.
+func (e *Engine) syncEnvs(ctx context.Context, dev *Vault, opened *Opened) error {
 	if dev.Kind != "" || dev.Deleted || !dev.everShared() || !dev.Manages() || e.Follows(dev) {
 		return nil
 	}
+	var first error
 	for _, en := range dev.Environments().Envs {
-		ev, err := e.EnvVault(ctx, dev, en.Name)
-		if errors.Is(err, ErrNoAccess) {
-			continue
+		var ev *Vault
+		if opened != nil {
+			ev = opened.get(en.Vault)
 		}
-		if err != nil {
-			return err
+		if ev == nil || ev.EnvOf != dev.ID || ev.Environment != en.Name {
+			var err error
+			ev, err = e.EnvVault(ctx, dev, en.Name)
+			if errors.Is(err, ErrNoAccess) {
+				continue
+			}
+			if err != nil {
+				first = cmpOr(first, fmt.Errorf("environment %s: %w", en.Name, err))
+				continue
+			}
 		}
-		if err := e.applyEnvTeam(ctx, dev, ev, envReaders(dev, en, ev.mem.list)); err != nil {
-			return fmt.Errorf("environment %s: %w", en.Name, err)
+		if err := e.applyEnv(ctx, dev, ev, en, nil); err != nil {
+			first = cmpOr(first, fmt.Errorf("environment %s: %w", en.Name, err))
 		}
 	}
-	return nil
-}
-
-// SyncEnvTeams is syncEnvTeams for the daemon, which calls it when a
-// project's member list or environments move on.
-func (e *Engine) SyncEnvTeams(ctx context.Context, dev *Vault) error { return e.syncEnvTeams(ctx, dev) }
-
-// EnvTeamMark changes whenever what syncEnvTeams works from does: the
-// project's member list and environment list.
-func (v *Vault) EnvTeamMark() string {
-	var a, b uint64
-	if l := v.Latest(membersPath); l != nil {
-		a = l.Seq
-	}
-	if l := v.Latest(envsPath); l != nil {
-		b = l.Seq
-	}
-	return fmt.Sprintf("%d/%d", a, b)
+	return first
 }
 
 // EnvReaders lists who reads environment ev (the owner first), for display.
 func (v *Vault) EnvReaders() []Member {
 	out := []Member{{Account: v.owner(), Name: v.accountName(v.owner()), Role: RoleOwner}}
-	return append(out, v.mem.list.Members...)
+	return append(out, v.Members()...)
 }
 
 // --- restricting, granting, revoking -----------------------------------------
@@ -298,10 +216,32 @@ func (e *Engine) GrantEnv(ctx context.Context, dev *Vault, name, who, role strin
 	if roleRank(role) > roleRank(m.Role) {
 		return m, fmt.Errorf("%s is a %s in the project: their role in %s can't be higher", m.Name, m.Role, name)
 	}
-	m.Role = role
-	base := memberList{OwnerName: ev.mem.list.OwnerName, Members: slices.DeleteFunc(slices.Clone(ev.mem.list.Members), func(x Member) bool { return x.Account == m.Account })}
-	base.Members = append(base.Members, m)
-	return m, e.applyEnvTeam(ctx, dev, ev, envReaders(dev, *en, base))
+	if dev.outOf(m.Account, en.Vault) {
+		// Taken out of it by hand while a team still has it: no longer.
+		if _, err := e.applyProject(ctx, dev, nil, func(p *teamPlan) error {
+			x := p.at(m.Account)
+			x.outEnvs = slices.DeleteFunc(x.outEnvs, func(id string) bool { return id == en.Vault })
+			return nil
+		}); err != nil {
+			return m, err
+		}
+	}
+	if err := e.applyEnv(ctx, dev, ev, *en, func(p *teamPlan) {
+		p.at(m.Account).direct, p.at(m.Account).out = role, false
+	}); err != nil {
+		return m, err
+	}
+	if now := ev.mem.list.get(m.Account); now != nil {
+		m.Role = now.Role // a team may give more
+	}
+	return m, nil
+}
+
+// outOf reports whether account was taken out of the environment with this
+// vault by hand, while a team still has it.
+func (v *Vault) outOf(account, env string) bool {
+	p := v.teams.rec.person(account)
+	return p != nil && slices.Contains(p.OutEnvs, env)
 }
 
 // RevokeEnv takes a member out of the restricted environment name: it
@@ -322,9 +262,23 @@ func (e *Engine) RevokeEnv(ctx context.Context, dev *Vault, name, who string) (M
 	if svc, envs := dev.serviceEnvs(m.Account); svc && slices.Contains(envs, name) {
 		return m, nil, fmt.Errorf("%s is a service machine invited to %s: take it out of the project (`portal team remove %s`)", m.Name, name, m.Name)
 	}
-	base := memberList{OwnerName: ev.mem.list.OwnerName, Members: slices.DeleteFunc(slices.Clone(ev.mem.list.Members), func(x Member) bool { return x.Account == m.Account })}
 	readable := ev.readable()
-	return m, readable, e.applyEnvTeam(ctx, dev, ev, envReaders(dev, *en, base))
+	var teams []string
+	if in := dev.mem.list.get(m.Account); in != nil {
+		_, teams = dev.envRole(in, *en, "")
+	}
+	if len(teams) > 0 {
+		// A team brings them in: they stay out until granted again.
+		if _, err := e.applyProject(ctx, dev, nil, func(p *teamPlan) error {
+			if x := p.at(m.Account); !slices.Contains(x.outEnvs, en.Vault) {
+				x.outEnvs = append(x.outEnvs, en.Vault)
+			}
+			return nil
+		}); err != nil {
+			return m, nil, err
+		}
+	}
+	return m, readable, e.applyEnv(ctx, dev, ev, *en, func(p *teamPlan) { p.at(m.Account).direct = "" })
 }
 
 // RestrictEnv keeps the environment name to the owner, the admins and those
@@ -354,11 +308,13 @@ func (e *Engine) RestrictEnv(ctx context.Context, dev *Vault, name string, restr
 	}
 	en := *dev.Environments().entry(name)
 	if dev.everShared() {
-		base := ev.mem.list
-		if restricted {
-			base = memberList{OwnerName: base.OwnerName}
-		}
-		if err := e.applyEnvTeam(ctx, dev, ev, envReaders(dev, en, base)); err != nil {
+		if err := e.applyEnv(ctx, dev, ev, en, func(p *teamPlan) {
+			for _, x := range p.people {
+				if restricted {
+					x.direct = "" // no one is granted at first
+				}
+			}
+		}); err != nil {
 			return err
 		}
 	}

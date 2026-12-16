@@ -88,6 +88,12 @@ type Config struct {
 	// account to it, when that wasn't the owner: their entries count until
 	// the vault's member list says who runs it.
 	InvitedBy map[string]string `json:"invited_by,omitempty"`
+	// TeamProjects is, per project (and environment) vault, what this
+	// account's teams say of it: whose it is and who runs it. It's trusted
+	// for that vault only (PROTOCOL.md §5.9).
+	TeamProjects map[string]TeamProject `json:"team_projects,omitempty"`
+	// Teams maps the vaults of this account's teams to their names.
+	Teams map[string]string `json:"teams,omitempty"`
 	// Personal maps a team project's vault to this account's personal
 	// copy of it.
 	Personal map[string]string `json:"personal,omitempty"`
@@ -100,6 +106,12 @@ type Config struct {
 	// until `portal push` (VPSs, agent boxes; SYNC-RULES.md R1). "" or
 	// "source": edits are pushed as soon as they settle.
 	Role string `json:"role,omitempty"`
+}
+
+// TeamProject is what a team says of a project it was given.
+type TeamProject struct {
+	Owner   string   `json:"owner"`
+	Runners []string `json:"runners,omitempty"`
 }
 
 // Machine roles.

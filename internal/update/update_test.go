@@ -163,3 +163,17 @@ func TestPreReleaseOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestBefore(t *testing.T) {
+	for _, c := range []struct {
+		v    string
+		want bool
+	}{
+		{"v0.1.0-alpha.9", true}, {"0.1.0-alpha.2", true}, {"v0.1.0-alpha.10", false}, {"v0.1.0-alpha.11", false},
+		{"v0.1.0", false}, {"0.0.0-dev", false}, {"v0.1.0-alpha.9-3-gabc1234", false}, {"", false},
+	} {
+		if got := Before(c.v, "v0.1.0-alpha.10"); got != c.want {
+			t.Errorf("Before(%q) = %v", c.v, got)
+		}
+	}
+}

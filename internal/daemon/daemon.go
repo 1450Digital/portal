@@ -64,9 +64,9 @@ type Daemon struct {
 	wantSeen    map[string]string
 	envHeld     map[string]string
 	envSwitched map[string]time.Time
-	// envTeams is, per project, EnvTeamMark when its environments' member
-	// lists were last brought in line with its team.
-	envTeams map[string]string
+	// teamErrs is, per vault, why it couldn't be brought in line with its
+	// teams at the last sync, to log each reason once.
+	teamErrs map[string]string
 	// branches caches each checkout's default branch (git's origin/HEAD).
 	branches map[string]string
 	// hookSeen is when the shell hook last asked; update, the last release
@@ -84,6 +84,7 @@ type Daemon struct {
 
 	pairMu   sync.Mutex
 	pairings map[string]*pendingPairing
+	joins    map[string]*pendingJoin // invites typed into the app, not answered yet
 
 	mu     sync.Mutex
 	status Status
@@ -219,7 +220,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.synced = map[string]string{}
 	d.invites = map[string]*TeamInvite{}
 	d.wantSeen, d.envHeld, d.envSwitched = map[string]string{}, map[string]string{}, map[string]time.Time{}
-	d.envTeams = map[string]string{}
+	d.teamErrs = map[string]string{}
 	d.branches = map[string]string{}
 	d.sessions, d.pending, d.last, d.kick = map[string]*engine.Session{}, map[string]string{}, map[string]string{}, make(chan struct{}, 1)
 	d.init()
@@ -354,13 +355,25 @@ func (d *Daemon) syncAll(ctx context.Context) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Root < out[j].Root })
 	d.setCheckouts(out, nil)
-	if m, err := d.buildModel(ctx, out); err != nil {
-		d.Log.Warn("building app model", "err", err)
-	} else {
-		d.mu.Lock()
-		d.model = m
-		d.mu.Unlock()
+	o, failed := d.settleTeams(ctx)
+	if o == nil {
+		return
 	}
+	teams := d.teamsOf(ctx, o, failed)
+	m, err := d.buildModel(ctx, out, o)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err != nil {
+		// Something couldn't be read: the app keeps what it last had, but
+		// for what isn't done yet in the teams.
+		d.Log.Warn("building app model", "err", err)
+		m = &Model{Built: time.Now()}
+		if d.model != nil {
+			*m = *d.model
+		}
+	}
+	m.Teams = teams
+	d.model = m
 }
 
 func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
@@ -405,9 +418,6 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 	if errors.Is(err, engine.ErrSwitched) {
 		return st // noticeCheckouts reopens it on the next tick
 	}
-	if err == nil {
-		d.syncEnvTeams(ctx, s)
-	}
 	if errors.Is(err, engine.ErrOutOfTeam) {
 		return d.outOfTeam(co, err)
 	}
@@ -444,25 +454,6 @@ func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
 		}
 	}
 	return st
-}
-
-// syncEnvTeams brings the environments of s's project in line with its
-// team when the team or the environments changed: after a change made on
-// another machine, or by an older client that knows nothing of them.
-func (d *Daemon) syncEnvTeams(ctx context.Context, s *engine.Session) {
-	dev := s.Dev
-	if dev == nil || !dev.Manages() || !s.HasEnvs() {
-		return
-	}
-	mark := dev.EnvTeamMark()
-	if d.envTeams[dev.ID] == mark {
-		return
-	}
-	if err := d.e.SyncEnvTeams(ctx, dev); err != nil {
-		d.Log.Warn("environments' teams", "project", dev.ProjectID, "err", err)
-		return
-	}
-	d.envTeams[dev.ID] = mark
 }
 
 // watchBranches switches a checkout's files to the environment its branch
@@ -547,6 +538,7 @@ func (d *Daemon) readSettings() {
 		return
 	}
 	d.e.Config.Role, d.e.Config.NoAutoUpdate = cfg.Role, cfg.NoAutoUpdate
+	adoptTrust(d.e.Config, cfg)
 	d.mu.Lock()
 	d.status.Role = roleOf(d.e.Config)
 	d.mu.Unlock()

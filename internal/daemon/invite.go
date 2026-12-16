@@ -14,9 +14,10 @@ import (
 // the teammate runs beside the daemon's loop, and only the last step, which
 // writes to the vault, runs on it.
 
-// InviteRequest starts an invite to a project.
+// InviteRequest starts an invite to a project, or to a team, where only
+// Name counts.
 type InviteRequest struct {
-	VaultID string `json:"vault_id"`
+	VaultID string `json:"vault_id"`          // the project's, or the team's ID
 	Role    string `json:"role,omitempty"`    // writer (default) or reader
 	Service bool   `json:"service,omitempty"` // a team-owned machine
 	// Envs, for a service machine, are the environments it reads (empty:
@@ -66,11 +67,18 @@ func (d *Daemon) Invite(ctx context.Context, r InviteRequest) (TeamInvite, error
 	}
 	go func() {
 		defer cancel()
-		m, err := d.e.Invite(ictx, v, engine.InviteOptions{
+		o := engine.InviteOptions{
 			Role: r.Role, Service: r.Service, Envs: r.Envs, Name: name,
 			ShowCode: func(c string) { codes <- c },
 			Commit:   func(step func(context.Context) error) error { return d.do(ictx, step) },
-		})
+		}
+		var m engine.Member
+		var err error
+		if v.IsTeam() {
+			m, _, err = d.e.InviteToTeam(ictx, v, o) // what isn't done yet shows on its page
+		} else {
+			m, err = d.e.Invite(ictx, v, o)
+		}
 		d.mu.Lock()
 		if inv := d.invites[r.VaultID]; inv != nil && inv.cancel != nil {
 			inv.done, inv.cancel = time.Now(), nil

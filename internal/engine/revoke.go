@@ -105,7 +105,7 @@ func (v *Vault) rotate(ctx context.Context, need func() bool, to func() []string
 		en := vaultlog.Sign(v.e.Device, v.ID, v.head, v.e.Chain.Seq,
 			vaultlog.Draft{Op: vaultlog.OpRotate, Epoch: next.Epoch, Ciphertext: body}, v.e.Now())
 		err = v.e.Client.Append(ctx, en)
-		if _, conflict := relayclient.IsConflict(err); conflict && attempt < 3 {
+		if _, conflict := relayclient.IsConflict(err); conflict && attempt < maxTries {
 			if err := v.refresh(ctx); err != nil {
 				return false, err
 			}

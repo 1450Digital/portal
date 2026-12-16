@@ -45,6 +45,10 @@ type Engine struct {
 	// envAdmins are, per environment vault, its project's admins as this
 	// machine last read them (envteam.go).
 	envAdmins vouchers
+	// listed is, per vault, the member list (its seq) the relay was last
+	// seen to serve by, and granted the epoch whose grants this machine
+	// last handed the relay (teamaccess.go).
+	listed, granted map[string]uint64
 	// Offline, if set, is why the relay couldn't be reached: the engine is
 	// working from its verified local cache, which may be out of date.
 	Offline error

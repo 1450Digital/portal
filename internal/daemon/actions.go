@@ -28,6 +28,9 @@ func (d *Daemon) init() {
 	if d.pairings == nil {
 		d.pairings = map[string]*pendingPairing{}
 	}
+	if d.joins == nil {
+		d.joins = map[string]*pendingJoin{}
+	}
 }
 
 // do runs fn on the sync loop, so actions never race a sync.

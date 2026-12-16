@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -112,11 +113,19 @@ type Vault struct {
 	// vouchers, for an environment's vault, are the project's admins when
 	// this machine opened it: they run the environment until its own
 	// member list is in force, as vouched does for a project (envteam.go).
+	// For a project that came with a team, they're those the team says run
+	// it (teams.go).
 	vouchers []string
+	// from is the first epoch this machine reads from, if it was out of
+	// the vault for a while: it holds older keys, but not all since.
+	from uint64
+	// noKey is the epoch apply last met that this machine has no key to.
+	noKey    uint64
 	versions []*Version // versions[i].Seq == i+1
 	latest   map[string]*Version
 	pol      policyState
 	mem      memberState
+	teams    teamState // which teams reach it (teamaccess.go)
 	envs     envState
 }
 
@@ -162,8 +171,12 @@ func (v *Vault) Paths() []string {
 }
 
 // before reports whether en is in an epoch older than the first this
-// machine holds a key for (team.go: members read from when they joined).
+// machine holds a key for (team.go: members read from when they joined), or
+// from before it was last let back in.
 func (v *Vault) before(en *vaultlog.Entry) bool {
+	if en.Epoch < v.from {
+		return true
+	}
 	first := uint64(0)
 	for e := range v.keys {
 		if first == 0 || e < first {
@@ -274,7 +287,7 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 	}
 	sort.Slice(grants, func(i, j int) bool { return grants[i].Epoch < grants[j].Epoch })
 	owner := e.Client.Owner(id)
-	if !e.trustsOwner(owner) {
+	if !e.trustsOwner(owner) && e.Config.TeamProjects[id].Owner != owner {
 		return nil, ErrNotTrusted
 	}
 	if owner != e.Config.AccountID {
@@ -282,7 +295,8 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 			return nil, err
 		}
 	}
-	v := &Vault{ID: id, Owner: owner, vouched: e.Config.InvitedBy[id], vouchers: e.vouchersFor(id), e: e, keys: map[uint64]*vault.Key{}, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+	keys := map[uint64]*vault.Key{}
+	var unconfirmed map[uint64]bool
 	learned := false
 	for _, g := range grants {
 		k, err := vault.Accept(g, e.Device, e.chains(), 0)
@@ -306,43 +320,77 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 			if g.Epoch < 2 {
 				continue
 			}
-			if v.unconfirmed == nil {
-				v.unconfirmed = map[uint64]bool{}
+			if unconfirmed == nil {
+				unconfirmed = map[uint64]bool{}
 			}
-			v.unconfirmed[g.Epoch] = true
+			unconfirmed[g.Epoch] = true
 		}
-		v.keys[g.Epoch] = k
+		keys[g.Epoch] = k
 	}
-	if len(v.keys) == 0 {
+	if len(keys) == 0 {
 		return nil, ErrNoAccess
 	}
 
-	for i := range cache.Entries {
-		if err := v.applyOrLearn(ctx, &cache.Entries[i], offline); err != nil {
-			// The local cache no longer verifies (edited on disk, or written
-			// by an older build). Start over from the relay.
-			v = &Vault{ID: id, Owner: owner, vouched: e.Config.InvitedBy[id], vouchers: v.vouchers, e: e, keys: v.keys, unconfirmed: v.unconfirmed, head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+	var from uint64
+	empty := func() *Vault {
+		return &Vault{ID: id, Owner: owner, vouched: e.Config.InvitedBy[id], vouchers: e.vouchersFor(id), from: from, e: e,
+			keys: maps.Clone(keys), unconfirmed: maps.Clone(unconfirmed), head: vaultlog.EmptyHead(), latest: map[string]*Version{}}
+	}
+	load := func() (*Vault, error) {
+		v := empty()
+		for i := range cache.Entries {
+			if err := v.applyOrLearn(ctx, &cache.Entries[i], offline); err != nil {
+				if errors.Is(err, ErrNoAccess) {
+					return v, err
+				}
+				// The local cache no longer verifies (edited on disk, or written
+				// by an older build). Start over from the relay.
+				v = empty()
+				break
+			}
+		}
+		v.grants, v.seen = grants, cache.Seen
+		if offline {
+			return v, nil
+		}
+		return v, v.fetch(ctx)
+	}
+	v, err := load()
+	for errors.Is(err, ErrNoAccess) {
+		// This machine was out of the vault for a while and let back in:
+		// it reads from the key it got then, like someone who just joined.
+		next := uint64(0)
+		for n := range keys {
+			if n > v.noKey && v.noKey > 0 && (next == 0 || n < next) {
+				next = n
+			}
+		}
+		if next == 0 {
 			break
 		}
+		from = next
+		v, err = load()
 	}
-	v.grants = grants
-	v.seen = cache.Seen
+	if err != nil {
+		return nil, err
+	}
 	if !offline {
-		if err := v.fetch(ctx); err != nil {
-			return nil, err
-		}
 		if err := v.crossCheck(ctx); err != nil {
 			return nil, err
 		}
-		if err := e.learnMembers(ctx, v, false); err != nil && !relayclient.IsUnreachable(err) {
+		// Forbidden: in the list, but whoever wrote it stopped before telling
+		// the relay. The next machine that runs the vault does (finishList).
+		if err := e.learnMembers(ctx, v, false); err != nil && !relayclient.IsUnreachable(err) && !isForbidden(err) {
 			return nil, err
 		}
 	}
 	if err := v.saveCache(); err != nil {
 		return nil, err
 	}
-	e.noteEnvs(v)
-	return v, nil
+	if err := e.noteEnvs(v); err != nil {
+		return nil, err
+	}
+	return v, e.noteTeam(v)
 }
 
 // fetch pulls and applies every entry after the current head. It asks
@@ -427,8 +475,16 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 		if en.Seq != v.head.Seq+1 || string(en.Prev) != string(v.head.Hash) {
 			return fmt.Errorf("%w: entry %d", ErrLogInvalid, en.Seq)
 		}
+		ver := &Version{Seq: en.Seq, Op: en.Op, Author: en.AuthorID, At: time.Unix(en.IssuedAt, 0), Ignored: true}
+		if k := v.keys[en.Epoch]; k != nil && !v.unconfirmed[en.Epoch] && en.Op != vaultlog.OpRotate {
+			// Let back in after a while: what it read before still says what
+			// this account's copy started from (personal.go), nothing more.
+			if path, content, err := k.OpenFile(en.Seq, en.Ciphertext); err == nil && !strings.HasPrefix(path, ReservedPrefix) {
+				ver.Path, ver.Content = path, content
+			}
+		}
 		v.entries = append(v.entries, *en)
-		v.versions = append(v.versions, &Version{Seq: en.Seq, Op: en.Op, Author: en.AuthorID, At: time.Unix(en.IssuedAt, 0), Ignored: true})
+		v.versions = append(v.versions, ver)
 		v.head = vaultlog.HeadOf(en)
 		v.head.ChainSeqs = map[string]uint64{}
 		return nil
@@ -439,6 +495,15 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 	}
 	// Only the owner and the members at this point of the log write.
 	if en.Seq > 1 && !slices.Contains(v.accounts(), h.Account) {
+		if v.mem.by == "" && v.joinedLate() && en.Op != vaultlog.OpRotate {
+			// Written between the key this machine joined at and the member
+			// list that goes with it, so it can't tell whether the author may
+			// write. It's written again after the list (needsReseal).
+			v.entries = append(v.entries, *en)
+			v.versions = append(v.versions, &Version{Seq: en.Seq, Op: en.Op, Author: en.AuthorID, At: time.Unix(en.IssuedAt, 0), Ignored: true})
+			v.head = h
+			return nil
+		}
 		return fmt.Errorf("%w: entry %d is by an account that isn't a member", ErrLogInvalid, en.Seq)
 	}
 	if en.Seq == 1 && h.Account != v.owner() {
@@ -456,6 +521,7 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 	if en.Op != vaultlog.OpRotate {
 		k := v.keys[en.Epoch]
 		if k == nil {
+			v.noKey = en.Epoch
 			return fmt.Errorf("%w (epoch %d)", ErrNoAccess, en.Epoch)
 		}
 		if ver.Path, ver.Content, err = k.OpenFile(en.Seq, en.Ciphertext); err != nil {
@@ -474,6 +540,9 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 		}
 		if ver.Path == membersPath {
 			v.applyMembers(ver, h.Account)
+		}
+		if ver.Path == teamsPath {
+			v.applyTeamRecord(ver)
 		}
 		if ver.Path == envsPath {
 			v.applyEnvs(ver, h.Account)
@@ -656,12 +725,22 @@ func (e *Engine) remember(v *Vault) error {
 		e.Config.Owners[v.ID] = v.Owner
 		changed = true
 	}
+	if v.IsTeam() && v.TeamSetUp() && e.Config.Teams[v.ID] != v.TeamName() {
+		if e.Config.Teams == nil {
+			e.Config.Teams = map[string]string{}
+		}
+		e.Config.Teams[v.ID] = v.TeamName()
+		changed = true
+	}
 	if v.Deleted || v.Kind != "" {
 		if _, ok := e.Config.Vaults[v.ID]; ok {
 			delete(e.Config.Vaults, v.ID)
-			return e.Home.SaveConfig(e.Config)
+			changed = true
 		}
-		return nil
+		if !changed {
+			return nil
+		}
+		return e.Home.SaveConfig(e.Config)
 	}
 	if v.ProjectID != "" && e.Config.Vaults[v.ID] != v.ProjectID {
 		e.Config.Vaults[v.ID] = v.ProjectID

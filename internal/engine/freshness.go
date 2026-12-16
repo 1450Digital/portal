@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/1450digital/portal/internal/relayclient"
+	"github.com/1450digital/portal/internal/update"
 	"github.com/1450digital/portal/internal/vaultlog"
 	"github.com/1450digital/portal/internal/version"
 )
@@ -144,6 +145,29 @@ func (v *Vault) OlderMachines() []string {
 	var out []string
 	for _, id := range v.Access() {
 		if _, ok := v.receipts[id]; ok && v.machineVersions[id] == "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// teamsSince is the first release that knows teams that span projects.
+const teamsSince = "v0.1.0-alpha.10"
+
+// OlderForTeams lists the machines that run the project v (its owner's and
+// admins' that send) on a Portal from before teams: they can't bring the
+// project in line when a team changes, and may rewrite its member list
+// (SYNC-RULES §4.11). Nil when the relay doesn't pass versions on.
+func (v *Vault) OlderForTeams() []string {
+	if !v.versionsServed {
+		return nil
+	}
+	var out []string
+	for _, id := range v.Access() {
+		if _, ok := v.receipts[id]; !ok || !v.manages(v.e.accountOf(id)) || !v.pol.p.Admin(id) {
+			continue
+		}
+		if ver := v.machineVersions[id]; ver == "" || update.Before(ver, teamsSince) {
 			out = append(out, id)
 		}
 	}
