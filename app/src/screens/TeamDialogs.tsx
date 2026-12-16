@@ -316,7 +316,7 @@ function Join({ model, status, go, close, refresh }: Props<"join">) {
                 ? team
                   ? "Its projects arrive as the machines that run them let you in."
                   : "Your clones of it get their files on the next sync."
-                : "It lets you in by itself. You can close this and go on."}
+                : `${offer.from}'s machine lets you in by itself. You can close this and go on.`}
             </p>
           </div>
           <Esc onClick={close} />
@@ -821,7 +821,7 @@ function TakeBack({ overlay: o, model, go, close, refresh }: Props<"team-take" |
         )}
         <ErrorLine error={error} />
       </div>
-      <ModalFoot working={busy && (lose.length > 0 && others ? "moving to a new key…" : doing.toLowerCase())} note={null}>
+      <ModalFoot working={busy && !done && (lose.length > 0 && others ? "moving to a new key…" : doing.toLowerCase())} note={null}>
         {done ? (
           <Button onClick={end}>Done</Button>
         ) : (

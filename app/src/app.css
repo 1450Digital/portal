@@ -514,6 +514,7 @@ button {
 }
 
 .project-main {
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -527,6 +528,22 @@ button {
   display: flex;
   flex-direction: column;
   gap: 28px;
+}
+
+/* In a narrow window the tables need the whole width. */
+@media (max-width: 1180px) {
+  .project-body {
+    flex-direction: column;
+  }
+
+  .project-main {
+    flex: none;
+    width: 100%;
+  }
+
+  .project-side {
+    width: 100%;
+  }
 }
 
 .side-title {
@@ -1344,6 +1361,13 @@ button {
   white-space: normal;
 }
 
+/* Beside a long control there's no room left for a sentence: under it. */
+@container (max-width: 860px) {
+  .rules-row .segmented + .rules-note {
+    grid-column: 2 / 4;
+  }
+}
+
 .rules-foot {
   color: var(--text-5);
 }
@@ -1398,6 +1422,14 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+.rules-row .person-confirm {
+  flex-wrap: wrap;
+}
+
+.rules-row .person-confirm .p-secondary {
+  white-space: normal;
 }
 
 .people-note {
@@ -1677,6 +1709,10 @@ button {
   gap: 10px;
   max-width: 64ch;
   margin-left: 80px;
+  white-space: normal;
+}
+
+.envform-check .p-secondary {
   white-space: normal;
 }
 
@@ -2129,7 +2165,8 @@ button.team-reach-name:hover {
   gap: 8px;
 }
 
-.team-field .input {
+.team-field .input,
+.modal-body > .input {
   flex: none;
 }
 
