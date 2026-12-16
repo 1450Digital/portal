@@ -180,6 +180,37 @@ func (d *Daemon) handler() http.Handler {
 		}
 		reply(w, res, err)
 	})
+	m.HandleFunc("POST /v1/teams", func(w http.ResponseWriter, r *http.Request) {
+		var req TeamChange
+		var res TeamChanged
+		err := readJSON(r, &req)
+		if err == nil {
+			res, err = d.ChangeTeam(r.Context(), req)
+		}
+		reply(w, res, err)
+	})
+	m.HandleFunc("POST /v1/joins", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Code string `json:"code"`
+			Name string `json:"name"`
+		}
+		var res JoinOffer
+		err := readJSON(r, &req)
+		if err == nil {
+			res, err = d.BeginJoin(r.Context(), req.Code, req.Name)
+		}
+		reply(w, res, err)
+	})
+	m.HandleFunc("POST /v1/joins/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Accept bool `json:"accept"`
+		}
+		err := readJSON(r, &req)
+		if err == nil {
+			err = d.DecideJoin(r.Context(), r.PathValue("id"), req.Accept)
+		}
+		reply(w, map[string]bool{"ok": err == nil}, err)
+	})
 	m.HandleFunc("POST /v1/undo", func(w http.ResponseWriter, r *http.Request) {
 		var req UndoRequest
 		var c engine.Change

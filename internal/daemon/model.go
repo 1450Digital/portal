@@ -17,10 +17,14 @@ import (
 // Model is everything the desktop app shows, rebuilt on every sync and
 // served from memory. Key names and masked values only: never a secret.
 type Model struct {
-	Built     time.Time     `json:"built"`
-	Me        string        `json:"me"`
-	Machines  []Machine     `json:"machines"`
-	Projects  []Project     `json:"projects"`
+	Built    time.Time `json:"built"`
+	Me       string    `json:"me"`
+	Machines []Machine `json:"machines"`
+	Projects []Project `json:"projects"`
+	Teams    []Team    `json:"teams"` // the teams this account is in
+	// Person is what this person is called, as far as the machine knows
+	// (git's user.name): what the app suggests when a team will see it.
+	Person    string        `json:"person,omitempty"`
 	Conflicts []ConflictRef `json:"conflicts"`
 	History   []Event       `json:"history"` // newest first, across projects
 }
@@ -118,6 +122,13 @@ type ProjectTeam struct {
 	Requests []TeamRequest `json:"requests,omitempty"`
 	// Invite is an invite started from the app.
 	Invite *TeamInvite `json:"invite,omitempty"`
+	// Teams are the teams the project is given to (SYNC-RULES §4.11), and
+	// Through the people who came with them.
+	Teams   []engine.GivenTeam `json:"teams,omitempty"`
+	Through []engine.Through   `json:"through,omitempty"`
+	// Older names machines that run the project on a Portal from before
+	// teams, when it's given to one.
+	Older []string `json:"older,omitempty"`
 }
 
 // TeamRequest is someone asking for the project (`portal team ask`).
@@ -147,7 +158,7 @@ func (d *Daemon) clashOf(shared *engine.Vault, c engine.Clash) TeamClash {
 
 func (d *Daemon) teamOf(ctx context.Context, v *engine.Vault) *ProjectTeam {
 	asked := slices.ContainsFunc(d.requests, func(r home.AccessRequest) bool { return r.Vault == v.ID })
-	if !v.Team() && v.Mine() && len(v.Members()) == 0 && !v.EverShared() && !asked && d.inviteOf(v.ID) == nil {
+	if !v.Team() && v.Mine() && len(v.Members()) == 0 && !v.EverShared() && len(v.TeamGrants()) == 0 && !asked && d.inviteOf(v.ID) == nil {
 		return nil
 	}
 	t := &ProjectTeam{Owner: v.OwnerAccount(), OwnerName: v.OwnerName(), Mine: v.Mine(), Role: v.MyRole(), Manages: v.Manages(), Me: d.e.Config.AccountID, Members: v.Members()}
@@ -158,6 +169,14 @@ func (d *Daemon) teamOf(ctx context.Context, v *engine.Vault) *ProjectTeam {
 		t.Unshared = u
 	}
 	t.Invite = d.inviteOf(v.ID)
+	if !v.IsEnvironment() {
+		t.Teams, t.Through = v.GivenTo(), v.Through()
+		if len(t.Teams) > 0 {
+			for _, id := range v.OlderForTeams() {
+				t.Older = append(t.Older, v.Person(id))
+			}
+		}
+	}
 	for _, r := range d.requests {
 		if r.Vault == v.ID && v.Manages() {
 			t.Requests = append(t.Requests, TeamRequest{Account: r.Account, Name: r.Name, At: r.At})
@@ -201,11 +220,11 @@ const historyLimit = 50
 
 // buildModel opens every readable vault and combines it with the local
 // checkouts' state. Runs on the sync loop.
-func (d *Daemon) buildModel(ctx context.Context, cos []Checkout) (*Model, error) {
-	vs, err := d.e.ReadableVaults(ctx)
-	if err != nil {
+func (d *Daemon) buildModel(ctx context.Context, cos []Checkout, o *engine.Opened) (*Model, error) {
+	if err := o.Err(); err != nil {
 		return nil, err
 	}
+	vs := o.Projects()
 	me := d.e.Device.ID()
 	m := &Model{Built: time.Now(), Me: me}
 	seen := map[string]time.Time{}
@@ -358,8 +377,8 @@ type EnvView struct {
 	From       string `json:"from,omitempty"`
 	Restricted bool   `json:"restricted,omitempty"`
 	// Locked says why this machine can't read it: "not let in" (a
-	// restricted environment this account isn't in) or "not on this
-	// machine".
+	// restricted environment this account isn't in, or one its teams don't
+	// reach) or "not on this machine".
 	Locked string `json:"locked,omitempty"`
 	// Copied lists the keys that still have the values they were copied
 	// with from From. Names only.
@@ -413,8 +432,8 @@ func (d *Daemon) envsOf(ctx context.Context, dev *engine.Vault, m *Model, cos []
 		switch {
 		case errors.Is(err, engine.ErrNoAccess):
 			ev.Locked = "not on this machine"
-			if en.Restricted && !dev.Manages() {
-				ev.Locked = "not let in"
+			if !dev.Manages() {
+				ev.Locked = "not let in" // restricted, or their teams don't reach it
 			}
 		case err != nil:
 			ev.Locked = err.Error()

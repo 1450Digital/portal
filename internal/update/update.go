@@ -259,6 +259,14 @@ func IsRelease(v string) bool {
 	return ok
 }
 
+// Before reports whether v is a release older than release than. A dev build
+// is never older.
+func Before(v, than string) bool {
+	a, ok := parseVersion(v)
+	b, ok2 := parseVersion(than)
+	return ok && ok2 && compare(a, b) < 0
+}
+
 // version is MAJOR.MINOR.PATCH with an optional pre-release; a "v" prefix is
 // allowed. `git describe` output past a tag ("v0.7.0-3-gabc123") and dirty
 // trees are not releases.

@@ -276,6 +276,13 @@ func (c *Client) Members(ctx context.Context, vaultID string) ([]string, error) 
 	return out.Accounts, err
 }
 
+// MemberList is Members with the admins among them.
+func (c *Client) MemberList(ctx context.Context, vaultID string) (accounts, admins []string, err error) {
+	var out relayproto.MembersMessage
+	err = c.send(ctx, http.MethodGet, c.vaultPath(vaultID, "/members"), nil, &out, nil, true)
+	return out.Accounts, out.Admins, err
+}
+
 // PutGrants uploads signed grants for a vault.
 func (c *Client) PutGrants(ctx context.Context, vaultID string, grants []vault.Grant) error {
 	return c.send(ctx, http.MethodPut, c.vaultPath(vaultID, "/grants"),

@@ -72,7 +72,15 @@ type Member struct {
 	// (E1b): it reads those and development, and no other. Empty: like
 	// any member.
 	Envs []string `json:"envs,omitempty"`
+	// Person, with Service and Envs, marks someone whose teams are limited
+	// to those environments (PROTOCOL.md §5.9): clients from before teams
+	// keep them out of the others as they do a service machine.
+	Person bool `json:"person,omitempty"`
 }
+
+// Limited reports whether a member reads only Envs: a service machine, or
+// a person whose teams are limited to them.
+func (m Member) Limited() bool { return len(m.Envs) > 0 }
 
 type memberList struct {
 	// OwnerName is what the owner calls themself, for teammates' displays.
@@ -101,7 +109,13 @@ func (v *Vault) owner() string {
 
 // Members returns the accounts the project is shared with, as the log has
 // them now.
-func (v *Vault) Members() []Member { return slices.Clone(v.mem.list.Members) }
+func (v *Vault) Members() []Member {
+	out := slices.Clone(v.mem.list.Members)
+	for i := range out {
+		out[i].Service = v.isService(&out[i])
+	}
+	return out
+}
 
 // OwnerName is what the project's owner calls themself ("" if unset).
 func (v *Vault) OwnerName() string { return v.mem.list.OwnerName }
@@ -170,6 +184,9 @@ func (l memberList) admins() []string {
 // counts reports whether a version written by author (on account) changes
 // what the vault holds, or is ignored (see the top of this file).
 func (v *Vault) counts(account string, ver *Version) bool {
+	if ver.Path == teamsPath {
+		return v.countsTeams(account, ver)
+	}
 	if account == v.owner() {
 		return true
 	}
@@ -187,6 +204,8 @@ func (v *Vault) counts(account string, ver *Version) bool {
 		switch path {
 		case policyPath, envsPath:
 			return true
+		case teamPath:
+			return v.countsTeamMeta(account, ver)
 		case membersPath:
 			// An admin changes writers and readers, not admins.
 			var next memberList
@@ -216,6 +235,7 @@ func (v *Vault) applyMembers(ver *Version, account string) {
 	if ver.Op == vaultlog.OpPut && json.Unmarshal(ver.Content, &l) != nil {
 		return
 	}
+	v.noteHands(l)
 	v.mem = memberState{list: l, by: ver.Author, at: ver.At}
 }
 
@@ -302,6 +322,100 @@ func (e *Engine) Invite(ctx context.Context, v *Vault, o InviteOptions) (Member,
 			return none, fmt.Errorf("%s has no environment called %s", v.ProjectID, en)
 		}
 	}
+	ownerName := cmp.Or(o.Name, v.mem.list.OwnerName)
+	ans, err := e.offer(ctx, o, func(ticket string) pairing.Invite {
+		inv := pairing.Invite{
+			Kind: pairing.InviteKind, Account: e.Config.AccountID, Name: ownerName,
+			Project: v.ProjectID, Vault: v.ID, Role: o.Role, Ticket: ticket, Service: o.Service,
+		}
+		e.nameOwner(&inv, v, o)
+		return inv
+	})
+	if err != nil {
+		return none, err
+	}
+	// The answer is sealed with the code, so this is the account of whoever
+	// entered it: pin it.
+	m := Member{Account: ans.Account, Name: cmp.Or(strings.TrimSpace(ans.Name), short(ans.Account)), Role: o.Role, Service: o.Service, Envs: o.Envs}
+	step := func(ctx context.Context) error {
+		if err := v.refresh(ctx); err != nil {
+			return err
+		}
+		if v.RoleOf(ans.Account) != "" {
+			return fmt.Errorf("%s is already in this project", v.accountName(ans.Account))
+		}
+		if err := e.Home.SavePeer(&home.Peer{Account: m.Account, Name: m.Name}); err != nil {
+			return err
+		}
+		return e.addMember(ctx, v, m, ownerName)
+	}
+	if o.Commit != nil {
+		return m, o.Commit(step)
+	}
+	return m, step(ctx)
+}
+
+// nameOwner names v's owner in an admin's invite: the teammate will trust
+// them on this admin's word.
+func (e *Engine) nameOwner(inv *pairing.Invite, v *Vault, o InviteOptions) {
+	if !v.Mine() {
+		inv.Name = cmp.Or(o.Name, v.accountName(e.Config.AccountID))
+		inv.Owner, inv.OwnerName = v.owner(), v.mem.list.OwnerName
+	}
+}
+
+// InviteToTeam invites someone to team t with one code. Once they accept,
+// they're in the team, and get what it reaches, now and later. The result
+// says what isn't done yet.
+func (e *Engine) InviteToTeam(ctx context.Context, t *Vault, o InviteOptions) (Member, *TeamResult, error) {
+	var none Member
+	if err := e.mayRunTeam(t); err != nil {
+		return none, nil, err
+	}
+	ownerName := cmp.Or(o.Name, t.mem.list.OwnerName)
+	reach := e.teamOffer(ctx, t)
+	ans, err := e.offer(ctx, o, func(ticket string) pairing.Invite {
+		inv := pairing.Invite{
+			Kind: pairing.TeamInviteKind, Account: e.Config.AccountID, Name: ownerName,
+			Team: t.TeamName(), Vault: t.ID, Ticket: ticket, Projects: reach,
+		}
+		e.nameOwner(&inv, t, o)
+		for len(inv.Projects) > 0 {
+			if b, _ := json.Marshal(inv); len(b) <= maxInvite {
+				break
+			}
+			inv.Projects, inv.More = inv.Projects[:len(inv.Projects)-1], inv.More+1
+		}
+		return inv
+	})
+	if err != nil {
+		return none, nil, err
+	}
+	m := Member{Account: ans.Account, Name: cmp.Or(strings.TrimSpace(ans.Name), short(ans.Account)), Role: RoleReader}
+	var res *TeamResult
+	step := func(ctx context.Context) error {
+		if err := e.joinTeam(ctx, t, m, ownerName); err != nil {
+			return err
+		}
+		res, err = e.settled(ctx, t.ID, nil)
+		return err
+	}
+	if o.Commit != nil {
+		err = o.Commit(step)
+	} else {
+		err = step(ctx)
+	}
+	return m, res, err
+}
+
+// maxInvite keeps an invite well inside a mailbox slot (16 KiB).
+const maxInvite = 8 << 10
+
+// offer runs the inviter's side of an invite: it shows a code, and once
+// someone has typed it, sends them what build makes and returns their
+// answer, which names their account.
+func (e *Engine) offer(ctx context.Context, o InviteOptions, build func(ticket string) pairing.Invite) (pairing.InviteAnswer, error) {
+	var none pairing.InviteAnswer
 	words, err := pairing.NewWords()
 	if err != nil {
 		return none, err
@@ -325,22 +439,12 @@ func (e *Engine) Invite(ctx context.Context, v *Vault, o InviteOptions) (Member,
 	if err != nil {
 		return none, waitErr(err)
 	}
-	ownerName := cmp.Or(o.Name, v.mem.list.OwnerName)
 	// A ticket, in case the teammate has no account on this relay yet.
 	ticket, err := e.Client.CreateTicket(ctx)
 	if err != nil {
 		return none, err
 	}
-	inv := pairing.Invite{
-		Kind: pairing.InviteKind, Account: e.Config.AccountID, Name: ownerName,
-		Project: v.ProjectID, Vault: v.ID, Role: o.Role, Ticket: ticket, Service: o.Service,
-	}
-	if !v.Mine() {
-		// An admin invites: name the owner, whom the teammate will trust
-		// on this admin's word.
-		inv.Name = cmp.Or(o.Name, v.accountName(e.Config.AccountID))
-		inv.Owner, inv.OwnerName = v.owner(), v.mem.list.OwnerName
-	}
+	inv := build(ticket)
 	body, _ := json.Marshal(inv)
 	a2, err := j.HandleApproverBody(b1, body)
 	if err != nil {
@@ -363,31 +467,19 @@ func (e *Engine) Invite(ctx context.Context, v *Vault, o InviteOptions) (Member,
 		return none, err
 	}
 	if !ans.Accepted {
+		if inv.ToTeam() && ans.Reason == pairing.NotAnInvite {
+			return none, ErrTeamsTooNew
+		}
 		return none, fmt.Errorf("%w: %s", ErrDeclined, cmp.Or(ans.Reason, "the invite was declined"))
 	}
 	if ans.Account == e.Config.AccountID {
 		return none, errors.New("that code was entered on one of your own machines: to add a machine, use `portal join` there")
 	}
-	// The answer is sealed with the code, so this is the account of whoever
-	// entered it: pin it.
-	m := Member{Account: ans.Account, Name: cmp.Or(strings.TrimSpace(ans.Name), short(ans.Account)), Role: o.Role, Service: o.Service, Envs: o.Envs}
-	step := func(ctx context.Context) error {
-		if err := v.refresh(ctx); err != nil {
-			return err
-		}
-		if v.RoleOf(ans.Account) != "" {
-			return fmt.Errorf("%s is already in this project", v.accountName(ans.Account))
-		}
-		if err := e.Home.SavePeer(&home.Peer{Account: m.Account, Name: m.Name}); err != nil {
-			return err
-		}
-		return e.addMember(ctx, v, m, ownerName)
-	}
-	if o.Commit != nil {
-		return m, o.Commit(step)
-	}
-	return m, step(ctx)
+	return ans, nil
 }
+
+// ErrTeamsTooNew: a team's code was typed into a Portal from before teams.
+var ErrTeamsTooNew = errors.New("Portal on their machine is too old for teams: ask them to update it, then send a new code")
 
 // mayManageTeam: only the machines that send of the owner and the admins
 // change who is in a project.
@@ -420,40 +512,21 @@ func (e *Engine) setRelayMembers(ctx context.Context, v *Vault, l memberList) er
 	return e.Client.SetMembers(ctx, v.ID, accounts, l.admins())
 }
 
+// addMember lets m into project v by name. The list comes first, then the
+// key: a machine that stops in between leaves a member without a key, which
+// the next one that runs the project gives them (finishList).
 func (e *Engine) addMember(ctx context.Context, v *Vault, m Member, ownerName string) error {
-	if !v.Mine() {
-		ownerName = v.mem.list.OwnerName // an admin doesn't rename the owner
-	}
-	next := memberList{OwnerName: ownerName, Members: append(slices.DeleteFunc(slices.Clone(v.mem.list.Members), func(x Member) bool { return x.Account == m.Account }), m)}
-	if err := e.setRelayMembers(ctx, v, next); err != nil {
-		return err
-	}
-	st, err := e.loadPeer(ctx, m.Account)
-	if err != nil {
-		return err
-	}
-	if err := e.learnMembers(ctx, v, true); err != nil {
-		return err
-	}
-	var theirs []string
-	for _, d := range st.Devices() {
-		theirs = append(theirs, d.ID)
-	}
-	// A new key, so the new member reads from now on and nothing before.
-	if _, err := v.rotate(ctx, func() bool { return true }, func() []string { return append(v.Access(), theirs...) }); err != nil {
-		return err
-	}
-	if err := v.setMembers(ctx, func(l memberList) memberList {
-		l.OwnerName = ownerName
-		l.Members = append(slices.DeleteFunc(l.Members, func(x Member) bool { return x.Account == m.Account }), m)
-		return l
-	}); err != nil {
-		return err
-	}
-	if err := v.reseal(ctx); err != nil {
-		return err
-	}
-	return e.syncEnvTeams(ctx, v)
+	return e.changeProject(ctx, v, func(p *teamPlan) error {
+		p.ownerName = ownerName
+		x := p.at(m.Account)
+		x.name = cmp.Or(m.Name, x.name)
+		if m.Service {
+			x.cur, x.opaque = &m, true
+			return nil
+		}
+		x.direct, x.out = m.Role, false
+		return nil
+	})
 }
 
 // setMembers rewrites the member list as change returns it.
@@ -466,7 +539,7 @@ func (v *Vault) setMembers(ctx context.Context, change func(memberList) memberLi
 		}
 		b, _ := json.Marshal(next)
 		_, err := v.write(ctx, vaultlog.OpPut, membersPath, b, base)
-		if errors.Is(err, ErrMoved) && try < 3 {
+		if errors.Is(err, ErrMoved) && try < maxTries {
 			if err := v.refresh(ctx); err != nil {
 				return err
 			}
@@ -486,7 +559,7 @@ func (v *Vault) reseal(ctx context.Context) error {
 			if _, _, layer := splitMachinePath(p); layer || ver.Op != vaultlog.OpPut || p == basesPath {
 				continue
 			}
-			if v.entries[ver.Seq-1].Epoch != v.head.Epoch {
+			if v.entries[ver.Seq-1].Epoch != v.head.Epoch || ver.Seq < v.listedFrom() {
 				paths = append(paths, p)
 			}
 		}
@@ -498,7 +571,7 @@ func (v *Vault) reseal(ctx context.Context) error {
 				break
 			}
 		}
-		if errors.Is(err, ErrMoved) && try < 5 {
+		if errors.Is(err, ErrMoved) && try < maxTries {
 			if err := v.refresh(ctx); err != nil {
 				return err
 			}
@@ -506,6 +579,19 @@ func (v *Vault) reseal(ctx context.Context) error {
 		}
 		return err
 	}
+}
+
+// listedFrom is the seq of the first member list in the current epoch (0
+// if there is none): someone who joined at it can't count what was written
+// before that.
+func (v *Vault) listedFrom() uint64 {
+	var seq uint64
+	for i := len(v.entries) - 1; i >= 0 && v.entries[i].Epoch == v.head.Epoch; i-- {
+		if ver := v.versions[i]; ver.Path == membersPath && !ver.Ignored {
+			seq = ver.Seq
+		}
+	}
+	return seq
 }
 
 // AcceptOptions configures AcceptInvite.
@@ -517,6 +603,9 @@ type AcceptOptions struct {
 	Inject bool
 	// Decide sees the authenticated invite and accepts it or not.
 	Decide func(pairing.Invite) bool
+	// Commit, if set, runs the step that saves whom this account now trusts
+	// where the caller wants it, as InviteOptions.Commit does.
+	Commit func(step func(context.Context) error) error
 }
 
 // AcceptInvite answers a team invite code. On acceptance the inviting
@@ -592,7 +681,7 @@ func acceptInvite(ctx context.Context, client *relayclient.Client, code string, 
 		return nil, inv, err
 	}
 	answer := func(ans pairing.InviteAnswer) error {
-		ans.Kind = pairing.InviteKind
+		ans.Kind = cmp.Or(inv.Kind, pairing.InviteKind)
 		body, _ := json.Marshal(ans)
 		b2, err := a.SealReplyBody(body)
 		if err != nil {
@@ -601,7 +690,7 @@ func acceptInvite(ctx context.Context, client *relayclient.Client, code string, 
 		return client.PutPairing(ctx, c.Nameplate, "b2", claim.Token, b2)
 	}
 	if inv, err = pairing.ParseInvite(pt); err != nil {
-		_ = answer(pairing.InviteAnswer{Reason: "not an invite"})
+		_ = answer(pairing.InviteAnswer{Reason: pairing.NotAnInvite})
 		return nil, inv, err
 	}
 	if o.Decide != nil && !o.Decide(inv) {
@@ -617,14 +706,22 @@ func acceptInvite(ctx context.Context, client *relayclient.Client, code string, 
 	}
 	if inv.Account == e.Config.AccountID {
 		_ = answer(pairing.InviteAnswer{Reason: "already your own project"})
-		return nil, inv, errors.New("that invite is from your own account: the project is already yours")
+		return nil, inv, fmt.Errorf("that invite is from your own account: %s is already yours", cmp.Or(inv.Team, "the project"))
 	}
 	owner := inv.OwnerAccount()
 	if owner == e.Config.AccountID {
 		_ = answer(pairing.InviteAnswer{Reason: "already your own project"})
-		return nil, inv, errors.New("that project is already yours")
+		return nil, inv, fmt.Errorf("%s is already yours", cmp.Or(inv.Team, "that project"))
 	}
-	if err := e.trustProject(inv.Vault, owner, inv.OwnerName, inv.Account, inv.Name); err != nil {
+	trust := func(context.Context) error {
+		return e.trustProject(inv.Vault, owner, inv.OwnerName, inv.Account, inv.Name)
+	}
+	if o.Commit != nil {
+		err = o.Commit(trust)
+	} else {
+		err = trust(ctx)
+	}
+	if err != nil {
 		return nil, inv, err
 	}
 	name := strings.TrimSpace(o.Name)
@@ -711,22 +808,29 @@ func (e *Engine) outOfTeam(vaultID string, err error) error {
 	return err
 }
 
+func isForbidden(err error) bool {
+	var apiErr *relayclient.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden
+}
+
 func isNotFound(err error) bool {
 	var apiErr *relayclient.APIError
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound
 }
 
 // FindMember resolves a member by name or account ID (or its start).
-func (v *Vault) FindMember(who string) (Member, error) {
+func (v *Vault) FindMember(who string) (Member, error) { return v.findIn(who, "this project") }
+
+func (v *Vault) findIn(who, where string) (Member, error) {
 	var found []Member
-	for _, m := range v.mem.list.Members {
+	for _, m := range v.Members() {
 		if strings.EqualFold(m.Name, who) || m.Account == who || (len(who) >= 6 && strings.HasPrefix(m.Account, who)) {
 			found = append(found, m)
 		}
 	}
 	switch len(found) {
 	case 0:
-		return Member{}, fmt.Errorf("no one called %q is in this project", who)
+		return Member{}, fmt.Errorf("no one called %q is in %s", who, where)
 	case 1:
 		return found[0], nil
 	}
@@ -753,32 +857,34 @@ func (e *Engine) SetRole(ctx context.Context, v *Vault, who, role string) (Membe
 	if (role == RoleAdmin || m.Role == RoleAdmin) && !v.Mine() {
 		return m, fmt.Errorf("only %s makes or unmakes admins", v.accountName(v.owner()))
 	}
-	adminChange := role == RoleAdmin || m.Role == RoleAdmin
+	if t := v.teamRole(m.Account); roleRank(role) < roleRank(t) {
+		return m, fmt.Errorf("%s is a %s here through %s: give the team less, or take %s out of it", m.Name, t, v.teamNames(m.Account), m.Name)
+	}
 	m.Role = role
-	change := func(l memberList) memberList {
-		for i := range l.Members {
-			if l.Members[i].Account == m.Account {
-				l.Members[i].Role = role
+	return m, e.changeProject(ctx, v, func(p *teamPlan) error {
+		p.at(m.Account).direct = role
+		return nil
+	})
+}
+
+// teamRole is the highest role account's teams give it in project v.
+func (v *Vault) teamRole(account string) string {
+	role := ""
+	if p := v.teams.rec.person(account); p != nil {
+		for _, t := range p.Teams {
+			if g := v.teams.rec.grant(t); g != nil {
+				role = higher(role, g.Role)
 			}
 		}
-		return l
 	}
-	if adminChange {
-		// The relay lets admins change the member list: it learns first.
-		if err := e.setRelayMembers(ctx, v, change(memberList{OwnerName: v.mem.list.OwnerName, Members: slices.Clone(v.mem.list.Members)})); err != nil {
-			return m, err
-		}
-	}
-	if err := v.setMembers(ctx, change); err != nil {
-		return m, err
-	}
-	return m, e.syncEnvTeams(ctx, v)
+	return role
 }
 
 // RemoveMember takes a member out of the project: their account loses
 // access on the relay, and the project moves to a new key their machines
 // don't get. It returns the keys they could read until now, which are
-// worth changing at their source.
+// worth changing at their source. Someone a team brings in stays out until
+// let back in (LetBackIn).
 func (e *Engine) RemoveMember(ctx context.Context, v *Vault, who string) (Member, []string, error) {
 	if err := e.mayManageTeam(v); err != nil {
 		return Member{}, nil, err
@@ -790,23 +896,14 @@ func (e *Engine) RemoveMember(ctx context.Context, v *Vault, who string) (Member
 	if m.Role == RoleAdmin && !v.Mine() {
 		return m, nil, fmt.Errorf("%s is an admin: only %s takes admins out", m.Name, v.accountName(v.owner()))
 	}
-	if err := v.setMembers(ctx, func(l memberList) memberList {
-		l.Members = slices.DeleteFunc(l.Members, func(x Member) bool { return x.Account == m.Account })
-		return l
-	}); err != nil {
-		return m, nil, err
-	}
-	if err := e.setRelayMembers(ctx, v, v.mem.list); err != nil {
-		return m, nil, err
-	}
-	gone := func() bool {
-		k := v.lastRotate()
-		return k == nil || k.Seq < v.Latest(membersPath).Seq
-	}
-	if _, err := v.rotate(ctx, gone, v.Access); err != nil {
-		return m, nil, err
-	}
-	return m, v.readable(), e.syncEnvTeams(ctx, v)
+	return m, v.readable(), e.changeProject(ctx, v, func(p *teamPlan) error {
+		x := p.at(m.Account)
+		x.direct, x.out = "", len(x.teams) > 0
+		if x.opaque {
+			x.opaque = false // a service machine: gone
+		}
+		return nil
+	})
 }
 
 // readable lists what a member could read: the keys of every .env file, and

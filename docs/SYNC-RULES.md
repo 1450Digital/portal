@@ -1,6 +1,6 @@
 # Portal — Sync rules and teams
 
-Status: proposal, 2026-12-13. **S1 built 2026-12-14** (R1, R2, R3, R5 for one person's machines; see "As built in S1" under each rule). **S2 built 2026-12-14** (machine values, keep and unkeep, three-way resolve, undo, the activity feed; see "As built in S2"). **A1 built 2026-12-14** (project rules: followers and who settles; see "As built in A1" in §4.8). **T1 built 2026-12-14** (teams: owner and members, invite and accept, personal copies and share, remove and rotate; see "As built in T1" in §4). **T2 built 2026-12-14** (conflicts when sharing, the override notice, admins, invite from the app, ask for access, service machines, the Team screen; see "As built in T2" in §4.9). **E1 designed 2026-12-14** (environments; §4.10). **E1a built 2026-12-14** (environments chosen by branch, for projects only you use; see "As built in E1a" in §4.10). **E1b built 2026-12-14** (environments on team projects, restricted environments, grant and revoke, service machines per environment; see "As built in E1b"). **E1c built 2026-12-15** (environments in the app; see "As built in E1c"). The decisions in §7 were taken with the recommended answers. Builds on [ARCHITECTURE.md](ARCHITECTURE.md) §6–7 and [PROTOCOL.md](PROTOCOL.md) §5.
+Status: proposal, 2026-12-13. **S1 built 2026-12-14** (R1, R2, R3, R5 for one person's machines; see "As built in S1" under each rule). **S2 built 2026-12-14** (machine values, keep and unkeep, three-way resolve, undo, the activity feed; see "As built in S2"). **A1 built 2026-12-14** (project rules: followers and who settles; see "As built in A1" in §4.8). **T1 built 2026-12-14** (teams: owner and members, invite and accept, personal copies and share, remove and rotate; see "As built in T1" in §4). **T2 built 2026-12-14** (conflicts when sharing, the override notice, admins, invite from the app, ask for access, service machines, the Team screen; see "As built in T2" in §4.9). **E1 designed 2026-12-14** (environments; §4.10). **E1a built 2026-12-14** (environments chosen by branch, for projects only you use; see "As built in E1a" in §4.10). **E1b built 2026-12-14** (environments on team projects, restricted environments, grant and revoke, service machines per environment; see "As built in E1b"). **E1c built 2026-12-15** (environments in the app; see "As built in E1c"). **T3 built 2026-12-16** (teams that span projects; see "As built in T3" in §4.11). The decisions in §7 were taken with the recommended answers. Builds on [ARCHITECTURE.md](ARCHITECTURE.md) §6–7 and [PROTOCOL.md](PROTOCOL.md) §5.
 
 This doc sets the rules for when a secret changed on one machine reaches the others, what happens when two changes meet, and how the same rules carry over to a team.
 
@@ -365,6 +365,89 @@ In the app, the project page gets an environment switcher above the tabs. Secret
   - `portal status` and `portal env` list each mirror and how it stands; the app's Files tab lists them with their state here, and the owner and admins add and stop them there.
 - Tests: `TestReceiptsReportVersions` (engine: versions verified, a machine back on an older receipt is listed, a forged or foreign version doesn't count), `TestMirrors` (engine: whole and some keys, production values after a switch, an edit left alone until deleted, a tracked path never written, refusals, removal), `TestAppMirrors` (daemon: set and stopped from the app).
 
+### 4.11 Teams that span projects, designed 2026-12-16
+
+Until now "team" meant the people of one project. Someone who works on five projects had to be invited five times, and taken out five times. A **team** has a name and people, and is given projects: whoever is in it gets what it's given, now and later. PROTOCOL §5.9 has the records and who checks what.
+
+#### What a team is
+
+- **Anyone can create one**, and have several. Whoever creates it owns it; the owner can make members *admins* of the team, who invite, remove and rename. Only the owner makes admins and deletes the team.
+- **Inviting someone** is one code, as for a project (§4.3): it works once, for ten minutes, and makes an account for someone who has none. The person sees the team's name and what it reaches before joining. From then on they get every project the team is given, without another invite.
+- **Being in a team gives no say over projects.** Team admins decide who is in the team; a project's owner and admins decide what a team gets of it. Giving a team a project therefore also means trusting its owner and admins to choose who reads it, and the app says so.
+
+#### Giving a team a project
+
+- **Who:** someone who runs both the project and the team (owner or admin of each). Taking a project off a team needs only running the project.
+- **Role:** writer or reader. Admins of a project are made by name, by its owner, as before.
+- **Which environments:** *every open environment*, including ones added later, or *chosen ones*. Restricted environments (§4.10) are reached only when chosen.
+- **Development is always included.** A project's development environment is the project's own vault, where its list of environments, branch rules and rules live, so nobody can use a project without its key. "Only staging" is therefore *development and staging*, and every place that shows a limit says both. The limit on the others is real: the team's people are never given their key and the relay won't serve them.
+- A project whose development values the team shouldn't see needs those values moved to a restricted environment, or a project of its own.
+
+#### One person, several ways in
+
+Someone can be in a project by name and through any number of teams. Portal records which (PROTOCOL §5.9, `people`):
+
+- **The highest role wins**, per environment: a reader of the project whose team writes staging writes staging and development, and still only reads production.
+- **Leaving one way in keeps the others.** Out of a team, off a team, or a team deleted: those who came through it lose what only it gave them, and the projects and environments they lose move to a new key. Someone also there by name, or through another team, stays with the role that's left; if they lose nothing they read, no key changes.
+- **Taking someone out of a project by hand always sticks**, also when their team still has it: they're *kept out* of that project until someone lets them back in. The same goes for one restricted environment.
+
+#### Who does the work, and when it's unfinished
+
+The machines of those who run a project add and remove its people (§4.2). When a team changes, each project follows when such a machine next syncs: at once on the machine that made the change, within seconds on others that are on.
+
+- **A project that can't be reached** (relay down, an error on that project) doesn't stop the others. It stays *not done yet*, with the reason, on the team's page and in `portal teams show`, and every sync tries it again. Until it's done, someone removed can still read that project, and Portal says that too.
+- **Closing Portal halfway** loses nothing: what's left to do is worked out from the signed records each time, not from a list kept aside, so any machine that runs the project finishes it, and doing it twice changes nothing.
+- **Two admins at once** end up in the same place: every write is refused if the project moved on, and decided again.
+
+#### Older versions
+
+alpha.9 and earlier know nothing of teams. What they do with a project a team has:
+
+| An older machine… | What happens |
+|---|---|
+| of an owner or admin invites, removes or changes someone, and rewrites the member list | The people who came through a team stay in it. The records of *why* are kept apart, and a version it writes back out of date is ignored |
+| takes out someone who came through a team | They're out, with a new key, and stay *kept out* |
+| raises the role of someone who came through a team | It counts as a role given by name |
+| lowers it | The team's role comes back at the next sync of a newer machine |
+| adds, opens or restricts an environment | Limited people stay out of it: to an older version they look like a service machine invited to chosen environments |
+| has a person whose role in one open environment is lower than in the project | It may write them there as their project role (writer instead of reader) until a newer machine syncs. No one gets a key they didn't have |
+| of an owner or admin, when a team changes | Nothing: it can't apply teams. Another machine that runs the project does |
+| belongs to someone limited | Works, but as a service machine does: on a branch whose environment they can't read it stops, rather than giving development |
+| accepts a team's code | Refused, and the inviter is told that Portal there needs updating |
+
+A team's page and the project's People tab name the machines that run the project on such a version ("older portal", as in §4.10).
+
+#### Commands
+
+`portal team …` stays about the project you're in. The new commands are `portal teams …`, about teams: `portal teams` lists them, and every command that acts on a team takes its name first, so `portal team remove sara` (out of this project) and `portal teams remove design sara` (out of the team) don't look alike. Joining is the same command for both kinds of code, `portal team accept <code>`, since the person who gets a code shouldn't need to know which kind it is.
+
+| Command | Does |
+|---|---|
+| `portal teams` / `show <team>` | Your teams; one team's people, projects, environments, and what isn't done yet |
+| `portal teams create <name>` / `rename <team> <name>` / `delete <team>` | |
+| `portal teams invite <team>` | A code to send |
+| `portal teams remove <team> <person>` / `role <team> <person> admin\|member` | |
+| `portal teams give <team> [project] [--role reader] [--env staging]` / `take <team> [project]` | The project you're in, unless you name one |
+| `portal teams let-in <person>` | Back into this project, after being taken out of it by hand |
+
+#### Not in this version
+
+- Service machines in a team: they're invited to projects (§4.9).
+- Handing a team to another owner, or leaving one by yourself (a team admin takes you out).
+- Asking for a team. `portal team ask` asks for a project.
+
+#### As built in T3
+
+- **The records are as designed**, with no change to the relay: a team is a vault of its own, the project says what a team gets. Every sync of a machine that runs a project compares the two and the keys people hold, and does what's missing (PROTOCOL §5.9, *Applying*).
+- **A change is applied at once** by the machine that makes it, to every project it runs, and the command or dialog says which projects and environments are on a new key, which keys the person could read, and what isn't done yet. A team admin who runs none of the team's projects can take someone out; until a machine that does comes on, the team's page says *"Not done yet: Lin can still read it: waiting for Mo"*.
+- **The Teams screen** (it was *Team*) lists your teams; people across projects, service machines and restricted environments are tabs beside them, and requests to join stay on top. With no team it says what one is, with *Create team* and *Join with a code*. A team's page has its people, its projects and environments, open invites, and *Invite*. Someone with no Portal account can join from the first screen of the app.
+- **Giving a project** says in one sentence what the team will read and what it won't, development included, and that whoever runs the team decides who that is.
+- **A project's People tab** says under each name which team they came through and how far they read, lists those *kept out* with *Let back in*, and gives a team access. Raising someone limited to admin, or to a role by name, asks first in the app: by name, they read every open environment. `portal team role` doesn't ask.
+- **A limited person** sees the other environments' names, locked: "your team's access doesn't include it". `portal run --env production` is refused; a checkout on a branch mapped there gets development.
+- **A restricted environment** lets a team's people in only from a machine that can read it. If none of the machines that run the project can, it stays *not done yet*.
+- **Not solved:** a teammate's second machine doesn't trust the owner of a project their first machine joined (as before teams), so it shows neither the project nor the team until it's invited itself.
+- Tests: `TestTeamGivesItsProjects`, `TestTeamJoinWithNoAccount`, `TestTeamLimitedToEnvironments` (the other environments' entries can't be decrypted, and the relay refuses them), `TestOverlappingTeams`, `TestDirectAccessOutlivesTeam`, `TestKeptOutOfProject`, `TestKeptOutOfEnvironment`, `TestTeamCantWidenItself`, `TestInterruptedTeamChange` (stopped at every write in turn, then finished), `TestUnreachableProjectStaysPending`, `TestConcurrentTeamAdmins`, `TestOlderClientWrites`, `TestTeamsAPI`, `TestCLITeams`. Tried by hand with an alpha.9 build as a project admin: it couldn't change a limited person's role, opening production to everyone didn't let them in, and taking them out kept them out.
+
 ---
 
 ## 5. What changes in code
@@ -392,6 +475,7 @@ In the app, the project page gets an environment switcher above the tabs. Secret
 | **A1** ✓ | Admin-set policy in each project's signed access record: readers, followers, who settles conflicts (§4.8). The app shows and edits it | A follower set from the laptop takes effect on the VPS, and the VPS can't undo it (`TestFollowerSetFromTheLaptop`, with live daemons) |
 | **T1** ✓ | Teams core: members, roles, invite/accept, share, personal layer on team projects, attribution, remove + rotate | Two accounts share a project; a writer's edit reaches the other only after `share`; removing the member rotates the key (`TestTeamShareAndRemove`; `TestTeamOfTwoAccounts`, with live daemons) |
 | **T2** ✓ | Team work after T1 (§4.9): conflicts when sharing and the override notice (§4.5), more admins, invite from the app, ask-for-access, service devices, the Team screen in the app. Restricted files moved to E1 | A share that meets a teammate's newer value asks *mine or theirs* key by key; a CI runner joins as a team-owned reader and is removed with a new key (`TestShareClash`, `TestServiceMachine`, `TestAdmins`, `TestAskForAccess`) |
+| **T3** ✓ | Teams that span projects (§4.11): a name, people and projects; one invite for all of them, now and later; access limited to chosen environments; the Teams screen and `portal teams` | Someone invited once gets a project the team is given afterwards; limited to staging, they can't decrypt production; taken out, they lose all of it and each project has a new key (`TestTeamGivesItsProjects`, `TestTeamLimitedToEnvironments`, `TestCLITeams`) |
 
 S1 is independent of the layer work and fixes the worst problem today (frozen agent boxes), so it goes first.
 

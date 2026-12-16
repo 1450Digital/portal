@@ -1950,3 +1950,327 @@ button {
   align-items: center;
   gap: 6px;
 }
+
+/* ---- Teams that span projects (SYNC-RULES §4.11) ---- */
+.team-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 0 0;
+}
+
+/* A button beside a section's title, without pushing the section down. */
+.head-action {
+  margin: -8px 0;
+}
+
+.team-empty .modal-title {
+  margin: 0;
+}
+
+.team-empty .p-desc {
+  max-width: 60ch;
+}
+
+.team-empty-actions {
+  display: flex;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.team-wrap {
+  white-space: normal;
+  max-width: 64ch;
+  margin: 0;
+}
+
+.team-clip {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 54px;
+}
+
+.table-teams {
+  grid-template-columns: minmax(170px, 1fr) minmax(130px, 1fr) minmax(160px, 1.5fr) 120px;
+  padding: 0 10px;
+}
+
+.table-teams.table-row {
+  min-height: 50px;
+}
+
+.team-state {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.row-arrow {
+  color: var(--text-5);
+}
+
+.row-button:hover .row-arrow {
+  color: var(--text);
+}
+
+.team-person {
+  min-height: 48px;
+}
+
+.team-link {
+  color: var(--text-2);
+  font: 500 13px/18px var(--font-ui);
+  white-space: nowrap;
+}
+
+.team-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.team-link:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.team-reach {
+  border-bottom: 1px solid var(--line);
+}
+
+.team-reach-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-height: 48px;
+  padding: 8px 0;
+}
+
+.team-reach-name {
+  font-weight: 500;
+  min-width: 130px;
+}
+
+button.team-reach-name:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.team-reach .team-envs,
+.team-gets .team-envs {
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.team-note {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 0 0 12px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+
+.team-note > span:first-child {
+  flex-shrink: 0;
+  transform: translateY(-1px);
+}
+
+.team-note-warn {
+  color: var(--warn);
+}
+
+.team-note .team-link {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.team-older {
+  color: var(--warn);
+}
+
+.team-foot {
+  display: flex;
+  gap: 20px;
+}
+
+.team-rename {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 54px;
+}
+
+.team-rename .input {
+  flex: 0 1 320px;
+}
+
+.team-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.team-field .input {
+  flex: none;
+}
+
+.team-code-input {
+  font-family: var(--font-mono);
+}
+
+.team-code {
+  padding: 0;
+  white-space: normal;
+  line-height: 36px;
+  user-select: text;
+}
+
+.team-steps {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 16px;
+  align-items: baseline;
+}
+
+.team-hint {
+  display: block;
+  padding-top: 8px;
+}
+
+.team-none {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.team-form {
+  align-items: start;
+  padding-left: 0;
+}
+
+.team-choices {
+  max-height: 212px;
+  overflow: auto;
+}
+
+.team-pick {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.team-env {
+  min-height: 38px;
+}
+
+.team-sum {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 10px;
+  align-items: baseline;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+}
+
+.team-sum b {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.team-sum-note {
+  grid-column: 2;
+  white-space: normal;
+}
+
+.team-exposed {
+  align-items: flex-start;
+  padding: 10px 0;
+  gap: 16px;
+}
+
+.team-exposed-name {
+  font-weight: 500;
+  width: 140px;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.people-teams {
+  gap: 0;
+  margin-top: 28px;
+}
+
+.env-locked-text .p-secondary {
+  white-space: normal;
+}
+
+/* A person of a project: who they are and how they came in, then their role.
+ * The controls go under the name when the column is narrow. */
+.row-person {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 7px 0;
+}
+
+.person-who {
+  display: flex;
+  flex: 1 1 150px;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.person-who .p-secondary {
+  white-space: normal;
+}
+
+.person-name {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.person-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+
+.row-person .person-confirm {
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.team-reach-links {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+
+.people-teams > .team-note {
+  padding: 12px 0 0;
+}

@@ -222,6 +222,7 @@ Paths under `.portal/` hold Portal's own metadata. Clients never write them to d
 - `.portal/policy.json` (`{"followers": [id…], "settlers": [id…]}`) is the project's rules (SYNC-RULES §4.8, A1): which devices follow (receive but don't send on their own) and which may settle conflicts with their own value (empty: every device that isn't a follower). Clients replay its versions in log order. A version counts only if its author was not a follower under the version before it, or if it differs from that version only by making its author a follower (and so not a settler). Any other version is ignored by every client, its author's included; clients show it as an ignored change. A device that follows may not change the access list, rotate another device out or delete the project (honest clients refuse; the relay can't tell these entries apart).
 - `.portal/machine/<device id>/<path>` holds that device's own values for an env file (SYNC-RULES R4). Only versions written by that device count.
 - `.portal/members.json` (`{"owner_name": "Mo", "members": [{account, name, role}…]}`) lists the other accounts a vault is shared with (§5.7). Only versions written by the owner's devices count.
+- `.portal/teams.json`, in a project's vault or an environment's, and `.portal/team.json`, in a team's, say which teams reach the project and what a team is (§5.9).
 - `.portal/bases.json` (`{path: seq…}`), in a personal vault only (`{"kind": "personal", "shared": <vault id>}`), records which version of each shared file the personal copy is based on (§5.7).
 - `.portal/environments.json` (`{"environments": [{name, vault, from}…], "branches": [{pattern, env}…], "mirrors": [{from, to, keys}…]}`), in a project's own vault only, lists the project's environments other than development, which branches get which (§5.8), and the mirrors: files every checkout writes again at another path, all of `from` or only `keys` (names or `*` globs), from what it has on disk. Versions count only if written by an account that runs the project, from a device that isn't a follower.
 - `.portal/access.json` (`{"devices": [id…]}`) is the vault's access list: the devices that hold its current key. The relay serves each device only its own grants, so this is how a device knows whom to seal the next epoch to. The newest of the access list and the last `rotate`'s grants is authoritative. A device added to the chain after it was written is counted in (builds before access lists granted every vault to every new device), so approving a device for some vaults only rewrites the access list of every other vault the approver holds.
@@ -287,6 +288,40 @@ A project's own vault is its **development** environment. Each other environment
 - **Access.** A new environment is granted to the project's access list (a restricted one, to the creating device and the recovery kits), with the project's rules. Giving a device the project, or taking it away, does the same to each open environment the giver holds. Revoking a device rotates every vault it held, environments included (§5.3).
 - **Members.** On a shared project an environment vault has its own `.portal/members.json` (§5.7), owned by the project's owner, and counted by the same rules. Its members are the project's for an open environment, and for a restricted one (`"restricted": true` in `environments.json`) the project's admins and the members granted, each at most at their project role. A service member (`"service": true`) with `"envs": [names]` in the project's list reads development and those environments only. Owner and admin clients rewrite each environment's list, its relay members and its key whenever the project's list or `environments.json` changes.
 - **Vouching.** Until an environment vault's own member list is in force for a device (it read from a later epoch), the project's admins, as the project's member list names them, count as running it, like a vouched inviter (§5.7). A client opens the project before its environments for this; a vault that fails to verify is opened again after the others.
+
+### 5.9 Teams that span projects
+
+§5.7 shares one vault with a list of accounts. A **team** is a named list of accounts that can be given many projects. It adds two records and no relay call; the relay sees one more vault.
+
+**The team's vault.** A team is a vault of its own: its first entry is `.portal/project.json` with `{"kind": "team"}`, it belongs to the account that made it, and it holds no files. Who is in it is its `.portal/members.json`, invites, removals and key changes included, by the rules of §5.7: the owner and the *admins* run the team, everyone else in it is listed as a *reader* (a plain member, who writes nothing that counts). It has one record of its own:
+
+```
+.portal/team.json = {"name", "deleted", "projects": [{vault, owner, owner_name, project, runners: [account…]}…]}
+```
+
+Versions count from the devices of an account that runs the team; only the owner's may set `deleted`. `projects` is the team's word to its people, not a grant: for each vault it says which account owns it and which accounts run it. A device in the team trusts **that account for that vault only** (§5.7 trusts an inviter's account for any vault it owns), and counts `runners` as running the vault until the vault's own member list is in force, like a vouched inviter. `runners` only grows.
+
+**The project's word.** What a team may read is written in the project, by those who run the project, so being in a team, or running it, never gives anyone more of a project than the project says:
+
+```
+.portal/teams.json = {"rev", "teams":  [{team, owner, name, role, limited, envs: [{name, vault}…], seen}…],
+                             "people": [{account, name, direct, teams: [vault…], role, out, out_envs: [vault…]}…]}
+```
+
+- `teams` are the teams given access: the team's vault and owner, `role` (*writer* or *reader*; admins are made by name), and, when `limited`, the environments besides development. An environment is named by its vault too, so one made later with the same name is not covered. `seen` is the head of the team's log the list was last worked out from.
+- `people` says how each account that came through a team is in `members.json`: `direct`, the role it was given by name (empty: none), `teams`, the teams it came through, and `role`, the highest of them, which is what `members.json` should say. `out` marks someone taken out of the project by hand while a team still gives it: they stay out. `out_envs` is the same for single environments. An account in `members.json` that `people` doesn't name was given access by name.
+- An environment's vault has its own `.portal/teams.json`, `people` only, once a team brings someone into it while it is restricted: there `direct` is the role they were granted by name.
+- **Which versions count.** The author's account must run the vault, the device must not be a follower, and `rev` must be higher than that of the version in force (or the same with the same bytes: a re-seal), and at most the entry's `seq`. So a client from before teams, which re-seals the last version *it* counted when someone joins, can't bring an older one back. `members.json` stays the only record of who may write and who gets keys (§5.7): clients from before teams enforce the result without knowing why.
+
+**Applying.** A device applies teams to a project if its account runs the project and the device isn't a follower there. For each team it can read, it takes the team's owner and members as they stand; for a team it can't read, the people recorded as having come through it stay as they are. It then works out each account's role (the highest of the direct one and every team's), writes `teams.json`, then `members.json`, sets the relay's list, rotates, and re-seals for anyone new (§5.7). The result depends only on the logs, so two devices that apply the same change write the same thing and the second finds nothing to do; every write names the head it was decided on, and a device that loses that race decides again. It doesn't apply a team whose log, as the relay serves it, is older than `seen`.
+
+- **Who vouches.** Someone new is added only once the team's `projects` names the project, its owner and, when an admin's device adds them, that admin among `runners`: otherwise their devices couldn't verify the epoch they join at. Removals never wait.
+- **Interrupted work** shows in the logs themselves, so there is no journal. The list says who should be in. The accounts sealed to by the last `rotate` are those that hold the key: an account in the one and not the other means a rotation is still due. A current file or record last written before the epoch some member started at means a re-seal is due. The relay's list is compared with the signed one. Each is finished by whichever device that runs the vault sees it first.
+- **Environments.** A member's environments follow the same rule per environment: the highest role among the direct one and the teams that reach that environment. So a reader of the project whose team writes staging is a writer in staging and development, and still a reader in production.
+
+**Limited members.** The project's vault is its development environment and holds the list of environments, the branch rules and the rules of the project, so everyone in a project reads development. A team's access can be limited to *development and* chosen environments: for the others its people are not in the environment's member list, are not on the relay's list for it, and are never sealed its key. In `members.json` someone limited is written `{"service": true, "person": true, "envs": ["development", …]}`: clients from before teams apply `service` and `envs` as they do for a service machine (§5.8), which keeps them out of the other environments; newer ones read `person` (or the account's entry in `teams.json`, if an older client dropped the field) and treat them as a person.
+
+**Deleting** a team writes `deleted`; its member list stays, so devices that apply it can read that it's gone, take it off their projects and remove the people who came through it.
 
 ## 6. Local key storage
 
@@ -429,6 +464,7 @@ Inviting another account to a shared vault (§5.7) uses the same mailbox and han
 - A teammate with no account creates one with the ticket (`Authorization: Bearer inv_…`), so nobody hands out the relay's registration token. A ticket admits one account and lasts an hour.
 - `kind` keeps a pairing request and an invite from being read as each other.
 - On acceptance the inviter's device sets the relay's member list, then rotates the vault as in §5.7. Until that lands the teammate waits.
+- An invite to a **team** (§5.9) has `"kind": "portal-team-join"`, with `team`, the team's name, and `projects`, what it can reach now (`[{project, role, envs}…]`, for the teammate to see), in place of `project` and `role`; `vault` is the team's. The answer has the same kind. A client from before teams answers that this isn't an invite it knows, and neither side changes anything.
 
 ### 8.4 Inbox: asking for access
 

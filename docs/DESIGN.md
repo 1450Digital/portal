@@ -135,7 +135,9 @@ One idea: **a mosaic resolving**. Pixels change shade a tick at a time, in a sca
 ## Screens (v2)
 
 Tray menu · Fleet · Project detail · Add machine (pairing) · VPS terminal · Onboarding import · Conflict resolve · Agent access.
-Built in code on these tokens, without a Kite frame yet: Team, Settings, a project's environments.
+Built in code on these tokens, without a Kite frame yet: Teams, Settings, a project's environments.
 Not yet designed: web dashboard.
+
+**Teams** (built 2026-12-16): the list is a table (team, people, projects) under tabs that keep people, service machines and restricted environments one click away; a team's page follows the Settings pattern, `01 People` and `02 Projects and environments`, with *Invite* as the one primary button. Environments are always shown as tags, followed by "only" when the rest is left out. Work that isn't finished is a `--warn` line under the project it concerns, never a toast. Every dialog that takes access away says who loses what before, and which keys to change after.
 
 **Settings** (built 2026-12-15) follows the page pattern: title and description, then numbered sections (`01 This machine`, `02 Account`, `03 Updates`, `04 Background`, `05 Folders`, `06 Something wrong?`). Each section is a list of 50px rows split by hairlines: a 150px mono label, the value with a secondary note, and the control on the right (segmented, checkbox, ghost button, or a text-only destructive link). A command the app can't run for you sits in a command box under its row. Updates never names a release without a button that installs it or a sentence that says why not. An install shows its step and percentage beside the version.

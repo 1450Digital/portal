@@ -1,7 +1,7 @@
 import { FolderGit2, GitBranch, Lock } from "lucide-react";
 import { useState } from "react";
-import { Busy, Button, Chip, Mosaic, Pixels, SectionHeader, StatusSquare, type Tone } from "@portal/ui";
-import type { Overlay } from "../App";
+import { Busy, Button, Chip, Mosaic, Pixels, SectionHeader, StatusSquare, Waiting, type Tone } from "@portal/ui";
+import type { Overlay, Route } from "../App";
 import {
   type Checkout,
   DEV,
@@ -25,6 +25,8 @@ import {
 } from "../api";
 import { ActivityList } from "./Fleet";
 import { Checkbox, CommandBox, Segmented, SyncButton, Topbar } from "./common";
+import { OlderNote } from "./Team";
+import { Reads } from "./TeamDialogs";
 
 type Tab = "secrets" | "files" | "machines" | "people" | "history";
 
@@ -42,12 +44,14 @@ export function ProjectView({
   project: p,
   model,
   status,
+  go,
   open,
   refresh,
 }: {
   project: Project;
   model: Model;
   status: Status;
+  go: (r: Route) => void;
   open: (o: Overlay) => void;
   refresh: () => Promise<void>;
 }) {
@@ -156,7 +160,7 @@ export function ProjectView({
 
   return (
     <>
-      <Topbar crumbs={[projectTeam && (projectTeam.members.length > 0 || !projectTeam.mine) ? "team" : "personal", "projects", p.name, ...(hasEnvs ? [env] : [])]}>
+      <Topbar crumbs={[projectTeam && (projectTeam.members.length > 0 || projectTeam.teams?.length || !projectTeam.mine) ? "team" : "personal", "projects", p.name, ...(hasEnvs ? [env] : [])]}>
         <SyncButton sync={refresh} />
       </Topbar>
       <div className="content project">
@@ -491,7 +495,7 @@ export function ProjectView({
               </>
             )}
 
-            {!locked && tab === "people" && (env === DEV || !ev ? <People project={p} refresh={refresh} /> : <EnvPeople project={p} env={ev} refresh={refresh} />)}
+            {!locked && tab === "people" && (env === DEV || !ev ? <People project={p} model={model} go={go} open={open} refresh={refresh} /> : <EnvPeople project={p} env={ev} model={model} go={go} open={open} refresh={refresh} />)}
 
             {!locked && tab === "history" && <ActivityList items={v.history ?? []} showProject={false} undone={refresh} />}
           </div>
@@ -572,9 +576,21 @@ export function ProjectView({
   );
 }
 
-/** Who the project is shared with (T1). The owner changes roles and removes
- * people here; inviting needs a code exchange, so it starts in a terminal. */
-function People({ project: p, refresh }: { project: Project; refresh: () => void }) {
+/** Who the project is shared with: by name (T1), and through the teams it's
+ * given to (SYNC-RULES §4.11). */
+function People({
+  project: p,
+  model,
+  go,
+  open,
+  refresh,
+}: {
+  project: Project;
+  model: Model;
+  go: (r: Route) => void;
+  open: (o: Overlay) => void;
+  refresh: () => Promise<void>;
+}) {
   const team = p.team;
   const members = team?.members ?? [];
   const mine = !team || team.mine;
@@ -582,25 +598,49 @@ function People({ project: p, refresh }: { project: Project; refresh: () => void
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
-  const [removed, setRemoved] = useState<{ name: string; readable: string[] } | null>(null);
-  const run = async (key: string, fn: () => Promise<unknown>) => {
+  const [removed, setRemoved] = useState<{ name: string; readable: string[]; out: boolean } | null>(null);
+  // The role someone is being changed to, or an answer to a request.
+  const [to, setTo] = useState<string | null>(null);
+  // A role by name that would lift a team's limit on environments asks first.
+  const [raising, setRaising] = useState<{ account: string; role: Member["role"] } | null>(null);
+  const teams = team?.teams ?? [];
+  const through = new Map((team?.through ?? []).map((t) => [t.account, t]));
+  const keptOut = (team?.through ?? []).filter((t) => t.out);
+  // The row stays busy until the change shows; then() runs after that.
+  const run = async (key: string, fn: () => Promise<unknown>, then?: () => void) => {
     setBusy(key);
     setError(null);
     try {
       await fn();
-      refresh();
+      await refresh();
+      then?.();
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
     } finally {
       setBusy(null);
+      setTo(null);
     }
   };
-  const change = (m: Member, c: { role?: Member["role"]; remove?: boolean }) =>
-    run(m.account, async () => {
-      const res = await api.setMember(p.vault_id, m.account, c);
-      if (c.remove) setRemoved({ name: m.name, readable: res.readable ?? [] });
-      setRemoving(null);
-    });
+  const change = (m: Member, c: { role?: Member["role"]; remove?: boolean }) => {
+    const out = (through.get(m.account)?.teams.length ?? 0) > 0;
+    let readable: string[] = [];
+    setTo(c.role ?? null);
+    return run(
+      m.account,
+      async () => {
+        readable = (await api.setMember(p.vault_id, m.account, c)).readable ?? [];
+      },
+      () => {
+        if (c.remove) setRemoved({ name: m.name, readable, out });
+        setRemoving(null);
+        setRaising(null);
+      },
+    );
+  };
+  const answer = (account: string, a: "decline" | "reader" | "writer") => {
+    setTo(a);
+    run(account, () => api.answer(p.vault_id, account, a === "decline" ? { decline: true } : { role: a }));
+  };
   const roles: { value: Member["role"]; label: string }[] = [
     ...(mine ? [{ value: "admin" as const, label: "admin" }] : []),
     { value: "writer", label: "writer" },
@@ -620,32 +660,62 @@ function People({ project: p, refresh }: { project: Project; refresh: () => void
         {members.map((m) => {
           // The owner manages everyone; an admin, writers and readers.
           const canChange = manages && m.account !== team?.me && (mine || m.role !== "admin");
+          const via = through.get(m.account);
+          const viaNames = andList((via?.teams ?? []).map((t) => t.name));
+          // Their teams' role is the least they have here.
+          const writes = !!via?.teams.some((t) => teams.find((g) => g.id === t.id)?.role === "writer");
+          const choices = roles.filter((r) => !(writes && r.value === "reader"));
+          const limited = !m.service && !!m.envs?.length;
           return (
-            <div key={m.account} className="row">
+            <div key={m.account} className="row row-person">
               <span className="person-mark">{m.name.slice(0, 1).toUpperCase()}</span>
-              <span style={{ fontWeight: 500 }}>{m.name}</span>
-              {m.account === team?.me && <span className="p-secondary">you</span>}
-              <span className="p-label">{m.account.slice(0, 8)}</span>
-              <span style={{ flex: 1 }} />
-              {canChange && removing === m.account ? (
+              <span className="person-who">
+                <span className="person-name">
+                  <span style={{ fontWeight: 500 }}>{m.name}</span>
+                  {m.account === team?.me && <span className="p-secondary">you</span>}
+                  <span className="p-label">{m.account.slice(0, 8)}</span>
+                </span>
+                {via && viaNames && (
+                  <span className="p-secondary">
+                    through {viaNames}
+                    {via.direct ? ", and by name" : ""}
+                    {limited ? ` · ${andList(m.envs!)} only` : ""}
+                  </span>
+                )}
+              </span>
+              {canChange && raising?.account === m.account ? (
                 <span className="person-confirm">
-                  <span className="p-secondary">New key; {m.service ? "it keeps" : "they keep"} what {m.service ? "it" : "they"} read.</span>
+                  <span className="p-secondary">By name, they read every open environment.</span>
+                  <Button variant="ghost" onClick={() => setRaising(null)} disabled={busy === m.account}>
+                    Cancel
+                  </Button>
+                  <Button variant="primary" onClick={() => change(m, { role: raising.role })} busy={busy === m.account} busyLabel="Changing…">
+                    Make {raising.role}
+                  </Button>
+                </span>
+              ) : canChange && removing === m.account ? (
+                <span className="person-confirm">
+                  <span className="p-secondary">
+                    {viaNames ? `Out of this project only, and kept out. New key.` : `New key; ${m.service ? "it keeps what it" : "they keep what they"} read.`}
+                  </span>
                   <Button variant="ghost" onClick={() => setRemoving(null)} disabled={busy === m.account}>
                     Cancel
                   </Button>
-                  <Button variant="danger" onClick={() => change(m, { remove: true })} disabled={busy === m.account}>
-                    {busy === m.account ? "Removing…" : `Remove ${m.name}`}
+                  <Button variant="danger" onClick={() => change(m, { remove: true })} busy={busy === m.account} busyLabel="Removing…">
+                    Remove {m.name}
                   </Button>
                 </span>
               ) : (
-                <>
-                  {canChange && !m.service ? (
+                <span className="person-controls">
+                  {canChange && !m.service && choices.length > 1 ? (
                     <Segmented
                       label={`${m.name}'s role`}
+                      title={writes ? `A writer through ${viaNames}: to make them a reader, give the team less` : undefined}
                       value={m.role}
-                      options={roles}
-                      disabled={busy === m.account}
-                      onChange={(role) => change(m, { role })}
+                      options={choices}
+                      disabled={busy !== null}
+                      busy={busy === m.account ? (to as Member["role"] | null) : null}
+                      onChange={(role) => role !== m.role && (limited ? setRaising({ account: m.account, role }) : change(m, { role }))}
                     />
                   ) : (
                     <span className={m.role === "reader" ? "kept-chip" : "kept-chip role-source"}>{m.service ? "service" : m.role}</span>
@@ -655,16 +725,29 @@ function People({ project: p, refresh }: { project: Project; refresh: () => void
                       Remove…
                     </button>
                   )}
-                </>
+                </span>
               )}
             </div>
           );
         })}
+        {keptOut.map((t) => (
+          <div key={t.account} className="row">
+            <span className="person-mark person-mark-off">{t.name.slice(0, 1).toUpperCase()}</span>
+            <span style={{ fontWeight: 500, color: "var(--text-3)" }}>{t.name}</span>
+            <span className="p-secondary team-clip">kept out, though {andList(t.teams.map((x) => x.name))} {t.teams.length === 1 ? "has" : "have"} it</span>
+            <span style={{ flex: 1 }} />
+            {manages && (
+              <Button variant="ghost" busy={busy === t.account} busyLabel="Letting in…" onClick={() => run(t.account, () => api.team({ action: "let-in", vault_id: p.vault_id, member: t.account }).then(() => setRemoved(null)))}>
+                Let back in
+              </Button>
+            )}
+          </div>
+        ))}
       </div>
       {error && <p className="p-secondary" style={{ color: "var(--danger)" }}>{error}</p>}
       {removed && (
         <p className="p-secondary people-note" style={{ color: "var(--warn)" }}>
-          {removed.name} is out, and the project has a new key.
+          {removed.name} is out, and the project has a new key.{removed.out ? " They stay out until you let them back in." : ""}
           {removed.readable.length > 0 && ` They could read ${removed.readable.join(", ")}: change ${removed.readable.length === 1 ? "it where it's" : "them where they're"} issued.`}
         </p>
       )}
@@ -679,13 +762,13 @@ function People({ project: p, refresh }: { project: Project; refresh: () => void
                 <span className="p-label">{r.account.slice(0, 8)}</span>
                 <span className="p-secondary">{ago(r.at)}</span>
                 <span style={{ flex: 1 }} />
-                <Button variant="ghost" onClick={() => run(r.account, () => api.answer(p.vault_id, r.account, { decline: true }))} disabled={busy === r.account}>
+                <Button variant="ghost" onClick={() => answer(r.account, "decline")} disabled={busy !== null} busy={busy === r.account && to === "decline"} busyLabel="Declining…">
                   Not now
                 </Button>
-                <Button variant="ghost" onClick={() => run(r.account, () => api.answer(p.vault_id, r.account, { role: "reader" }))} disabled={busy === r.account}>
+                <Button variant="ghost" onClick={() => answer(r.account, "reader")} disabled={busy !== null} busy={busy === r.account && to === "reader"} busyLabel="Letting in…">
                   Let in as reader
                 </Button>
-                <Button variant="primary" onClick={() => run(r.account, () => api.answer(p.vault_id, r.account, { role: "writer" }))} disabled={busy === r.account}>
+                <Button variant="primary" onClick={() => answer(r.account, "writer")} disabled={busy !== null} busy={busy === r.account && to === "writer"} busyLabel="Letting in…">
                   Let in as writer
                 </Button>
               </div>
@@ -693,6 +776,7 @@ function People({ project: p, refresh }: { project: Project; refresh: () => void
           </div>
         </div>
       )}
+      <ProjectTeams project={p} model={model} go={go} open={open} />
       {manages ? (
         <Invite project={p} invite={team?.invite} refresh={refresh} />
       ) : (
@@ -705,7 +789,74 @@ function People({ project: p, refresh }: { project: Project; refresh: () => void
   );
 }
 
-function Invite({ project: p, invite, refresh }: { project: Project; invite?: TeamInvite; refresh: () => void }) {
+/** The teams a project is given to (SYNC-RULES §4.11). */
+function ProjectTeams({ project: p, model, go, open }: { project: Project; model: Model; go: (r: Route) => void; open: (o: Overlay) => void }) {
+  const teams = p.team?.teams ?? [];
+  const manages = !p.team || p.team.manages;
+  if (teams.length === 0 && !manages) return null;
+  return (
+    <div className="people-section people-teams">
+      <SectionHeader
+        index="+"
+        tone="brand"
+        title="Teams"
+        right={
+          manages && teams.length > 0 ? (
+            <span className="head-action">
+              <Button variant="ghost" onClick={() => open({ kind: "team-give", vault: p.vault_id })}>
+                Give a team access
+              </Button>
+            </span>
+          ) : undefined
+        }
+      />
+      {teams.length === 0 ? (
+        <div className="empty agents-empty">
+          <span className="p-secondary team-wrap">No team has this project. Give it to one, and everyone in the team gets it, limited to the environments you choose.</span>
+          <Button variant="ghost" onClick={() => open((model.teams ?? []).some((t) => t.runs && !t.deleted) ? { kind: "team-give", vault: p.vault_id } : { kind: "new-team", vault: p.vault_id })}>
+            Give a team access
+          </Button>
+        </div>
+      ) : (
+        <div className="rows">
+          {teams.map((g) => {
+            const mineToo = model.teams?.find((t) => t.id === g.id);
+            return (
+              <div key={g.id} className="team-reach">
+                <div className="team-reach-line">
+                  {mineToo ? (
+                    <button className="link team-reach-name" onClick={() => go({ view: "team", id: g.id })}>
+                      {g.name}
+                    </button>
+                  ) : (
+                    <span className="team-reach-name">{g.name}</span>
+                  )}
+                  <span className={g.role === "reader" ? "kept-chip" : "kept-chip role-source"}>{g.role === "reader" ? "readers" : "writers"}</span>
+                  <Reads project={p} reads={g.reads} all={g.all} />
+                  <span className="team-reach-links">
+                    {manages && mineToo?.runs && (
+                      <button className="link team-link" onClick={() => open({ kind: "team-give", team: g.id, vault: p.vault_id })}>
+                        Change…
+                      </button>
+                    )}
+                    {manages && (
+                      <button className="link danger-link" onClick={() => open({ kind: "team-take", team: g.id, name: g.name, vault: p.vault_id })}>
+                        Take off…
+                      </button>
+                    )}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <OlderNote older={p.team?.older} />
+    </div>
+  );
+}
+
+function Invite({ project: p, invite, refresh }: { project: Project; invite?: TeamInvite; refresh: () => Promise<void> }) {
   const [kind, setKind] = useState<"writer" | "reader" | "service">("writer");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -719,8 +870,9 @@ function Invite({ project: p, invite, refresh }: { project: Project; invite?: Te
     setBusy(true);
     setError(null);
     try {
-      setStarted(await api.invite(p.vault_id, kind === "service" ? "reader" : kind, kind === "service", kind === "service" ? svcEnvs : undefined));
-      refresh();
+      const made = await api.invite(p.vault_id, kind === "service" ? "reader" : kind, kind === "service", kind === "service" ? svcEnvs : undefined);
+      await refresh();
+      setStarted(made);
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
     } finally {
@@ -728,14 +880,22 @@ function Invite({ project: p, invite, refresh }: { project: Project; invite?: Te
     }
   };
   const cancel = async () => {
-    setStarted(null);
-    await api.cancelInvite(p.vault_id).catch(() => undefined);
-    refresh();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.cancelInvite(p.vault_id);
+      await refresh();
+      setStarted(null);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
   };
   const command = inv ? `portal team accept ${inv.code} --relay ${inv.relay}${inv.service ? " --yes" : ""}` : "";
   return (
     <div className="people-invite">
-      <SectionHeader index="+" tone="brand" title="Invite someone" />
+      <SectionHeader index="+" tone="brand" title="Invite someone to this project only" />
       {inv?.state === "waiting" ? (
         <>
           <div className="invite-code p-mono">{inv.code}</div>
@@ -746,15 +906,17 @@ function Invite({ project: p, invite, refresh }: { project: Project; invite?: Te
           </p>
           <CommandBox command={command} wrap />
           <div className="invite-wait">
+            <Waiting />
             <span className="p-secondary">
               Waiting for {inv.service ? "the machine" : "them"} as a {inv.service ? "team-owned reader" : inv.role}. The code works once, until{" "}
               {new Date(inv.expires).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.
             </span>
             <span style={{ flex: 1 }} />
-            <Button variant="ghost" onClick={cancel}>
+            <Button variant="ghost" onClick={cancel} busy={busy}>
               Cancel
             </Button>
           </div>
+          {error && <p className="p-secondary" style={{ color: "var(--danger)" }}>{error}</p>}
         </>
       ) : (
         <>
@@ -775,8 +937,8 @@ function Invite({ project: p, invite, refresh }: { project: Project; invite?: Te
               ]}
               onChange={setKind}
             />
-            <Button variant="primary" onClick={start} disabled={busy}>
-              {busy ? "Starting…" : "Create invite code"}
+            <Button variant="primary" onClick={start} busy={busy} busyLabel="Creating…">
+              Create invite code
             </Button>
           </div>
           {kind === "service" && envNames.length > 0 && (
@@ -1097,7 +1259,8 @@ function Mirrors({ project: p, files, refresh }: { project: Project; files: stri
   );
 }
 
-const andList = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+/** "a", "a and b", "a, b and c". */
+export const andList = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
 function MapBranch({ project: p, current, busy, run, close }: { project: Project; current: string; busy: boolean; run: Run; close: () => void }) {
   const envs = p.envs!;
@@ -1302,10 +1465,10 @@ function LockedEnv({ project: p, env: e }: { project: Project; env: EnvView }) {
     <div className="env-locked">
       <Lock size={18} strokeWidth={1.6} color="var(--text-4)" />
       <div className="env-locked-text">
-        <span style={{ fontWeight: 500 }}>{letIn ? `${e.name} is restricted, and you're not in it.` : `${e.name} isn't on this machine.`}</span>
+        <span style={{ fontWeight: 500 }}>{letIn ? (e.restricted ? `${e.name} is restricted, and you're not in it.` : `You're not in ${e.name}: your team's access doesn't include it.`) : `${e.name} isn't on this machine.`}</span>
         <span className="p-secondary">
           {letIn
-            ? `Its values stay with ${owner === "you" ? "the owner" : owner}, the admins and those they grant. Checkouts here on a branch mapped to ${e.name} get development values.`
+            ? `${e.restricted ? `Its values stay with ${owner === "you" ? "the owner" : owner}, the admins and those they grant.` : "This machine never gets its key."} Checkouts here on a branch mapped to ${e.name} get development values.`
             : `${e.restricted ? "A restricted environment starts on the machine that made it. " : ""}Give this machine access from one that reads ${e.name}: open its Machines tab there, or run this on it. Until then, checkouts here get development values.`}
         </span>
         {!letIn && <CommandBox command={`portal access add <this machine> --env ${e.name}`} />}
@@ -1316,7 +1479,21 @@ function LockedEnv({ project: p, env: e }: { project: Project; env: EnvView }) {
 
 /** Who reads an environment: everyone in the project, or for a restricted
  * one the owner, the admins and those granted (SYNC-RULES §4.10). */
-function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: EnvView; refresh: () => Promise<void> }) {
+function EnvPeople({
+  project: p,
+  env: e,
+  model,
+  go,
+  open,
+  refresh,
+}: {
+  project: Project;
+  env: EnvView;
+  model: Model;
+  go: (r: Route) => void;
+  open: (o: Overlay) => void;
+  refresh: () => Promise<void>;
+}) {
   const envs = p.envs!;
   const team = p.team;
   const members = team?.members ?? [];
@@ -1348,6 +1525,13 @@ function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: Env
   const reads = new Set(readers.map((r) => r.account));
   const outside = members.filter((m) => !reads.has(m.account) && m.role !== "admin");
   const ownerName = team?.owner_name || (team?.mine ? "You" : "Owner");
+  // The teams that reach this environment, per person they bring.
+  const via = (account: string) => {
+    const names = (team?.through?.find((t) => t.account === account && !t.out)?.teams ?? [])
+      .filter((t) => team?.teams?.find((g) => g.id === t.id)?.reads.includes(e.name))
+      .map((t) => t.name);
+    return names.length ? <span className="p-secondary">through {andList(names)}</span> : null;
+  };
   return (
     <>
       <div className="rules">
@@ -1400,12 +1584,13 @@ function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: Env
             <span className="kept-chip kept-chip-here">owner</span>
           </div>
           {members
-            .filter((m) => !m.service || !m.envs?.length || m.envs.includes(e.name))
+            .filter((m) => !m.envs?.length || m.envs.includes(e.name))
             .map((m) => (
               <div key={m.account} className="row">
                 <span className="person-mark">{m.name.slice(0, 1).toUpperCase()}</span>
                 <span style={{ fontWeight: 500 }}>{m.name}</span>
                 {m.account === team?.me && <span className="p-secondary">you</span>}
+                {via(m.account)}
                 <span style={{ flex: 1 }} />
                 <span className={m.role === "reader" ? "kept-chip" : "kept-chip role-source"}>{m.service ? "service" : m.role}</span>
               </div>
@@ -1423,7 +1608,7 @@ function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: Env
                   <span className="person-mark">{r.name.slice(0, 1).toUpperCase()}</span>
                   <span style={{ fontWeight: 500 }}>{r.name}</span>
                   {r.account === team?.me && <span className="p-secondary">you</span>}
-                  {admin && <span className="p-secondary">reads every environment</span>}
+                  {admin ? <span className="p-secondary">reads every environment</span> : via(r.account)}
                   <span style={{ flex: 1 }} />
                   {confirm === r.account ? (
                     <span className="person-confirm">
@@ -1513,6 +1698,7 @@ function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: Env
       )}
       {note && <p className="p-secondary people-note" style={{ color: "var(--warn)" }}>{note}</p>}
       {error && <p className="p-secondary" style={{ color: "var(--danger)" }}>{error}</p>}
+      <ProjectTeams project={p} model={model} go={go} open={open} />
       {!runs && shared && (
         <p className="p-secondary people-note">{team?.owner_name || "The owner"} and the admins choose who reads {e.name}.</p>
       )}

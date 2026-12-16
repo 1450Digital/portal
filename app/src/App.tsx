@@ -17,12 +17,13 @@ import { ProjectView } from "./screens/Project";
 import { SettingsView } from "./screens/Settings";
 import { TeamView } from "./screens/Team";
 import { updateMark } from "./updates";
+import { TeamDialogs, type TeamOverlay } from "./screens/TeamDialogs";
 
 export type Route =
   | { view: "fleet" }
   | { view: "activity" }
   | { view: "agents" }
-  | { view: "team" }
+  | { view: "team"; id?: string }
   | { view: "settings"; at?: "updates" }
   | { view: "project"; id: string };
 
@@ -34,6 +35,7 @@ export type Overlay =
   | { kind: "machine"; machine: Machine }
   | { kind: "delete-project"; project: Project }
   | { kind: "new-session" }
+  | TeamOverlay
   | null;
 
 const SKIPPED_IMPORT = "portal.onboarding.skipped";
@@ -90,7 +92,7 @@ export function App() {
   const { status } = daemon;
   const m = daemon.model;
   const projects = m.projects ?? [];
-  const firstRun = isBuilt(m) && projects.length === 0 && !skipped;
+  const firstRun = isBuilt(m) && projects.length === 0 && !m.teams?.length && !skipped;
 
   if (firstRun || overlay?.kind === "import") {
     return (
@@ -103,6 +105,12 @@ export function App() {
           refresh();
         }}
         synced={refresh}
+        onJoin={() => {
+          localStorage.setItem(SKIPPED_IMPORT, "1");
+          setSkipped(true);
+          setRoute({ view: "team" });
+          setOverlay({ kind: "join" });
+        }}
       />
     );
   }
@@ -130,12 +138,12 @@ export function App() {
             <Fleet status={status} model={m} go={setRoute} open={setOverlay} refresh={refresh} />
           )}
           {!first.on && route.view === "activity" && <ActivityView status={status} model={m} />}
-          {!first.on && route.view === "team" && <TeamView model={m} go={setRoute} />}
+          {!first.on && route.view === "team" && <TeamView model={m} id={route.id} go={setRoute} open={setOverlay} refresh={refresh} />}
           {route.view === "settings" && <SettingsView route={route} go={setRoute} />}
           {route.view === "agents" && <AgentsView model={m} status={status} newSession={() => setOverlay({ kind: "new-session" })} />}
           {route.view === "project" &&
             (project ? (
-              <ProjectView project={project} model={m} status={status} open={setOverlay} refresh={refresh} />
+              <ProjectView project={project} model={m} status={status} go={setRoute} open={setOverlay} refresh={refresh} />
             ) : (
               <Fleet status={status} model={m} go={setRoute} open={setOverlay} refresh={refresh} />
             ))}
@@ -181,6 +189,21 @@ export function App() {
             setOverlay(null);
             setRoute({ view: "fleet" });
           }}
+        />
+      )}
+      {(overlay?.kind === "new-team" || overlay?.kind === "join" || overlay?.kind.startsWith("team-")) && (
+        <TeamDialogs
+          key={JSON.stringify(overlay)}
+          overlay={overlay as TeamOverlay}
+          model={m}
+          status={status}
+          go={setRoute}
+          open={setOverlay}
+          close={() => {
+            setOverlay(null);
+            refresh();
+          }}
+          refresh={refresh}
         />
       )}
       {overlay?.kind === "new-session" && <NewSession model={m} status={status} close={() => setOverlay(null)} />}
@@ -249,7 +272,7 @@ function Sidebar({
       </button>
       <button className={route.view === "team" ? "nav nav-active" : "nav"} onClick={() => go({ view: "team" })}>
         <Users size={15} />
-        Team
+        Teams
         {asking > 0 && <span className="nav-count">{asking}</span>}
       </button>
       <div className="sidebar-label">

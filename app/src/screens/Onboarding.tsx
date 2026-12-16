@@ -11,7 +11,7 @@ const DEFAULT_ROOTS = "~/code, ~/Developer, ~/projects, ~/src and the like";
 
 const inApp = typeof window !== "undefined" && !!window.__TAURI_INTERNALS__;
 
-export function Onboarding({ onDone, synced, relay }: { onDone: () => void; synced: () => Promise<void>; relay?: string }) {
+export function Onboarding({ onDone, onJoin, synced, relay }: { onDone: () => void; onJoin: () => void; synced: () => Promise<void>; relay?: string }) {
   const [found, setFiles] = useState<ImportCandidate[] | null>(null);
   const [roots, setRoots] = useState<string[]>([]);
   const [home, setHome] = useState<string | undefined>();
@@ -221,6 +221,9 @@ export function Onboarding({ onDone, synced, relay }: { onDone: () => void; sync
         <div style={{ flex: 1 }} />
         {empty ? (
           <div className="onboarding-foot">
+            <Button variant="ghost" onClick={onJoin}>
+              Join with a code
+            </Button>
             <span style={{ flex: 1 }} />
             <Button variant="ghost" onClick={onDone}>
               Continue to Portal
@@ -241,6 +244,9 @@ export function Onboarding({ onDone, synced, relay }: { onDone: () => void; sync
             <span className="onboarding-progress">
               {importing.shown && <Progress label="Encrypting and sending" />}
             </span>
+            <Button variant="ghost" onClick={onJoin} disabled={busy}>
+              Join with a code
+            </Button>
             <Button variant="ghost" onClick={onDone} disabled={busy}>
               Skip for now
             </Button>

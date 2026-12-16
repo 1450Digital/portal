@@ -107,7 +107,18 @@ portal team role sara reader         # readers receive but don't share; admins a
 portal team remove sara              # new key; Portal lists what she could read
 ```
 
-A teammate reads the project from the day they join, never its history or your machines' own values. In the app, the People tab invites (it shows the code and the command to send), changes roles and removes people, and the Team screen lists everyone you share with. The owner and the admins they choose manage who is in a project.
+A teammate reads the project from the day they join, never its history or your machines' own values. In the app, the People tab invites (it shows the code and the command to send), changes roles and removes people, and the Teams screen lists everyone you share with. The owner and the admins they choose manage who is in a project.
+
+To give people several projects at once, make a team. Invite someone once and they get every project it has, and the ones you give it later:
+
+```bash
+portal teams create Design
+portal teams give Design --env staging     # in a project: development and staging, nothing else
+portal teams invite Design                 # shows a code; they run portal team accept, as above
+portal teams remove Design sara            # out of all of it, with new keys
+```
+
+In the app this is the Teams screen. `--env` is a real limit: the team's people never get the other environments' keys. Development is always included, since it holds the project itself.
 
 If a teammate changed a key for the team while you had your own value, `portal share` holds that key back and asks which wins: `portal share --mine PORT` or `--theirs PORT` (buttons in the app). A key a machine keeps for itself gets a notice instead, and stays.
 
