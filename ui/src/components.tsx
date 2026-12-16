@@ -1,4 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
+import { Busy, Pixels, usePending } from "./loaders";
+import { mosaicPalettes, mulberry32 } from "./mosaic";
 
 /** The one meaning each signal colour carries. See docs/DESIGN.md. */
 export type Tone = "ok" | "warn" | "danger" | "agent" | "brand" | "empty";
@@ -64,6 +66,10 @@ type ButtonProps = {
   children: ReactNode;
   onClick?: () => void;
   disabled?: boolean;
+  /** Its action is running: shows the pixels in the button's own width, and takes no click. */
+  busy?: boolean;
+  /** What is running, like "Removing…": shown if the button has room for it, and always read out. */
+  busyLabel?: string;
   type?: "button" | "submit";
 };
 
@@ -71,31 +77,38 @@ type ButtonProps = {
  * Primary = White Base fill + black text. Purple is never a button colour.
  * Danger (Flame fill, black text) only for the one destructive action in a dialog.
  */
-export function Button({ variant = "primary", icon, children, onClick, disabled, type = "button" }: ButtonProps) {
+export function Button({ variant = "primary", icon, children, onClick, disabled, busy = false, busyLabel, type = "button" }: ButtonProps) {
   const fill = variant === "primary" ? "var(--text)" : variant === "danger" ? "var(--danger)" : null;
+  const { on, shown } = usePending(busy);
   return (
     <button
       type={type}
-      onClick={onClick}
-      disabled={disabled}
+      onClick={on ? (e) => e.preventDefault() : onClick}
+      // A busy button keeps its looks and the focus, so it isn't `disabled`.
+      disabled={disabled && !on}
+      aria-disabled={on || undefined}
+      aria-busy={on || undefined}
       className="p-button"
       style={{
-        opacity: disabled ? 0.4 : 1,
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 8,
-        padding: "7px 12px",
-        borderRadius: "var(--radius-control)",
         border: fill ? `1px solid ${fill}` : "1px solid var(--control-border)",
         background: fill ?? "transparent",
         color: fill ? "#000000" : "var(--text)",
-        font: "500 13px/18px var(--font-ui)",
-        whiteSpace: "nowrap",
-        cursor: disabled ? "default" : "pointer",
       }}
     >
-      {icon}
-      {children}
+      {icon ? (
+        <>
+          <span className="px-icon">
+            <span className={shown ? "px-gone" : undefined}>{icon}</span>
+            {shown && <Pixels />}
+          </span>
+          {children}
+          {shown && busyLabel && <span className="p-sr">{busyLabel}</span>}
+        </>
+      ) : (
+        <Busy on={on} shown={shown} label={busyLabel}>
+          {children}
+        </Busy>
+      )}
     </button>
   );
 }
@@ -125,25 +138,11 @@ export function SectionHeader({
   );
 }
 
-const mosaicPalettes = {
-  brand: ["#A000FF", "#8F00E6", "#7A00C4", "#5C0094", "#3D0063", "#22003A", null],
-  agent: ["#7EE8FC", "#5CCFE6", "#3FA8C0", "#2A7F93", "#1A5664", "#0F3039", null],
-} as const;
-
-/** Deterministic PRNG so a mosaic looks the same on every render. */
-function mulberry32(seed: number) {
-  return () => {
-    seed |= 0;
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 /**
- * Pixel mosaic panel. Only for the three key moments in DESIGN.md:
- * pairing words (brand), `portal run` (agent), onboarding brand pane (brand).
+ * Pixel mosaic panel. As a still panel, only for the three key moments in
+ * DESIGN.md: pairing words (brand), `portal run` (agent), onboarding brand
+ * pane (brand). Small moving mosaics mean one thing, work in progress: use
+ * the pieces in loaders.tsx for those.
  */
 export function Mosaic({
   width,

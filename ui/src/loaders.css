@@ -1,0 +1,249 @@
+/*
+ * Loading states: docs/DESIGN.md, "Loading"; components in loaders.tsx.
+ * Everything moves in whole pixels and whole ticks: steps() on transform or
+ * opacity, never an eased value.
+ */
+
+:root {
+  --px-delay: 160ms; /* usePending's delay: nothing shows before it */
+}
+
+/* Progress counts in whole cells, so its number has to be one CSS can step. */
+@property --px-v {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+.px-gone {
+  visibility: hidden;
+}
+
+/* ---- Film: frames side by side, one transform ---- */
+
+.px-film {
+  display: inline-block;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.px-film > svg {
+  display: block;
+  animation: px-film infinite;
+}
+
+@keyframes px-film {
+  to {
+    transform: translateX(var(--px-end));
+  }
+}
+
+/* ---- Busy: over the words it replaces, in their width ---- */
+
+.px-busy {
+  position: relative;
+  display: inline-block;
+}
+
+/* Pixels first, then the label; if both don't fit on the one line there is,
+   the label wraps to a second one, which is cut off. */
+.px-busy-work {
+  position: absolute;
+  inset: 0 -5px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: flex-start;
+  column-gap: 7px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.px-busy-pixels {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  height: 1lh;
+}
+
+.px-icon,
+.px-icon > span {
+  position: relative;
+  display: inline-flex;
+}
+
+.px-icon > .px-film {
+  position: absolute;
+  display: block;
+  left: calc(50% - 6px);
+  top: calc(50% - 6px);
+}
+
+.px-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ---- Portal ---- */
+
+.px-portal {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.px-portal-center {
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ---- Skeleton ---- */
+
+.px-bone {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: top;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.px-bone > span {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.px-bone svg {
+  position: absolute;
+  inset: 0;
+}
+
+/* Two mosaics take turns, in four steps. */
+.px-bone-turn {
+  animation: px-turn 1.2s step-end infinite;
+}
+
+@keyframes px-turn {
+  0% {
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 0.5;
+  }
+}
+
+/* ---- Progress ---- */
+
+.px-progress {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  container-type: inline-size;
+  background: #1c1c1c;
+}
+
+.px-progress > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+}
+
+.px-progress > span > span {
+  background: var(--px-fill);
+}
+
+.px-progress svg {
+  flex-shrink: 0;
+}
+
+/* 48px is the mosaic edge: at 0 it waits outside on the left, at 1 outside
+   on the right. */
+.px-progress-fill {
+  width: calc(100cqw + 48px);
+  transform: translateX(calc(round(down, var(--px-v) * (100cqw + 48px), 4px) - 100cqw - 48px));
+  transition: --px-v 240ms linear;
+}
+
+.px-progress-fill > span {
+  flex: 1;
+}
+
+.px-progress-sweep {
+  transform: translateX(calc(round(down, var(--px-v) * (100cqw + 144px), 4px) - 144px));
+  animation: px-sweep 1.8s steps(45) infinite;
+}
+
+.px-progress-sweep > span {
+  width: 48px;
+}
+
+@keyframes px-sweep {
+  from {
+    --px-v: 0;
+  }
+  to {
+    --px-v: 1;
+  }
+}
+
+/* ---- Waiting ---- */
+
+.px-waiting {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 9px;
+  height: 9px;
+  border: 1px solid #555555;
+}
+
+.px-waiting > span {
+  width: 3px;
+  height: 3px;
+  background: var(--text-2);
+  animation: px-blink 2.4s step-end infinite;
+}
+
+@keyframes px-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* ---- Reduced motion: each piece keeps a still frame that reads the same ---- */
+
+@media (prefers-reduced-motion: reduce) {
+  .px-film > svg {
+    animation: none;
+    transform: translateX(var(--px-end));
+  }
+
+  .px-bone-turn,
+  .px-waiting > span {
+    animation: none;
+  }
+
+  .px-bone-turn {
+    opacity: 0;
+  }
+
+  .px-progress-fill {
+    transition: none;
+  }
+
+  .px-progress-sweep {
+    animation: none;
+    --px-v: 0.5;
+  }
+}

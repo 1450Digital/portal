@@ -10,6 +10,7 @@
 @import "@fontsource/archivo-narrow/600.css";
 @import "@fontsource/geist-mono/400.css";
 @import "@fontsource/geist-mono/500.css";
+@import "./loaders.css";
 
 :root {
   /* Base */
@@ -125,8 +126,41 @@ body {
   flex-shrink: 0;
 }
 
-.p-button:not(:disabled):hover {
+.p-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: var(--radius-control);
+  font: 500 13px/18px var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.p-button:not(:disabled, [aria-busy="true"]):hover {
   filter: brightness(0.88);
+}
+
+.p-button[aria-busy="true"] {
+  cursor: default;
+}
+
+/* Dims only if it lasts: a button disabled for the 50ms an action takes
+   must not blink. */
+.p-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+  transition: opacity 0s var(--px-delay);
+}
+
+/* For screen readers only. */
+.p-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .p-button:focus-visible,
