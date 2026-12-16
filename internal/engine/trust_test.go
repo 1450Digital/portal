@@ -10,6 +10,7 @@ import (
 // Accepting an invite on one machine is enough for all of an account's
 // machines: those it has, and those it adds later (PROTOCOL.md §5.7).
 func TestInviteCountsOnEveryMachine(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	team := newTeam(t, ctx, w.mo, "Design", "Mo").ID
@@ -51,6 +52,7 @@ func TestInviteCountsOnEveryMachine(t *testing.T) {
 // Someone who accepted before this was recorded, and an account with two
 // account vaults made at once.
 func TestTrustToldLater(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	joinProject(t, ctx, w.mo, w.web, w.sara, "Sara", RoleWriter)
@@ -77,6 +79,7 @@ func TestTrustToldLater(t *testing.T) {
 
 // A machine given one shared project trusts its owner for that one only.
 func TestChosenSharedProject(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	url := startRelay(t)
 	w := newWorld(t, ctx, url)
@@ -104,6 +107,7 @@ func TestChosenSharedProject(t *testing.T) {
 // The second machine only pulls, without a daemon, and a vault shared by
 // someone no machine accepted an invite from is still refused on both.
 func TestSecondMachinePullsAndStrangersStayOut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	url := startRelay(t)
 	laptop := newLaptopAt(t, ctx, url)

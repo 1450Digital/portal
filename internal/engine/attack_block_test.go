@@ -18,6 +18,7 @@ import (
 // The team-admin half of TestAttackTeamRunnerTakesOverPrivateProject: she
 // runs the team but not the project, and gives a newcomer her own fork of it.
 func TestAttackTeamAdminForksProjectForNewcomer(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL, store := hostileRelay(t)
 	w := newWorld(t, ctx, relayURL)
@@ -88,6 +89,7 @@ func TestAttackTeamAdminForksProjectForNewcomer(t *testing.T) {
 // machine applies the team to any project, so taking her out never reaches
 // them: she keeps reading what's written.
 func TestAttackFalseReceiptBlocksRemoval(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	team := newTeam(t, ctx, w.mo, "Design", "Mo").ID
@@ -122,6 +124,7 @@ func TestAttackFalseReceiptBlocksRemoval(t *testing.T) {
 // An admin of a team puts an account that doesn't exist in its list: no
 // removal reaches any project of the team, and the projects don't say so.
 func TestAttackBogusAccountBlocksRemovals(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	w := newWorld(t, ctx, relayURL)
@@ -161,6 +164,7 @@ func TestAttackBogusAccountBlocksRemovals(t *testing.T) {
 // The same in a project: an admin there lists an account that doesn't
 // exist, and the owner can't take that admin out.
 func TestAttackBogusAccountKeepsAdminIn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	if err := w.sara.e.trustProject(w.web, w.mo.id(), "Mo", w.mo.id(), "Mo"); err != nil {
@@ -198,6 +202,7 @@ func growth(t *testing.T, ctx context.Context, m *machine, id string, n int) []u
 // slightly different name. An admin's machine then writes the production
 // list over and over, and nobody counts it.
 func TestAttackAdminLoopsOnOwnerName(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	w := newWorld(t, ctx, relayURL)
@@ -223,6 +228,7 @@ func TestAttackAdminLoopsOnOwnerName(t *testing.T) {
 // A machine that follows in an environment but sends in its project writes
 // the environment's list at every sync.
 func TestAttackFollowerInEnvLoops(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	vps := addMachine(t, ctx, w.mo, "mo-vps")
@@ -252,6 +258,7 @@ func TestAttackFollowerInEnvLoops(t *testing.T) {
 // Taken out of a team from a machine that can't read production: said to be
 // done, while production still lets them in.
 func TestAttackUnreadableEnvSaidDone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	vps := addMachine(t, ctx, w.mo, "mo-vps")
@@ -282,6 +289,7 @@ func TestAttackUnreadableEnvSaidDone(t *testing.T) {
 // The record says someone is out before the list does: a page drawn in
 // between says they're out, and nothing is left to do.
 func TestAttackRecordFirstSaidDone(t *testing.T) {
+	t.Parallel()
 	for _, how := range []string{"out of the team", "out of the project"} {
 		t.Run(how, func(t *testing.T) {
 			ctx := context.Background()
@@ -352,6 +360,7 @@ func below(t *testing.T, ctx context.Context, relayURL, id string) *machine {
 // taken out of the team: the owner's machine changes the project's key at
 // every sync from then on, six times each.
 func TestAttackClaimedMachineRotatesForever(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	w := newWorld(t, ctx, relayURL)
@@ -377,6 +386,7 @@ func TestAttackClaimedMachineRotatesForever(t *testing.T) {
 
 // The same, against someone who writes: the project can't be opened.
 func TestAttackClaimedMachineBricksProject(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	w := newWorld(t, ctx, relayURL)
@@ -403,6 +413,7 @@ func TestAttackClaimedMachineBricksProject(t *testing.T) {
 
 // A member with more machines than the relay takes grants in one go.
 func TestAttackManyMachinesBlockKeyChange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	w := newWorld(t, ctx, relayURL)
@@ -430,6 +441,7 @@ func TestAttackManyMachinesBlockKeyChange(t *testing.T) {
 
 // A vault someone else broke stops this person running their own teams.
 func TestAttackForeignVaultBlocksTeams(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	w := newWorld(t, ctx, relayURL)
@@ -451,6 +463,7 @@ func TestAttackForeignVaultBlocksTeams(t *testing.T) {
 
 // Passes over projects in order cost no requests beyond opening them.
 func TestAttackQuietPassRequests(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var on atomic.Bool
 	var reqs []string
@@ -494,6 +507,7 @@ func TestAttackQuietPassRequests(t *testing.T) {
 
 // The same for someone who keeps the project by name, and loses production.
 func TestAttackUnreadableEnvSaidDoneByName(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	vps := addMachine(t, ctx, w.mo, "mo-vps")

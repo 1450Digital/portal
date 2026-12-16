@@ -49,9 +49,12 @@ func (d *Daemon) Invite(ctx context.Context, r InviteRequest) (TeamInvite, error
 		r.Role = engine.RoleWriter
 	}
 	var v *engine.Vault
+	var first, team bool // never shared before; a team's
 	if err := d.do(ctx, func(ctx context.Context) error {
 		var err error
-		v, err = d.e.OpenVault(ctx, r.VaultID)
+		if v, err = d.e.OpenVault(ctx, r.VaultID); err == nil {
+			first, team = v.Mine() && v.OwnerName() == "", v.IsTeam()
+		}
 		return err
 	}); err != nil {
 		return TeamInvite{}, err
@@ -62,7 +65,7 @@ func (d *Daemon) Invite(ctx context.Context, r InviteRequest) (TeamInvite, error
 	// The name the team knows the inviter by stays; git's is only a first
 	// one, for a project shared for the first time.
 	name := strings.TrimSpace(r.Name)
-	if name == "" && v.Mine() && v.OwnerName() == "" {
+	if name == "" && first {
 		name = gitUserName()
 	}
 	go func() {
@@ -74,7 +77,7 @@ func (d *Daemon) Invite(ctx context.Context, r InviteRequest) (TeamInvite, error
 		}
 		var m engine.Member
 		var err error
-		if v.IsTeam() {
+		if team {
 			m, _, err = d.e.InviteToTeam(ictx, v, o) // what isn't done yet shows on its page
 		} else {
 			m, err = d.e.Invite(ictx, v, o)

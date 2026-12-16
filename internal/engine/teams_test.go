@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/1450digital/portal/internal/home"
-	"github.com/1450digital/portal/internal/keystore"
 	"github.com/1450digital/portal/internal/pairing"
 	"github.com/1450digital/portal/internal/vaultlog"
 )
@@ -23,7 +22,6 @@ import (
 // person makes an account with one machine and no project.
 func person(t *testing.T, ctx context.Context, relayURL, name string) *machine {
 	t.Helper()
-	t.Setenv(keystore.EnvBackend, "file")
 	m := &machine{t: t, h: home.At(filepath.Join(t.TempDir(), "portal"))}
 	var err error
 	if m.e, err = CreateAccount(ctx, m.h, relayURL, strings.ToLower(name)+"-mbp", ""); err != nil {
@@ -243,6 +241,7 @@ func newWorld(t *testing.T, ctx context.Context, relayURL string) *teamWorld {
 // Joining a team with one code gives its projects and environments and
 // nothing else, and what it's given later arrives by itself.
 func TestTeamGivesItsProjects(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	team := newTeam(t, ctx, w.mo, "Design", "Mo").ID
@@ -301,6 +300,7 @@ func TestTeamGivesItsProjects(t *testing.T) {
 
 // Someone with no account joins a team with the invite's ticket.
 func TestTeamJoinWithNoAccount(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	team := newTeam(t, ctx, w.mo, "Design", "Mo")
@@ -326,6 +326,7 @@ func TestTeamJoinWithNoAccount(t *testing.T) {
 // Access limited to chosen environments: development and those, and never
 // the key to another, open or restricted.
 func TestTeamLimitedToEnvironments(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	team := newTeam(t, ctx, w.mo, "Contractors", "Mo").ID
@@ -384,6 +385,7 @@ func TestTeamLimitedToEnvironments(t *testing.T) {
 // Two teams, and a role by name: the highest role wins, each environment
 // by what reaches it, and losing one way in keeps the others.
 func TestOverlappingTeams(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	w := newWorld(t, ctx, relayURL)
@@ -434,6 +436,7 @@ func TestOverlappingTeams(t *testing.T) {
 // Someone invited by name before the team had the project keeps that role
 // when the team loses it, or ends.
 func TestDirectAccessOutlivesTeam(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	w := newWorld(t, ctx, relayURL)
@@ -483,6 +486,7 @@ func TestDirectAccessOutlivesTeam(t *testing.T) {
 // Taken out of a project by hand, someone stays out though their team has
 // it, until let back in; then their machines read it again from then on.
 func TestKeptOutOfProject(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	team := newTeam(t, ctx, w.mo, "Design", "Mo").ID
@@ -537,6 +541,7 @@ func TestKeptOutOfProject(t *testing.T) {
 
 // The same for one restricted environment.
 func TestKeptOutOfEnvironment(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	team := newTeam(t, ctx, w.mo, "Ops", "Mo").ID
@@ -557,6 +562,7 @@ func TestKeptOutOfEnvironment(t *testing.T) {
 // Nobody in a team widens what it reaches: not a member, not an admin of
 // the team, whatever they write to the relay.
 func TestTeamCantWidenItself(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	w := newWorld(t, ctx, relayURL)
@@ -689,6 +695,7 @@ func (g *relayGate) wrap(h http.Handler) http.Handler {
 // A change cut short after any number of writes is finished by the next
 // pass, whoever runs it, and gives exactly what an uninterrupted one does.
 func TestInterruptedTeamChange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	gate := &relayGate{}
 	w := newWorld(t, ctx, startRelayWith(t, gate.wrap))
@@ -784,6 +791,7 @@ func openVaultQuiet(ctx context.Context, m *machine, id string, g *relayGate) *V
 // A project that can't be reached when someone leaves the team stays
 // pending, said as such, while the others are done, and is done later.
 func TestUnreachableProjectStaysPending(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	gate := &relayGate{}
 	w := newWorld(t, ctx, startRelayWith(t, gate.wrap))
@@ -837,6 +845,7 @@ func TestUnreachableProjectStaysPending(t *testing.T) {
 // Two admins of a team and its projects change it at once, over and over:
 // they end up saying the same, and it's what was asked.
 func TestConcurrentTeamAdmins(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	w := newWorld(t, ctx, relayURL)
@@ -973,6 +982,7 @@ func asOld(t *testing.T, ctx context.Context, v *Vault, change func(*oldList)) {
 // people are in it: nothing is widened, and the next pass puts right what
 // they got wrong.
 func TestOlderClientWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	w := newWorld(t, ctx, relayURL)
@@ -1077,6 +1087,7 @@ func TestOlderClientWrites(t *testing.T) {
 
 // The machine that doesn't see all of a team leaves its projects alone.
 func TestStaleTeamViewIsNotApplied(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	team := newTeam(t, ctx, w.mo, "Design", "Mo").ID
@@ -1096,6 +1107,7 @@ func TestStaleTeamViewIsNotApplied(t *testing.T) {
 // An admin of a project who runs a team of their own gives it the project;
 // its people trust the project's owner for that project only.
 func TestAdminsTeam(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	w := newWorld(t, ctx, relayURL)
@@ -1156,6 +1168,7 @@ func TestAdminsTeam(t *testing.T) {
 }
 
 func TestTeamNamesAndErrors(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	team := newTeam(t, ctx, w.mo, "  Design   crew ", "Mo")
@@ -1198,6 +1211,7 @@ func TestTeamNamesAndErrors(t *testing.T) {
 
 // A machine added to a member's account, and one taken off it.
 func TestTeamMembersMachines(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorld(t, ctx, startRelay(t))
 	team := newTeam(t, ctx, w.mo, "Design", "Mo").ID

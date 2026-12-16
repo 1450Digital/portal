@@ -14,6 +14,7 @@ import (
 // of his project. She makes a vault of hers with the project's ID, tells the
 // team that she owns it, and Mo's next push goes to her.
 func TestAttackRemovedMemberGetsOwnersPushes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL, store := hostileRelay(t)
 	mo := newLaptopAt(t, ctx, relayURL)

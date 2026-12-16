@@ -16,6 +16,7 @@ import (
 // and the member list that goes with it. Lin's machine takes her for an
 // admin, and the owner's machine for a follower, for good.
 func TestAttackReaderHijacksNewcomersView(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var mu sync.Mutex
 	var before func(r *http.Request)

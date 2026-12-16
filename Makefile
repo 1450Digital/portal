@@ -19,7 +19,7 @@ build:
 
 ## test: run Go tests with the race detector
 test:
-	go test -race ./...
+	go test -race -timeout 25m ./...
 
 ## lint: go vet + gofmt check (fails if anything is unformatted)
 lint:

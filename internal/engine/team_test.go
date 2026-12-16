@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/1450digital/portal/internal/home"
-	"github.com/1450digital/portal/internal/keystore"
 	"github.com/1450digital/portal/internal/pairing"
 	"github.com/1450digital/portal/internal/project"
 	"github.com/1450digital/portal/internal/relay"
@@ -282,7 +281,6 @@ func TestUninvitedOwnerIsNotTrusted(t *testing.T) {
 // invite's ticket admits no one else.
 func TestInviteAdmitsTeammate(t *testing.T) {
 	ctx := context.Background()
-	t.Setenv(keystore.EnvBackend, "file")
 	store, err := relay.OpenSQLite(filepath.Join(t.TempDir(), "relay.db"))
 	if err != nil {
 		t.Fatal(err)

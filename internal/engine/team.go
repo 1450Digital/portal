@@ -301,7 +301,16 @@ type InviteOptions struct {
 	// Commit, if set, runs the steps that use the vaults (above all the
 	// last, adding the member) where the caller wants them: the daemon runs
 	// them on its own loop, while the wait for the teammate runs beside it.
+	// Nothing outside them may read the engine's settings or a vault.
 	Commit func(step func(context.Context) error) error
+}
+
+// commit runs step where the caller wants it.
+func (o InviteOptions) commit(ctx context.Context, step func(context.Context) error) error {
+	if o.Commit != nil {
+		return o.Commit(step)
+	}
+	return step(ctx)
 }
 
 // Invite shares the project v with another account: it shows a code for the
@@ -311,9 +320,6 @@ type InviteOptions struct {
 // its history.
 func (e *Engine) Invite(ctx context.Context, v *Vault, o InviteOptions) (Member, error) {
 	var none Member
-	if err := e.mayManageTeam(v); err != nil {
-		return none, err
-	}
 	if o.Service {
 		o.Role = RoleReader
 	}
@@ -323,20 +329,29 @@ func (e *Engine) Invite(ctx context.Context, v *Vault, o InviteOptions) (Member,
 	if len(o.Envs) > 0 && !o.Service {
 		return none, errors.New("only a service machine is invited to chosen environments: grant a person a restricted one with `portal env grant`")
 	}
-	for _, en := range o.Envs {
-		if v.Environments().entry(en) == nil {
-			return none, fmt.Errorf("%s has no environment called %s", v.ProjectID, en)
+	var ownerName string
+	var inv pairing.Invite
+	look := func(context.Context) error {
+		if err := e.mayManageTeam(v); err != nil {
+			return err
 		}
-	}
-	ownerName := cmp.Or(o.Name, v.mem.list.OwnerName)
-	ans, err := e.offer(ctx, o, func(ticket string) pairing.Invite {
-		inv := pairing.Invite{
+		for _, en := range o.Envs {
+			if v.Environments().entry(en) == nil {
+				return fmt.Errorf("%s has no environment called %s", v.ProjectID, en)
+			}
+		}
+		ownerName = cmp.Or(o.Name, v.mem.list.OwnerName)
+		inv = pairing.Invite{
 			Kind: pairing.InviteKind, Account: e.Config.AccountID, Name: ownerName,
-			Project: v.ProjectID, Vault: v.ID, Role: o.Role, Ticket: ticket, Service: o.Service,
+			Project: v.ProjectID, Vault: v.ID, Role: o.Role, Service: o.Service,
 		}
 		e.nameOwner(&inv, v, o)
-		return inv
-	})
+		return nil
+	}
+	if err := o.commit(ctx, look); err != nil {
+		return none, err
+	}
+	ans, err := e.offer(ctx, o, inv)
 	if err != nil {
 		return none, err
 	}
@@ -355,10 +370,7 @@ func (e *Engine) Invite(ctx context.Context, v *Vault, o InviteOptions) (Member,
 		}
 		return e.addMember(ctx, v, m, ownerName)
 	}
-	if o.Commit != nil {
-		return m, o.Commit(step)
-	}
-	return m, step(ctx)
+	return m, o.commit(ctx, step)
 }
 
 // nameOwner names v's owner in an admin's invite: the teammate will trust
@@ -375,23 +387,16 @@ func (e *Engine) nameOwner(inv *pairing.Invite, v *Vault, o InviteOptions) {
 // says what isn't done yet.
 func (e *Engine) InviteToTeam(ctx context.Context, t *Vault, o InviteOptions) (Member, *TeamResult, error) {
 	var none Member
-	if err := e.mayRunTeam(t); err != nil {
-		return none, nil, err
-	}
-	ownerName := cmp.Or(o.Name, t.mem.list.OwnerName)
-	var reach []pairing.TeamProject
-	look := func(ctx context.Context) error { reach = e.teamOffer(ctx, t); return nil }
-	if o.Commit != nil {
-		if err := o.Commit(look); err != nil {
-			return none, nil, err
+	var ownerName string
+	var inv pairing.Invite
+	look := func(ctx context.Context) error {
+		if err := e.mayRunTeam(t); err != nil {
+			return err
 		}
-	} else {
-		_ = look(ctx)
-	}
-	ans, err := e.offer(ctx, o, func(ticket string) pairing.Invite {
-		inv := pairing.Invite{
+		ownerName = cmp.Or(o.Name, t.mem.list.OwnerName)
+		inv = pairing.Invite{
 			Kind: pairing.TeamInviteKind, Account: e.Config.AccountID, Name: ownerName,
-			Team: t.TeamName(), Vault: t.ID, Ticket: ticket, Projects: reach,
+			Team: t.TeamName(), Vault: t.ID, Projects: e.teamOffer(ctx, t),
 		}
 		e.nameOwner(&inv, t, o)
 		for len(inv.Projects) > 0 {
@@ -400,8 +405,12 @@ func (e *Engine) InviteToTeam(ctx context.Context, t *Vault, o InviteOptions) (M
 			}
 			inv.Projects, inv.More = inv.Projects[:len(inv.Projects)-1], inv.More+1
 		}
-		return inv
-	})
+		return nil
+	}
+	if err := o.commit(ctx, look); err != nil {
+		return none, nil, err
+	}
+	ans, err := e.offer(ctx, o, inv)
 	if err != nil {
 		return none, nil, err
 	}
@@ -414,11 +423,7 @@ func (e *Engine) InviteToTeam(ctx context.Context, t *Vault, o InviteOptions) (M
 		res, err = e.settled(ctx, t.ID, nil)
 		return err
 	}
-	if o.Commit != nil {
-		err = o.Commit(step)
-	} else {
-		err = step(ctx)
-	}
+	err = o.commit(ctx, step)
 	return m, res, err
 }
 
@@ -426,9 +431,9 @@ func (e *Engine) InviteToTeam(ctx context.Context, t *Vault, o InviteOptions) (M
 const maxInvite = 8 << 10
 
 // offer runs the inviter's side of an invite: it shows a code, and once
-// someone has typed it, sends them what build makes and returns their
+// someone has typed it, sends them inv and returns their
 // answer, which names their account.
-func (e *Engine) offer(ctx context.Context, o InviteOptions, build func(ticket string) pairing.Invite) (pairing.InviteAnswer, error) {
+func (e *Engine) offer(ctx context.Context, o InviteOptions, inv pairing.Invite) (pairing.InviteAnswer, error) {
 	var none pairing.InviteAnswer
 	words, err := pairing.NewWords()
 	if err != nil {
@@ -458,7 +463,7 @@ func (e *Engine) offer(ctx context.Context, o InviteOptions, build func(ticket s
 	if err != nil {
 		return none, err
 	}
-	inv := build(ticket)
+	inv.Ticket = ticket
 	body, _ := json.Marshal(inv)
 	a2, err := j.HandleApproverBody(b1, body)
 	if err != nil {

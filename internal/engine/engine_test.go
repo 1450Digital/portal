@@ -16,7 +16,6 @@ import (
 
 	"github.com/1450digital/portal/internal/envfile"
 	"github.com/1450digital/portal/internal/home"
-	"github.com/1450digital/portal/internal/keystore"
 	"github.com/1450digital/portal/internal/project"
 	"github.com/1450digital/portal/internal/relay"
 )
@@ -162,7 +161,6 @@ func newLaptop(t *testing.T, ctx context.Context) (laptop *machine, relayURL str
 
 func newLaptopAt(t *testing.T, ctx context.Context, relayURL string) (laptop *machine) {
 	t.Helper()
-	t.Setenv(keystore.EnvBackend, "file")
 
 	laptop = &machine{t: t, h: home.At(filepath.Join(t.TempDir(), "portal")), root: repo(t, "git@github.com:acme/storefront-api.git")}
 	var err error
@@ -390,7 +388,6 @@ func TestDeviceCards(t *testing.T) {
 func TestSignUpAgainTakesTheName(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	t.Setenv(keystore.EnvBackend, "file")
 	store, err := relay.OpenSQLite(filepath.Join(t.TempDir(), "relay.db"))
 	if err != nil {
 		t.Fatal(err)

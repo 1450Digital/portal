@@ -33,6 +33,7 @@ func hostileRelay(t *testing.T) (string, *relay.SQLite) {
 // Someone who runs a team Lin is in, with the relay's help, takes over the
 // key of a project that is Lin's alone and was never shared with anyone.
 func TestAttackTeamRunnerTakesOverPrivateProject(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL, store := hostileRelay(t)
 	sara, lin := person(t, ctx, relayURL, "Sara"), person(t, ctx, relayURL, "Lin")
@@ -99,6 +100,7 @@ func TestAttackTeamRunnerTakesOverPrivateProject(t *testing.T) {
 // A project's admin writes teams.json so that the owner's own machine makes
 // admins of others, and takes another admin out.
 func TestAttackAdminMakesAdmins(t *testing.T) {
+	t.Parallel()
 	for _, how := range []string{"a person", "a team's role", "another admin out"} {
 		t.Run(how, func(t *testing.T) {
 			ctx := context.Background()
@@ -151,6 +153,7 @@ func TestAttackAdminMakesAdmins(t *testing.T) {
 // An admin of a team names a wrong owner for a project of it once: whoever
 // reads that can't get the project any more, also once it's been put right.
 func TestAttackWrongOwnerSticks(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	w := newWorld(t, ctx, relayURL)

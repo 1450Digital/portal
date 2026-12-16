@@ -11,14 +11,12 @@ import (
 	"testing"
 
 	"github.com/1450digital/portal/internal/home"
-	"github.com/1450digital/portal/internal/keystore"
 	"github.com/1450digital/portal/internal/vault"
 	"github.com/1450digital/portal/internal/vaultlog"
 )
 
 func rperson(t *testing.T, ctx context.Context, relayURL, name string) *machine {
 	t.Helper()
-	t.Setenv(keystore.EnvBackend, "file")
 	m := &machine{t: t, h: home.At(filepath.Join(t.TempDir(), "portal"))}
 	var err error
 	if m.e, err = CreateAccount(ctx, m.h, relayURL, strings.ToLower(name)+"-mbp", ""); err != nil {
@@ -50,6 +48,7 @@ func reload(t *testing.T, ctx context.Context, m *machine) *Engine {
 
 // A plain member adds a teammate's machine to their own chain.
 func TestAttackClaimedMachine(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	mo, sara := rperson(t, ctx, relayURL, "Mo"), rperson(t, ctx, relayURL, "Sara")
@@ -87,6 +86,7 @@ func TestAttackClaimedMachine(t *testing.T) {
 // A teammate this account once accepted an invite from shares a vault that
 // says it is this account's record of which machines get new projects.
 func TestAttackForeignAccountVault(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	eve, lin := rperson(t, ctx, relayURL, "Eve"), rperson(t, ctx, relayURL, "Lin")
@@ -121,6 +121,7 @@ func TestAttackForeignAccountVault(t *testing.T) {
 // Someone who knows the ID of a vault makes one with the same ID and shares
 // it with its owner.
 func TestAttackSameVaultID(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL, store := hostileRelay(t)
 	mo, eve := rperson(t, ctx, relayURL, "Mo"), rperson(t, ctx, relayURL, "Eve")
@@ -143,6 +144,7 @@ func TestAttackSameVaultID(t *testing.T) {
 
 // A reader writes the list of the owner's machines that hold the project.
 func TestAttackReaderWritesAccess(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	mo, sara := rperson(t, ctx, relayURL, "Mo"), rperson(t, ctx, relayURL, "Sara")
@@ -162,6 +164,7 @@ func TestAttackReaderWritesAccess(t *testing.T) {
 // A follower writes rules that make it a sender again. They don't count,
 // until someone joins and the rules are written again under the new key.
 func TestAttackFollowerRulesLaundered(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	mo, sara := rperson(t, ctx, relayURL, "Mo"), rperson(t, ctx, relayURL, "Sara")
@@ -187,6 +190,7 @@ func TestAttackFollowerRulesLaundered(t *testing.T) {
 
 // An admin lists an account that doesn't exist; the owner takes the admin out.
 func TestAttackBogusAccount(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	mo, sara := rperson(t, ctx, relayURL, "Mo"), rperson(t, ctx, relayURL, "Sara")
@@ -209,6 +213,7 @@ func TestAttackBogusAccount(t *testing.T) {
 // An admin's machine brings production in line after the owner's name
 // changed on a machine that can't read production.
 func TestAttackOwnerName(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL := startRelay(t)
 	mo, sara, lin := rperson(t, ctx, relayURL, "Mo"), rperson(t, ctx, relayURL, "Sara"), rperson(t, ctx, relayURL, "Lin")
@@ -235,6 +240,7 @@ func TestAttackOwnerName(t *testing.T) {
 // Someone Mo once accepted an invite from makes a vault with the ID of one of
 // Mo's own projects, and shares it with him. The relay is honest.
 func TestAttackSameVaultIDTakesEdits(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	relayURL, store := hostileRelay(t)
 	mo := newLaptopAt(t, ctx, relayURL)
@@ -309,6 +315,7 @@ func TestAttackSameVaultIDTakesEdits(t *testing.T) {
 // Restricting an environment stops halfway: the list of environments says
 // restricted, its own member list not yet. Nothing finishes it.
 func TestAttackRestrictCutShort(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var block atomic.Value
 	block.Store("")
