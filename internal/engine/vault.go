@@ -390,6 +390,9 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 	if err := e.noteEnvs(v); err != nil {
 		return nil, err
 	}
+	if err := e.noteTrust(v); err != nil {
+		return nil, err
+	}
 	return v, e.noteTeam(v)
 }
 
@@ -703,6 +706,19 @@ func (e *Engine) FindVault(ctx context.Context, projectID string) (*Vault, error
 		}
 		if v.Answers(projectID) {
 			return v, nil
+		}
+	}
+	if errors.Is(firstErr, ErrNotTrusted) && e.Offline == nil {
+		// Another of this account's machines may have accepted it, or a
+		// team may bring it: what says so is in a vault skipped above.
+		o, err := e.OpenAll(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range o.Vaults {
+			if v.Answers(projectID) {
+				return v, nil
+			}
 		}
 	}
 	return nil, firstErr

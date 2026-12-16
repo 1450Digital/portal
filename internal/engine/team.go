@@ -292,9 +292,9 @@ type InviteOptions struct {
 	Name string
 	// ShowCode is called with the code to send the teammate.
 	ShowCode func(code string)
-	// Commit, if set, runs the last step (adding the member, which writes
-	// to the vault) where the caller wants it: the daemon runs it on its
-	// own loop, while the wait for the teammate runs beside it.
+	// Commit, if set, runs the steps that use the vaults (above all the
+	// last, adding the member) where the caller wants them: the daemon runs
+	// them on its own loop, while the wait for the teammate runs beside it.
 	Commit func(step func(context.Context) error) error
 }
 
@@ -373,7 +373,15 @@ func (e *Engine) InviteToTeam(ctx context.Context, t *Vault, o InviteOptions) (M
 		return none, nil, err
 	}
 	ownerName := cmp.Or(o.Name, t.mem.list.OwnerName)
-	reach := e.teamOffer(ctx, t)
+	var reach []pairing.TeamProject
+	look := func(ctx context.Context) error { reach = e.teamOffer(ctx, t); return nil }
+	if o.Commit != nil {
+		if err := o.Commit(look); err != nil {
+			return none, nil, err
+		}
+	} else {
+		_ = look(ctx)
+	}
 	ans, err := e.offer(ctx, o, func(ticket string) pairing.Invite {
 		inv := pairing.Invite{
 			Kind: pairing.TeamInviteKind, Account: e.Config.AccountID, Name: ownerName,
@@ -713,8 +721,16 @@ func acceptInvite(ctx context.Context, client *relayclient.Client, code string, 
 		_ = answer(pairing.InviteAnswer{Reason: "already your own project"})
 		return nil, inv, fmt.Errorf("%s is already yours", cmp.Or(inv.Team, "that project"))
 	}
-	trust := func(context.Context) error {
-		return e.trustProject(inv.Vault, owner, inv.OwnerName, inv.Account, inv.Name)
+	trust := func(ctx context.Context) error {
+		if err := e.trustProject(inv.Vault, owner, inv.OwnerName, inv.Account, inv.Name); err != nil {
+			return err
+		}
+		// Told to this account's other machines. If that fails now, the
+		// daemon's next sync does it.
+		if vs, err := e.openVaults(ctx); err == nil {
+			_ = e.ShareTrust(ctx, vs)
+		}
+		return nil
 	}
 	if o.Commit != nil {
 		err = o.Commit(trust)

@@ -303,10 +303,8 @@ func (e *Engine) accountVault(ctx context.Context) (av *Vault, limited bool, err
 	if err != nil {
 		return nil, false, err
 	}
-	for _, v := range vs {
-		if v.Kind == kindAccount {
-			return v, false, nil
-		}
+	if av := accountVaultOf(vs); av != nil {
+		return av, false, nil
 	}
 	// Unreadable vaults: one of them may be the account vault.
 	infos, err := e.Client.Vaults(ctx)
@@ -326,6 +324,17 @@ func (e *Engine) accountVault(ctx context.Context) (av *Vault, limited bool, err
 		limited = true
 	}
 	return nil, limited, nil
+}
+
+// accountVaultOf returns the account vault among vs, or nil. Two machines
+// may have made one at once: the lowest ID wins.
+func accountVaultOf(vs []*Vault) (av *Vault) {
+	for _, v := range vs {
+		if v.Kind == kindAccount && v.Mine() && (av == nil || v.ID < av.ID) {
+			av = v
+		}
+	}
+	return av
 }
 
 // NewProjectMachines returns the devices a new project is granted to: this

@@ -348,6 +348,25 @@ func (e *Engine) grant(ctx context.Context, d pcrypto.DevicePublic, only map[str
 	if err != nil {
 		return 0, err
 	}
+	// What this account was invited to has to be known to d as well. One
+	// given chosen projects reads that in its copies of them, so there has
+	// to be one, and never gets the key of an account vault made here.
+	for _, v := range vs {
+		if only[v.ID] && !v.Mine() && v.Kind == "" && !v.Deleted {
+			if _, err := e.personalVault(ctx, v, true); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if vs, err = e.openVaults(ctx); err != nil {
+		return 0, err
+	}
+	if err := e.shareTrust(ctx, vs, only == nil); err != nil {
+		return 0, err
+	}
+	if vs, err = e.openVaults(ctx); err != nil {
+		return 0, err
+	}
 	n, account := 0, false
 	for _, v := range vs {
 		account = account || v.Kind == kindAccount

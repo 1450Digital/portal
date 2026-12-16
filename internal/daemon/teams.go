@@ -37,6 +37,9 @@ func (d *Daemon) settleTeams(ctx context.Context) (*engine.Opened, map[string]er
 		d.Log.Warn("opening projects", "err", err)
 		return nil, nil
 	}
+	if err := d.e.ShareTrust(ctx, o.Vaults); err != nil {
+		d.Log.Warn("telling your other machines whose projects you joined", "err", err)
+	}
 	failed := d.e.SettleTeams(ctx, o)
 	for id, err := range failed {
 		if msg := err.Error(); d.teamErrs[id] != msg {
