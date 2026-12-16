@@ -49,7 +49,7 @@
    the label wraps to a second one, which is cut off. */
 .px-busy-work {
   position: absolute;
-  inset: 0 -5px;
+  inset: 0 -7px; /* into the padding a button has */
   display: flex;
   flex-wrap: wrap;
   justify-content: center;

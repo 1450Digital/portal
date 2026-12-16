@@ -152,8 +152,8 @@ export function NewSession({ model, status, close }: { model: Model; status: Sta
         <span className="p-label">on {status.machine} · every use logged</span>
         <span style={{ flex: 1 }} />
         <Button variant="ghost" onClick={close}>Cancel</Button>
-        <Button onClick={create} disabled={!project || busy}>
-          {busy ? "Making…" : "Make session"}
+        <Button onClick={create} disabled={!project} busy={busy} busyLabel="Making…">
+          Make session
         </Button>
       </div>
     </Modal>

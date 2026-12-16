@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { Button, StatusSquare } from "@portal/ui";
 import { type Project, api, plural } from "../api";
-import { ErrorLine, Esc, Modal } from "./common";
+import { ErrorLine, Esc, Modal, ModalFoot } from "./common";
 
 /** Delete a project from Portal. Typing its name confirms. */
-export function DeleteProject({ project: p, close, deleted }: { project: Project; close: () => void; deleted: () => void }) {
+export function DeleteProject({ project: p, close, deleted }: { project: Project; close: () => void; deleted: () => Promise<void> }) {
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -15,7 +15,7 @@ export function DeleteProject({ project: p, close, deleted }: { project: Project
     setError(null);
     try {
       await api.deleteProject(p.vault_id);
-      deleted();
+      await deleted();
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
       setBusy(false);
@@ -53,14 +53,12 @@ export function DeleteProject({ project: p, close, deleted }: { project: Project
         />
         <ErrorLine error={error} />
       </div>
-      <div className="modal-foot">
-        <span className="p-mono" style={{ color: "var(--text-4)" }}>{p.id}</span>
-        <span style={{ flex: 1 }} />
-        <Button variant="ghost" onClick={close}>Cancel</Button>
-        <Button variant="danger" onClick={remove} disabled={!ok || busy}>
-          {busy ? "Deleting…" : "Delete project"}
+      <ModalFoot working={busy && "taking it off Portal and your machines…"} note={<span className="p-mono">{p.id}</span>}>
+        <Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button>
+        <Button variant="danger" onClick={remove} disabled={!ok} busy={busy} busyLabel="Deleting…">
+          Delete project
         </Button>
-      </div>
+      </ModalFoot>
     </Modal>
   );
 }

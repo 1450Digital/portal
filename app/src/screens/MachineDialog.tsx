@@ -1,8 +1,8 @@
 import { Laptop, Server } from "lucide-react";
 import { useState } from "react";
-import { Button, StatusSquare } from "@portal/ui";
+import { Button, StatusSquare, Working } from "@portal/ui";
 import { type Machine, type Model, type Project, type Status, ago, api, machineOnline, plural } from "../api";
-import { Checkbox, ErrorLine, Esc, Modal, Segmented } from "./common";
+import { Checkbox, ErrorLine, Esc, Modal, ModalFoot, Segmented } from "./common";
 
 /**
  * One machine: which projects it reads, whether it gets new ones, and in
@@ -32,6 +32,8 @@ export function MachineDialog({
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [news, setNews] = useState<boolean | undefined>(undefined);
   const [roles, setRoles] = useState<Record<string, boolean>>({});
+  // Changing the machine's role in several projects goes one by one.
+  const [done, setDone] = useState<{ n: number; of: number } | null>(null);
 
   const reads = (p: Project) => pending[p.vault_id] ?? (p.access ?? []).includes(m.id);
   const follows = (p: Project) => roles[p.vault_id] ?? (p.policy?.followers ?? []).includes(m.id);
@@ -62,18 +64,27 @@ export function MachineDialog({
       setConfirm(p);
       return;
     }
-    setConfirm(null);
-    run(p.vault_id, () => api.setAccess(p.vault_id, m.id, give), () => setPending((x) => ({ ...x, [p.vault_id]: give })));
+    if (give) setConfirm(null);
+    run(
+      p.vault_id,
+      () => api.setAccess(p.vault_id, m.id, give),
+      () => {
+        setConfirm(null);
+        setPending((x) => ({ ...x, [p.vault_id]: give }));
+      },
+    );
   };
 
-  const setRole = async (ps: Project[], follower: boolean) => {
+  const setRole = async (ps: Project[], follower: boolean, key = `role-${follower}`) => {
     const todo = ps.filter((p) => follows(p) !== follower && canSet(p, follower));
-    await run(`role-${follower}`, async () => {
-      for (const p of todo) {
+    await run(key, async () => {
+      for (const [n, p] of todo.entries()) {
+        if (todo.length > 1) setDone({ n, of: todo.length });
         await api.setFollower(p.vault_id, m.id, follower);
         setRoles((x) => ({ ...x, [p.vault_id]: follower }));
       }
     }, () => {});
+    setDone(null);
   };
   const injectOnly = m.self && status.mode === "inject";
 
@@ -123,13 +134,13 @@ export function MachineDialog({
               </span>
               <span className="machine-actions">
                 {following.length < readCount && read.some((p) => canSet(p, true)) && (
-                  <Button variant="ghost" onClick={() => setRole(read, true)} disabled={busy !== null}>
-                    {busy === "role-true" ? "Changing…" : "Make it a follower"}
+                  <Button variant="ghost" onClick={() => setRole(read, true)} disabled={busy !== null} busy={busy === "role-true"} busyLabel="Changing…">
+                    Make it a follower
                   </Button>
                 )}
                 {following.length > 0 && following.some((p) => canSet(p, false)) && (
-                  <Button variant="ghost" onClick={() => setRole(read, false)} disabled={busy !== null}>
-                    {busy === "role-false" ? "Changing…" : "Make it a source"}
+                  <Button variant="ghost" onClick={() => setRole(read, false)} disabled={busy !== null} busy={busy === "role-false"} busyLabel="Changing…">
+                    Make it a source
                   </Button>
                 )}
                 {blockedBy && m.self && (
@@ -146,6 +157,7 @@ export function MachineDialog({
             <Checkbox
               checked={getsNew}
               disabled={m.self || busy !== null}
+              busy={busy === "news"}
               label="Gets every new project"
               onChange={(on) => run("news", () => api.setNewProjects(m.id, on), () => setNews(on))}
             />
@@ -167,6 +179,7 @@ export function MachineDialog({
                   <Checkbox
                     checked={on}
                     disabled={m.self || busy !== null}
+                    busy={busy === p.vault_id && !on}
                     label={`${m.name} reads ${p.name}`}
                     onChange={(give) => toggle(p, give)}
                   />
@@ -188,20 +201,21 @@ export function MachineDialog({
                         { value: "follows", label: "follows" },
                       ]}
                       disabled={busy !== null || !canSet(p, !follows(p))}
+                      busy={busy === `role-${p.vault_id}` ? (follows(p) ? "sends" : "follows") : null}
                       title={!canSet(p, !follows(p)) ? "Only a machine that sends in this project can change this" : undefined}
-                      onChange={(v) => setRole([p], v === "follows")}
+                      onChange={(v) => setRole([p], v === "follows", `role-${p.vault_id}`)}
                     />
                   )}
                   {asking ? (
                     <span style={{ display: "flex", gap: 8 }}>
-                      <Button variant="ghost" onClick={() => setConfirm(null)}>Keep</Button>
-                      <Button variant="danger" onClick={() => toggle(p, false)} disabled={busy !== null}>
-                        {busy === p.vault_id ? "Changing the key…" : "Take it away"}
+                      <Button variant="ghost" onClick={() => setConfirm(null)} disabled={busy !== null}>Keep</Button>
+                      <Button variant="danger" onClick={() => toggle(p, false)} disabled={busy !== null} busy={busy === p.vault_id} busyLabel="Taking it away">
+                        Take it away
                       </Button>
                     </span>
                   ) : (
                     <span className="p-label">
-                      {busy === p.vault_id ? "…" : on ? <><StatusSquare tone="ok" /> reads it</> : "no access"}
+                      {busy === p.vault_id ? <Working label="giving it the key…" /> : on ? <><StatusSquare tone="ok" /> reads it</> : "no access"}
                     </span>
                   )}
                 </div>
@@ -212,17 +226,21 @@ export function MachineDialog({
         <ErrorLine error={error} />
       </div>
 
-      <div className="modal-foot">
-        {!m.self ? (
-          <button className="link danger-link" onClick={remove}>
-            Remove {m.name}…
-          </button>
-        ) : (
-          <span className="p-label">a machine can't take projects away from itself</span>
-        )}
-        <span style={{ flex: 1 }} />
+      <ModalFoot
+        working={done ? `changing project ${done.n + 1} of ${done.of}…` : !!confirm && busy === confirm.vault_id && `moving ${confirm.name} to a new key…`}
+        value={done ? done.n / done.of : undefined}
+        note={
+          !m.self ? (
+            <button className="link danger-link" onClick={remove} disabled={busy !== null}>
+              Remove {m.name}…
+            </button>
+          ) : (
+            "a machine can't take projects away from itself"
+          )
+        }
+      >
         <Button onClick={close}>Done</Button>
-      </div>
+      </ModalFoot>
     </Modal>
   );
 }

@@ -1,7 +1,7 @@
 import { Activity as ActivityIcon, Bot, ChevronsUpDown, Plus, Server, Settings as SettingsIcon, Users } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Logo, StatusSquare } from "@portal/ui";
-import { type ConflictRef, type Machine, type Model, type Project, useAppUpdate, useDaemon } from "./api";
+import { Bone, Logo, PortalLoader, Skeleton, StatusSquare, Waiting, usePending } from "@portal/ui";
+import { type ConflictRef, type Machine, type Model, type Project, isBuilt, useAppUpdate, useDaemon } from "./api";
 import { RemoveMachine } from "./screens/RemoveMachine";
 import { AgentsView } from "./screens/Agents";
 import { DeleteProject } from "./screens/DeleteProject";
@@ -10,7 +10,7 @@ import { NewSession } from "./screens/NewSession";
 import { AddMachine } from "./screens/AddMachine";
 import { ActivityView } from "./screens/Activity";
 import { ConflictDialog } from "./screens/Conflict";
-import { Fleet } from "./screens/Fleet";
+import { Fleet, FleetSkeleton } from "./screens/Fleet";
 import { NotRunning } from "./screens/NotRunning";
 import { Onboarding } from "./screens/Onboarding";
 import { ProjectView } from "./screens/Project";
@@ -66,13 +66,27 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  if (daemon.state === "loading") return <div className="window" />;
+  // A daemon that just started has no model until its first sync is through.
+  // (If it can't sync, that's as much as there is: the sidebar says why.)
+  const unbuilt = daemon.state === "up" && !isBuilt(daemon.model) && !daemon.status.offline;
+  // Until then it isn't known whether onboarding comes next, so the whole window waits.
+  const opening = usePending(daemon.state === "loading" || (unbuilt && !skipped));
+  const first = usePending(unbuilt);
+
   if (daemon.state === "down") return <NotRunning />;
+  if (daemon.state === "loading" || opening.on) {
+    return (
+      <div className="window">
+        <div className="titlebar" data-tauri-drag-region />
+        {opening.shown && <PortalLoader center label={daemon.state === "loading" ? "opening Portal…" : "syncing this machine for the first time…"} />}
+      </div>
+    );
+  }
 
   const { status } = daemon;
   const m = daemon.model;
   const projects = m.projects ?? [];
-  const firstRun = m.built && projects.length === 0 && !skipped;
+  const firstRun = isBuilt(m) && projects.length === 0 && !skipped;
 
   if (firstRun || overlay?.kind === "import") {
     return (
@@ -84,6 +98,7 @@ export function App() {
           setOverlay(null);
           refresh();
         }}
+        synced={refresh}
       />
     );
   }
@@ -94,13 +109,24 @@ export function App() {
     <div className="window">
       <div className="titlebar" data-tauri-drag-region />
       <div className="body">
-        <Sidebar model={m} route={route} go={setRoute} offline={!!status.offline} live={status.live} onImport={() => setOverlay({ kind: "import" })} />
+        <Sidebar
+          model={m}
+          route={route}
+          go={setRoute}
+          offline={!!status.offline}
+          live={status.live}
+          reconnecting={!!daemon.reconnecting}
+          loading={first}
+          onImport={() => setOverlay({ kind: "import" })}
+        />
         <main className="main">
-          {route.view === "fleet" && (
+          {first.on && route.view === "fleet" && <FleetSkeleton shown={first.shown} />}
+          {first.on && (route.view === "activity" || route.view === "team") && first.shown && <PortalLoader center label="syncing this machine…" />}
+          {!first.on && route.view === "fleet" && (
             <Fleet status={status} model={m} go={setRoute} open={setOverlay} refresh={refresh} />
           )}
-          {route.view === "activity" && <ActivityView status={status} model={m} />}
-          {route.view === "team" && <TeamView model={m} go={setRoute} />}
+          {!first.on && route.view === "activity" && <ActivityView status={status} model={m} />}
+          {!first.on && route.view === "team" && <TeamView model={m} go={setRoute} />}
           {route.view === "settings" && <SettingsView go={setRoute} />}
           {route.view === "agents" && <AgentsView model={m} status={status} newSession={() => setOverlay({ kind: "new-session" })} />}
           {route.view === "project" &&
@@ -146,10 +172,10 @@ export function App() {
         <DeleteProject
           project={overlay.project}
           close={() => setOverlay(null)}
-          deleted={() => {
+          deleted={async () => {
+            await refresh(); // the list is right before the dialog goes
             setOverlay(null);
             setRoute({ view: "fleet" });
-            refresh();
           }}
         />
       )}
@@ -157,6 +183,7 @@ export function App() {
       {overlay?.kind === "conflict" && (
         <ConflictDialog
           conflict={overlay.ref}
+          settled={refresh}
           close={() => {
             setOverlay(null);
             refresh();
@@ -179,8 +206,14 @@ function Sidebar({
   go,
   offline,
   live,
+  reconnecting,
+  loading,
   onImport,
 }: {
+  /** The daemon stopped answering a moment ago. */
+  reconnecting: boolean;
+  /** No model yet: the project list is on its way. */
+  loading: { on: boolean; shown: boolean };
   onImport: () => void;
   model: Model;
   route: Route;
@@ -221,7 +254,21 @@ function Sidebar({
           <Plus size={13} />
         </button>
       </div>
-      {projects.length === 0 && <div className="nav nav-muted">none yet</div>}
+      {loading.on ? (
+        <Skeleton label="Loading projects" shown={loading.shown}>
+          {[92, 116, 76].map((w, i) => (
+            <div key={w} className="nav nav-project nav-bone">
+              <Bone w={8} at={i} />
+              <span style={{ flex: 1 }}>
+                <Bone w={w} at={i + 1} />
+              </span>
+              <Bone w={8} at={i + 3} />
+            </div>
+          ))}
+        </Skeleton>
+      ) : (
+        projects.length === 0 && <div className="nav nav-muted">none yet</div>
+      )}
       {projects.map((p) => (
         <button
           key={p.vault_id}
@@ -245,8 +292,14 @@ function Sidebar({
       </button>
       <div className="p-hairline" />
       <div className="sidebar-status">
-        <StatusSquare tone={offline ? "warn" : "ok"} />
-        <span className="p-label">{offline ? "relay unreachable · cached" : live ? "end-to-end encrypted · live" : "end-to-end encrypted"}</span>
+        {reconnecting ? (
+          <Waiting label="reconnecting to Portal…" />
+        ) : (
+          <>
+            <StatusSquare tone={offline ? "warn" : "ok"} />
+            <span className="p-label">{offline ? "relay unreachable · cached" : live ? "end-to-end encrypted · live" : "end-to-end encrypted"}</span>
+          </>
+        )}
       </div>
     </aside>
   );

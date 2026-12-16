@@ -1,9 +1,9 @@
-import { Laptop, Plus, RefreshCw, Server, SlidersHorizontal } from "lucide-react";
+import { Laptop, Plus, Server, SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
-import { Button, SectionHeader, StatusSquare, type Tone } from "@portal/ui";
+import { Bone, Busy, Button, SectionHeader, Skeleton, StatusSquare, type Tone } from "@portal/ui";
 import type { Overlay, Route } from "../App";
 import { type Cell, type FileChange, type Model, type Status, ago, api, changeKeys, hasKit, machineOnline, machinesOf, plural, shortProject } from "../api";
-import { CommandBox, Stat, Topbar } from "./common";
+import { CommandBox, Stat, StatBone, SyncButton, Topbar } from "./common";
 
 const cellTone: Record<Cell["state"], Tone> = { synced: "ok", behind: "warn", conflict: "danger", none: "empty" };
 
@@ -18,7 +18,7 @@ export function Fleet({
   model: Model;
   go: (r: Route) => void;
   open: (o: Overlay) => void;
-  refresh: () => void;
+  refresh: () => Promise<void>;
 }) {
   const machines = machinesOf(model);
   const projects = model.projects ?? [];
@@ -47,9 +47,7 @@ export function Fleet({
   return (
     <>
       <Topbar crumbs={["personal", "fleet"]}>
-        <Button variant="ghost" icon={<RefreshCw size={13} />} onClick={refresh}>
-          Sync now
-        </Button>
+        <SyncButton sync={refresh} />
         <Button icon={<Plus size={14} />} onClick={() => open({ kind: "add-machine" })}>
           Add machine
         </Button>
@@ -178,6 +176,69 @@ export function Fleet({
   );
 }
 
+/** The fleet before the daemon's first sync: no telling how many machines or projects yet. */
+export function FleetSkeleton({ shown }: { shown: boolean }) {
+  return (
+    <>
+      <Topbar crumbs={["personal", "fleet"]} />
+      <div className="content">
+        <div className="heading">
+          <h1 className="p-title">Fleet</h1>
+          <p className="p-desc">Every machine your agents run on, and whether it matches the others.</p>
+        </div>
+        <Skeleton label="Loading machines and projects" shown={shown} className="skeleton-sections">
+          <div className="stats">
+            {["machines", "secrets", "last sync", "conflicts"].map((l, i) => (
+              <StatBone key={l} label={l} at={i * 2} note={[112, 92, 124, 60][i]} />
+            ))}
+          </div>
+          <section>
+            <SectionHeader index="01" tone="ok" title="Sync map" hint="projects × machines" />
+            <div className="syncmap" style={{ gridTemplateColumns: "minmax(200px, 1.4fr) repeat(2, minmax(120px, 1fr))" }}>
+              <div className="syncmap-head" />
+              {[84, 60].map((w, i) => (
+                <div key={w} className="syncmap-head syncmap-machine">
+                  <Bone w={w} at={i + 1} />
+                  <Bone w={w + 12} line={14} at={i + 2} />
+                </div>
+              ))}
+              {[100, 124, 88].map((w, r) => (
+                <Row key={w}>
+                  <div className="syncmap-project" style={{ cursor: "default" }}>
+                    <Bone w={w} at={r * 2} />
+                    <Bone w={116} line={14} at={r * 2 + 1} />
+                  </div>
+                  {[0, 1].map((c) => (
+                    <div key={c} className="syncmap-cell">
+                      <Bone w={16} rows={4} at={r * 2 + c + 2} />
+                    </div>
+                  ))}
+                </Row>
+              ))}
+            </div>
+          </section>
+          <section>
+            <SectionHeader index="02" tone="agent" title="Activity" />
+            <div className="rows">
+              {[148, 116, 172, 132].map((w, i) => (
+                <div key={w} className="row">
+                  <span className="row-time">
+                    <Bone w={20} at={i * 2} />
+                  </span>
+                  <Bone w={8} at={i * 2 + 1} />
+                  <Bone w={w} at={i * 2 + 1} />
+                  <span style={{ flex: 1 }} />
+                  <Bone w={76} at={i * 2 + 4} />
+                </div>
+              ))}
+            </div>
+          </section>
+        </Skeleton>
+      </div>
+    </>
+  );
+}
+
 function Row({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
@@ -250,8 +311,10 @@ export function ActivityList({ items, showProject = true, undone }: { items: Fil
               </span>
               <span style={{ flex: 1 }} />
               {!c.machine && !c.policy && (
-                <button className="link activity-undo" onClick={() => undo(c, id)} disabled={busy !== null} title="Take this change back, keeping later ones">
-                  {busy === id ? "Undoing…" : "Undo"}
+                <button className="link activity-undo" onClick={() => undo(c, id)} disabled={busy !== null} aria-busy={busy === id || undefined} title="Take this change back, keeping later ones">
+                  <Busy on={busy === id} label="Undoing…">
+                    Undo
+                  </Busy>
                 </button>
               )}
               <span className="p-label">{c.by}</span>

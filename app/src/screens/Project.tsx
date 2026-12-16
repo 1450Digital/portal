@@ -1,6 +1,6 @@
-import { FolderGit2, GitBranch, Lock, RefreshCw } from "lucide-react";
+import { FolderGit2, GitBranch, Lock } from "lucide-react";
 import { useState } from "react";
-import { Button, Chip, Mosaic, SectionHeader, StatusSquare, type Tone } from "@portal/ui";
+import { Busy, Button, Chip, Mosaic, Pixels, SectionHeader, StatusSquare, type Tone } from "@portal/ui";
 import type { Overlay } from "../App";
 import {
   type Checkout,
@@ -24,7 +24,7 @@ import {
   shortPath,
 } from "../api";
 import { ActivityList } from "./Fleet";
-import { Checkbox, CommandBox, Segmented, Topbar } from "./common";
+import { Checkbox, CommandBox, Segmented, SyncButton, Topbar } from "./common";
 
 type Tab = "secrets" | "files" | "machines" | "people" | "history";
 
@@ -49,7 +49,7 @@ export function ProjectView({
   model: Model;
   status: Status;
   open: (o: Overlay) => void;
-  refresh: () => void;
+  refresh: () => Promise<void>;
 }) {
   const [tab, setTab] = useState<Tab>("secrets");
   // The environment shown: at first the one this machine's checkout has.
@@ -80,18 +80,19 @@ export function ProjectView({
   const followers = pol?.followers ?? [];
   const settlers = pol?.settlers ?? [];
   const sources = machines.filter((m) => (access.length === 0 || access.includes(m.id)) && !followers.includes(m.id) && !m.kit);
-  const [ruleBusy, setRuleBusy] = useState(false);
+  // What is being changed to: "all", "chosen", or a machine's ID.
+  const [ruleBusy, setRuleBusy] = useState<string | null>(null);
   const [ruleError, setRuleError] = useState<string | null>(null);
-  const setSettlers = async (ids: string[]) => {
-    setRuleBusy(true);
+  const setSettlers = async (ids: string[], what: string) => {
+    setRuleBusy(what);
     setRuleError(null);
     try {
       await api.setSettlers(v.vault_id, ids);
-      refresh();
+      await refresh(); // busy until what's on screen is right, here and below
     } catch (e) {
       setRuleError(String(e instanceof Error ? e.message : e));
     } finally {
-      setRuleBusy(false);
+      setRuleBusy(null);
     }
   };
   const team = v.team;
@@ -107,7 +108,7 @@ export function ProjectView({
     setShareError(null);
     try {
       await api.share(v.vault_id);
-      refresh();
+      await refresh();
     } catch (e) {
       setShareError(String(e instanceof Error ? e.message : e));
     } finally {
@@ -130,7 +131,7 @@ export function ProjectView({
         if (!root) throw new Error(`${c.path} has no checkout on this machine`);
         await api.keep(root, c.path, [c.key], side === "keep");
       }
-      refresh();
+      await refresh();
     } catch (e) {
       setShareError(String(e instanceof Error ? e.message : e));
     } finally {
@@ -145,7 +146,7 @@ export function ProjectView({
     setKeepError(null);
     try {
       await api.keep(keepRoot, current.path, [k.key], keep);
-      refresh();
+      await refresh();
     } catch (e) {
       setKeepError(String(e instanceof Error ? e.message : e));
     } finally {
@@ -156,9 +157,7 @@ export function ProjectView({
   return (
     <>
       <Topbar crumbs={[projectTeam && (projectTeam.members.length > 0 || !projectTeam.mine) ? "team" : "personal", "projects", p.name, ...(hasEnvs ? [env] : [])]}>
-        <Button variant="ghost" icon={<RefreshCw size={13} />} onClick={refresh}>
-          Sync now
-        </Button>
+        <SyncButton sync={refresh} />
       </Topbar>
       <div className="content project">
         <div className="heading">
@@ -224,6 +223,7 @@ export function ProjectView({
         {clashes.map((c) => {
           const name = c.key || c.path;
           const busy = settling?.startsWith(`${c.path}:${c.key}:`) ?? false;
+          const doing = (side: string) => settling === `${c.path}:${c.key}:${side}`;
           return (
             <div key={`${c.path}:${c.key}:${c.machine ?? ""}`} className="banner banner-warn banner-share">
               <Chip tone="warn">changed by the team</Chip>
@@ -233,20 +233,20 @@ export function ProjectView({
               </span>
               {c.machine ? (
                 <>
-                  <Button variant="ghost" onClick={() => settle(c, "keep")} disabled={busy}>
+                  <Button variant="ghost" onClick={() => settle(c, "keep")} disabled={busy} busy={doing("keep")} busyLabel="Keeping…">
                     Keep mine
                   </Button>
-                  <Button variant="primary" onClick={() => settle(c, "drop")} disabled={busy}>
+                  <Button variant="primary" onClick={() => settle(c, "drop")} disabled={busy} busy={doing("drop")} busyLabel="Taking…">
                     Use theirs
                   </Button>
                 </>
               ) : (
                 <>
-                  <Button variant="ghost" onClick={() => settle(c, "theirs")} disabled={busy}>
+                  <Button variant="ghost" onClick={() => settle(c, "theirs")} disabled={busy} busy={doing("theirs")} busyLabel="Taking…">
                     Use theirs
                   </Button>
                   {team?.role !== "reader" && (
-                    <Button variant="primary" onClick={() => settle(c, "mine")} disabled={busy}>
+                    <Button variant="primary" onClick={() => settle(c, "mine")} disabled={busy} busy={doing("mine")} busyLabel="Sharing…">
                       Share mine
                     </Button>
                   )}
@@ -267,8 +267,8 @@ export function ProjectView({
             </span>
             <span style={{ flex: 1 }} />
             {team?.role !== "reader" && (
-              <Button variant="primary" onClick={share} disabled={sharing}>
-                {sharing ? "Sharing…" : "Share with the team"}
+              <Button variant="primary" onClick={share} busy={sharing} busyLabel="Sharing…">
+                Share with the team
               </Button>
             )}
           </div>
@@ -344,6 +344,7 @@ export function ProjectView({
                               <button
                                 className="link secret-action"
                                 disabled={keeping !== null}
+                                aria-busy={keeping === k.key || undefined}
                                 onClick={() => toggleKeep(k, !here)}
                                 title={
                                   here
@@ -351,7 +352,9 @@ export function ProjectView({
                                     : `Keep ${status.machine}'s current value for ${k.key}: other machines' changes leave it alone, and edits to it here stay here`
                                 }
                               >
-                                {keeping === k.key ? "…" : here ? "Use shared" : "Keep own"}
+                                <Busy on={keeping === k.key} label={here ? "Taking the shared value" : "Keeping this machine's value"}>
+                                  {here ? "Use shared" : "Keep own"}
+                                </Busy>
                               </button>
                             )}
                           </span>
@@ -418,9 +421,10 @@ export function ProjectView({
                       { value: "all", label: "every source" },
                       { value: "chosen", label: "only chosen" },
                     ]}
-                    disabled={!pol?.admin || ruleBusy}
+                    disabled={!pol?.admin || ruleBusy !== null}
+                    busy={ruleBusy === "all" || ruleBusy === "chosen" ? ruleBusy : null}
                     title={!pol?.admin ? "This machine follows here, so it can't change who settles" : undefined}
-                    onChange={(v) => setSettlers(v === "all" ? [] : [(sources.find((m) => m.self) ?? sources[0])?.id].filter((x): x is string => !!x))}
+                    onChange={(v) => setSettlers(v === "all" ? [] : [(sources.find((m) => m.self) ?? sources[0])?.id].filter((x): x is string => !!x), v)}
                   />
                   <span className="p-secondary rules-note">
                     {settlers.length === 0
@@ -439,10 +443,11 @@ export function ProjectView({
                             key={m.id}
                             className={on ? "kept-chip kept-chip-here chip-button" : "kept-chip chip-button"}
                             aria-pressed={on}
-                            disabled={!pol?.admin || ruleBusy || (on && settlers.length === 1)}
-                            onClick={() => setSettlers(on ? settlers.filter((x) => x !== m.id) : [...settlers, m.id])}
+                            disabled={!pol?.admin || ruleBusy !== null || (on && settlers.length === 1)}
+                            aria-busy={ruleBusy === m.id || undefined}
+                            onClick={() => setSettlers(on ? settlers.filter((x) => x !== m.id) : [...settlers, m.id], m.id)}
                           >
-                            {m.name}
+                            <Busy on={ruleBusy === m.id}>{m.name}</Busy>
                           </button>
                         );
                       })}
@@ -821,7 +826,7 @@ const errText = (e: unknown) => String(e instanceof Error ? e.message : e);
 
 /** The environment switcher, the branch rules, and adding an environment
  * (SYNC-RULES §4.10). */
-function Environments({ project: p, current, choose, refresh }: { project: Project; current: string; choose: (name: string) => void; refresh: () => void }) {
+function Environments({ project: p, current, choose, refresh }: { project: Project; current: string; choose: (name: string) => void; refresh: () => Promise<void> }) {
   const envs = p.envs!;
   const checkouts = p.checkouts ?? [];
   const [adding, setAdding] = useState(false);
@@ -833,7 +838,7 @@ function Environments({ project: p, current, choose, refresh }: { project: Proje
     setError(null);
     try {
       await fn();
-      refresh();
+      await refresh();
       return true;
     } catch (e) {
       setError(errText(e));
@@ -889,9 +894,10 @@ function Environments({ project: p, current, choose, refresh }: { project: Proje
                     aria-label={`Remove the rule for ${r.pattern}`}
                     title={`Checkouts on ${r.pattern} get development`}
                     disabled={busy !== null}
+                    aria-busy={busy === `unmap:${r.pattern}` || undefined}
                     onClick={() => run(`unmap:${r.pattern}`, () => api.envs({ vault_id: p.vault_id, action: "unmap", pattern: r.pattern }))}
                   >
-                    ×
+                    <Busy on={busy === `unmap:${r.pattern}`}>×</Busy>
                   </button>
                 )}
               </span>
@@ -950,7 +956,7 @@ const mirrorNote: Record<MirrorStatus["state"], { tone: Tone; text: string }> = 
 };
 
 /** Files every checkout also writes at other paths: one environment into several files. */
-function Mirrors({ project: p, files, refresh }: { project: Project; files: string[]; refresh: () => void }) {
+function Mirrors({ project: p, files, refresh }: { project: Project; files: string[]; refresh: () => Promise<void> }) {
   const envs = p.envs!;
   const here = (p.checkouts ?? []).flatMap((c) => c.mirrors ?? []);
   const [adding, setAdding] = useState(false);
@@ -964,7 +970,7 @@ function Mirrors({ project: p, files, refresh }: { project: Project; files: stri
     setError(null);
     try {
       await fn();
-      refresh();
+      await refresh();
       return true;
     } catch (e) {
       setError(errText(e));
@@ -1023,10 +1029,13 @@ function Mirrors({ project: p, files, refresh }: { project: Project; files: stri
                 <button
                   className="link danger-link"
                   disabled={busy !== null}
+                  aria-busy={busy === `rm:${m.to}` || undefined}
                   title="Checkouts delete it, unless it was edited there"
                   onClick={() => run(`rm:${m.to}`, () => api.envs({ vault_id: p.vault_id, action: "unmirror", to: m.to }))}
                 >
-                  {busy === `rm:${m.to}` ? "Removing…" : "Stop"}
+                  <Busy on={busy === `rm:${m.to}`} label="Removing…">
+                    Stop
+                  </Busy>
                 </button>
               )}
             </span>
@@ -1074,8 +1083,8 @@ function Mirrors({ project: p, files, refresh }: { project: Project; files: stri
           )}
           <p className="p-secondary envform-note">Portal writes it only where git ignores the path, and never over an edit made to it.</p>
           <div className="envform-row" style={{ marginLeft: 80 }}>
-            <Button variant="primary" onClick={submit} disabled={busy !== null || !to.trim() || !from}>
-              {busy === "add" ? "Adding…" : "Mirror"}
+            <Button variant="primary" onClick={submit} disabled={busy !== null || !to.trim() || !from} busy={busy === "add"} busyLabel="Adding…">
+              Mirror
             </Button>
             <Button variant="ghost" onClick={() => setAdding(false)} disabled={busy !== null}>
               Cancel
@@ -1121,8 +1130,8 @@ function MapBranch({ project: p, current, busy, run, close }: { project: Project
         <Button variant="ghost" onClick={close} disabled={busy}>
           Cancel
         </Button>
-        <Button variant="primary" onClick={submit} disabled={busy || !pattern.trim()}>
-          {busy ? "Mapping…" : "Map"}
+        <Button variant="primary" onClick={submit} disabled={!pattern.trim()} busy={busy} busyLabel="Mapping…">
+          Map
         </Button>
       </div>
     </div>
@@ -1208,8 +1217,8 @@ function AddEnv({ project: p, busy, run, close }: { project: Project; busy: bool
         <Button variant="ghost" onClick={() => close()} disabled={busy}>
           Cancel
         </Button>
-        <Button variant="primary" onClick={submit} disabled={busy || !valid}>
-          {busy ? "Making…" : `Make ${n || "environment"}`}
+        <Button variant="primary" onClick={submit} disabled={!valid} busy={busy} busyLabel="Making…">
+          Make {n || "environment"}
         </Button>
       </div>
     </div>
@@ -1217,24 +1226,24 @@ function AddEnv({ project: p, busy, run, close }: { project: Project; busy: bool
 }
 
 /** A checkout's branch and environment, and choosing to pin it. */
-function CheckoutEnv({ project: p, checkout: c, refresh }: { project: Project; checkout: Checkout; refresh: () => void }) {
+function CheckoutEnv({ project: p, checkout: c, refresh }: { project: Project; checkout: Checkout; refresh: () => Promise<void> }) {
   const envs = p.envs!;
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null); // the environment asked for; "" follows the branch
   const [error, setError] = useState<string | null>(null);
   const env = envOf(c);
   const restricted = envs.list.find((e) => e.name === env)?.restricted;
   const use = async (to: string) => {
-    setBusy(true);
+    setBusy(to);
     setError(null);
     try {
       await api.envs({ vault_id: p.vault_id, action: "use", root: c.root, env: to });
+      await refresh();
       setOpen(false);
-      refresh();
     } catch (e) {
       setError(errText(e));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
   const held = c.env_held && !c.env_held.startsWith("switching");
@@ -1244,7 +1253,12 @@ function CheckoutEnv({ project: p, checkout: c, refresh }: { project: Project; c
         <span className="p-label side-env-why">{c.env_pinned ? (c.branch ? `${c.branch} · pinned` : "pinned") : c.branch || c.env_why || "no branch"}</span>
         <span className="branchrule-arrow">→</span>
         <EnvTag name={env} restricted={restricted} />
-        {c.env_held?.startsWith("switching") && <span className="p-label">switching…</span>}
+        {c.env_held?.startsWith("switching") && (
+          <span className="side-env-switching" role="status">
+            <Pixels />
+            <span className="p-label">switching…</span>
+          </span>
+        )}
         <span style={{ flex: 1 }} />
         <button className="link side-env-change" onClick={() => setOpen(!open)} aria-expanded={open}>
           {open ? "Done" : "Change"}
@@ -1259,16 +1273,16 @@ function CheckoutEnv({ project: p, checkout: c, refresh }: { project: Project; c
       {c.error && <p className="p-label side-env-note side-env-held">{c.error}</p>}
       {open && (
         <div className="side-env-pick">
-          <button className={!c.env_pinned ? "kept-chip kept-chip-here chip-button" : "kept-chip chip-button"} disabled={busy} onClick={() => use("")} aria-pressed={!c.env_pinned}>
-            follow branch
+          <button className={!c.env_pinned ? "kept-chip kept-chip-here chip-button" : "kept-chip chip-button"} disabled={busy !== null} onClick={() => use("")} aria-pressed={!c.env_pinned}>
+            <Busy on={busy === ""}>follow branch</Busy>
           </button>
           {envs.list
             .filter((e) => !e.locked)
             .map((e) => {
               const on = !!c.env_pinned && env === e.name;
               return (
-                <button key={e.name} className={on ? "kept-chip kept-chip-here chip-button" : "kept-chip chip-button"} disabled={busy} onClick={() => use(e.name)} aria-pressed={on}>
-                  {e.name}
+                <button key={e.name} className={on ? "kept-chip kept-chip-here chip-button" : "kept-chip chip-button"} disabled={busy !== null} onClick={() => use(e.name)} aria-pressed={on}>
+                  <Busy on={busy === e.name}>{e.name}</Busy>
                 </button>
               );
             })}
@@ -1302,7 +1316,7 @@ function LockedEnv({ project: p, env: e }: { project: Project; env: EnvView }) {
 
 /** Who reads an environment: everyone in the project, or for a restricted
  * one the owner, the admins and those granted (SYNC-RULES §4.10). */
-function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: EnvView; refresh: () => void }) {
+function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: EnvView; refresh: () => Promise<void> }) {
   const envs = p.envs!;
   const team = p.team;
   const members = team?.members ?? [];
@@ -1317,8 +1331,8 @@ function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: Env
     setError(null);
     try {
       await fn();
+      await refresh();
       setConfirm(null);
-      refresh();
     } catch (err) {
       setError(errText(err));
     } finally {
@@ -1347,6 +1361,7 @@ function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: Env
               { value: "restricted", label: "admins and those granted" },
             ]}
             disabled={!runs || busy !== null}
+            busy={busy === "restrict" && !confirm ? (e.restricted ? "open" : "restricted") : null}
             title={!runs ? "The owner and the admins choose who reads it" : undefined}
             onChange={(val) => (val === "restricted" && shared ? setConfirm("restrict") : setRestricted(val === "restricted"))}
           />
@@ -1362,8 +1377,8 @@ function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: Env
               <Button variant="ghost" onClick={() => setConfirm(null)} disabled={busy !== null}>
                 Cancel
               </Button>
-              <Button variant="danger" onClick={() => setRestricted(true)} disabled={busy !== null}>
-                {busy ? "Restricting…" : `Restrict ${e.name}`}
+              <Button variant="danger" onClick={() => setRestricted(true)} disabled={busy !== null} busy={busy === "restrict"} busyLabel="Restricting…">
+                Restrict {e.name}
               </Button>
             </span>
           </div>
@@ -1419,6 +1434,8 @@ function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: Env
                       <Button
                         variant="danger"
                         disabled={busy !== null}
+                        busy={busy === r.account}
+                        busyLabel="Taking out…"
                         onClick={() =>
                           run(r.account, async () => {
                             const res = await api.envs({ vault_id: p.vault_id, action: "revoke", env: e.name, member: r.account });
@@ -1429,7 +1446,7 @@ function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: Env
                           })
                         }
                       >
-                        {busy === r.account ? "Taking out…" : `Take ${r.name} out`}
+                        Take {r.name} out
                       </Button>
                     </span>
                   ) : (
@@ -1460,11 +1477,23 @@ function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: Env
                     <span style={{ flex: 1 }} />
                     {runs && !m.service && (
                       <>
-                        <Button variant="ghost" disabled={busy !== null} onClick={() => run(m.account, () => api.envs({ vault_id: p.vault_id, action: "grant", env: e.name, member: m.account, role: "reader" }))}>
+                        <Button
+                          variant="ghost"
+                          disabled={busy !== null}
+                          busy={busy === `${m.account}:reader`}
+                          busyLabel="Granting…"
+                          onClick={() => run(`${m.account}:reader`, () => api.envs({ vault_id: p.vault_id, action: "grant", env: e.name, member: m.account, role: "reader" }))}
+                        >
                           Grant as reader
                         </Button>
                         {m.role === "writer" && (
-                          <Button variant="primary" disabled={busy !== null} onClick={() => run(m.account, () => api.envs({ vault_id: p.vault_id, action: "grant", env: e.name, member: m.account, role: "writer" }))}>
+                          <Button
+                            variant="primary"
+                            disabled={busy !== null}
+                            busy={busy === `${m.account}:writer`}
+                            busyLabel="Granting…"
+                            onClick={() => run(`${m.account}:writer`, () => api.envs({ vault_id: p.vault_id, action: "grant", env: e.name, member: m.account, role: "writer" }))}
+                          >
                             Grant as writer
                           </Button>
                         )}
@@ -1491,7 +1520,7 @@ function EnvPeople({ project: p, env: e, refresh }: { project: Project; env: Env
   );
 }
 
-function RemoveEnv({ project: p, env, done, refresh }: { project: Project; env: string; done: () => void; refresh: () => void }) {
+function RemoveEnv({ project: p, env, done, refresh }: { project: Project; env: string; done: () => void; refresh: () => Promise<void> }) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1500,8 +1529,8 @@ function RemoveEnv({ project: p, env, done, refresh }: { project: Project; env: 
     setError(null);
     try {
       await api.envs({ vault_id: p.vault_id, action: "remove", env });
+      await refresh();
       done();
-      refresh();
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -1515,8 +1544,8 @@ function RemoveEnv({ project: p, env, done, refresh }: { project: Project; env: 
           <Button variant="ghost" onClick={() => setConfirm(false)} disabled={busy}>
             Cancel
           </Button>
-          <Button variant="danger" onClick={remove} disabled={busy}>
-            {busy ? "Removing…" : `Remove ${env}`}
+          <Button variant="danger" onClick={remove} busy={busy} busyLabel="Removing…">
+            Remove {env}
           </Button>
         </span>
       ) : (

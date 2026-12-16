@@ -303,6 +303,13 @@ button {
 .checkbox:disabled {
   opacity: 0.35;
   cursor: default;
+  transition: opacity 0s var(--px-delay);
+}
+
+/* The box is 14px inside its border; the pixels are 12. */
+.checkbox-busy {
+  cursor: default;
+  color: var(--text);
 }
 
 .segmented {
@@ -1041,6 +1048,13 @@ button {
 .danger-link:disabled {
   opacity: 0.4;
   cursor: default;
+  transition: opacity 0s var(--px-delay);
+}
+
+/* The one whose action is running isn't dimmed: its pixels say so. */
+.danger-link[aria-busy="true"] {
+  opacity: 1;
+  text-decoration: none;
 }
 
 /* ---- project ---- */
@@ -1227,7 +1241,8 @@ button {
 }
 
 .secret-row:hover .secret-action,
-.secret-action:focus-visible {
+.secret-action:focus-visible,
+.secret-action[aria-busy="true"] {
   opacity: 1;
 }
 
@@ -1243,7 +1258,8 @@ button {
 }
 
 .activity-row:hover .activity-undo,
-.activity-undo:focus-visible {
+.activity-undo:focus-visible,
+.activity-undo[aria-busy="true"] {
   opacity: 1;
 }
 
@@ -1266,6 +1282,11 @@ button {
 
 .segmented[aria-disabled="true"] {
   opacity: 0.45;
+  transition: opacity 0s var(--px-delay);
+}
+
+.segmented[aria-busy="true"] .px-busy-work {
+  color: var(--text);
 }
 
 .segment:disabled {
@@ -1856,4 +1877,60 @@ button {
 
 .mirror-form {
   padding-left: 0;
+}
+
+/* ---- Loading: what the skeletons and bars need beyond ui/src/loaders.css ---- */
+.skeleton-sections,
+.skeleton-keys {
+  display: flex;
+  flex-direction: column;
+  gap: 28px; /* as .content */
+}
+
+.skeleton-keys {
+  gap: 22px; /* as .modal-body */
+}
+
+.nav-bone,
+.nav-bone:hover {
+  background: none;
+  cursor: default;
+}
+
+.side-bone,
+.side-bone:hover {
+  border-color: var(--line);
+  cursor: default;
+}
+
+.side-bone .side-value {
+  display: flex;
+}
+
+.side-each-note {
+  display: flex;
+  flex-direction: column;
+  padding-left: 22px;
+}
+
+.modal-foot {
+  position: relative;
+}
+
+.onboarding-progress {
+  flex: 1;
+  padding: 0 16px;
+}
+
+.modal-foot-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -1px;
+}
+
+.side-env-switching {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }

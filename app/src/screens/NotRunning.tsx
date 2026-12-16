@@ -1,7 +1,10 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { Button, Logo, StatusSquare } from "@portal/ui";
+import { Button, Logo, PortalLoader, Waiting, usePending } from "@portal/ui";
 import { type Setup, setup as loadSetup, startDaemon } from "../api";
 import { CommandBox, ErrorLine } from "./common";
+
+/** How long a started daemon gets to answer. */
+const START_WAIT = 20_000;
 
 /**
  * Shown while no daemon answers on this machine's socket. Polling continues,
@@ -12,7 +15,9 @@ import { CommandBox, ErrorLine } from "./common";
  * on an account, the app starts the daemon itself with the CLI it carries.
  */
 export function NotRunning() {
-  const [s, setS] = useState<Setup | null>(null);
+  // undefined: not known yet. Reading the terminal's PATH can take a few seconds.
+  const [s, setS] = useState<Setup | null | undefined>(undefined);
+  const asking = usePending(s === undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -21,7 +26,7 @@ export function NotRunning() {
     const poll = () =>
       loadSetup()
         .then((v) => alive && setS(v))
-        .catch(() => {});
+        .catch(() => alive && setS((v) => v ?? null));
     poll();
     const t = setInterval(poll, 3000);
     return () => {
@@ -43,6 +48,25 @@ export function NotRunning() {
       setBusy(false);
     }
   };
+
+  // Started, but it never answered: say so instead of starting forever.
+  useEffect(() => {
+    if (!busy) return;
+    const t = setTimeout(() => {
+      setBusy(false);
+      setError("Portal started, but isn't answering. portal doctor in a terminal says what's wrong.");
+    }, START_WAIT);
+    return () => clearTimeout(t);
+  }, [busy]);
+
+  if (s === undefined || asking.on) {
+    return (
+      <div className="window">
+        <div className="titlebar" data-tauri-drag-region />
+        {asking.shown && <PortalLoader center label="looking for Portal on this machine…" />}
+      </div>
+    );
+  }
 
   // Not on an account yet: the terminal does that part.
   if (s && !s.logged_in) {
@@ -68,7 +92,7 @@ export function NotRunning() {
   }
 
   return (
-    <Shell>
+    <Shell busy={busy}>
       <h1 className="p-title" style={{ fontSize: 36, lineHeight: "40px" }}>
         Portal isn't running on this machine
       </h1>
@@ -77,8 +101,8 @@ export function NotRunning() {
       </p>
       {canStart && (
         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 10 }}>
-          <Button onClick={start} disabled={busy}>
-            {busy ? "Starting…" : "Start Portal"}
+          <Button onClick={start} busy={busy} busyLabel="Starting…">
+            Start Portal
           </Button>
           <ErrorLine error={error} />
         </div>
@@ -99,28 +123,19 @@ export function NotRunning() {
           </>
         )}
       </div>
-      <Waiting label={busy ? "starting the daemon…" : "waiting for the daemon…"} />
+      {busy ? <span className="p-label">this takes a few seconds</span> : <Waiting label="waiting for the daemon…" />}
     </Shell>
   );
 }
 
-function Shell({ children }: { children: ReactNode }) {
+function Shell({ busy, children }: { busy?: boolean; children: ReactNode }) {
   return (
     <div className="window">
       <div className="titlebar" data-tauri-drag-region />
       <div className="notrunning">
-        <Logo size={28} />
+        {busy ? <PortalLoader size={30} /> : <Logo size={30} />}
         {children}
       </div>
-    </div>
-  );
-}
-
-function Waiting({ label }: { label: string }) {
-  return (
-    <div className="sidebar-status" style={{ padding: 0 }}>
-      <StatusSquare tone="empty" />
-      <span className="p-label">{label}</span>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, Chip, Logo, Mosaic, StatusSquare } from "@portal/ui";
+import { Bone, Button, Chip, Logo, Mosaic, Progress, Skeleton, StatusSquare, usePending } from "@portal/ui";
 import { type ImportCandidate, api, pickFolder, plural, shortPath, shortProject } from "../api";
 import { Checkbox, CommandBox, ErrorLine } from "./common";
 
@@ -11,8 +11,8 @@ const DEFAULT_ROOTS = "~/code, ~/Developer, ~/projects, ~/src and the like";
 
 const inApp = typeof window !== "undefined" && !!window.__TAURI_INTERNALS__;
 
-export function Onboarding({ onDone, relay }: { onDone: () => void; relay?: string }) {
-  const [files, setFiles] = useState<ImportCandidate[] | null>(null);
+export function Onboarding({ onDone, synced, relay }: { onDone: () => void; synced: () => Promise<void>; relay?: string }) {
+  const [found, setFiles] = useState<ImportCandidate[] | null>(null);
   const [roots, setRoots] = useState<string[]>([]);
   const [home, setHome] = useState<string | undefined>();
   const [chosen, setChosen] = useState<Set<string>>(new Set());
@@ -20,6 +20,10 @@ export function Onboarding({ onDone, relay }: { onDone: () => void; relay?: stri
   const [busy, setBusy] = useState(false);
   const [added, setAdded] = useState<string | null>(null); // the folder just chosen
   const [adding, setAdding] = useState(false);
+  const [picking, setPicking] = useState(false); // the folder panel is open
+  const scan = usePending(!found && !error);
+  const files = scan.on ? null : found;
+  const importing = usePending(busy);
 
   const show = (r: { files: ImportCandidate[] | null; roots: string[] | null; home: string }) => {
     const fs = r.files ?? [];
@@ -39,7 +43,9 @@ export function Onboarding({ onDone, relay }: { onDone: () => void; relay?: stri
 
   const addFolder = async () => {
     setError(null);
+    setPicking(true);
     const dir = await pickFolder().catch(() => null);
+    setPicking(false);
     if (!dir) return;
     setAdding(true);
     try {
@@ -62,6 +68,7 @@ export function Onboarding({ onDone, relay }: { onDone: () => void; relay?: stri
     setError(null);
     try {
       await api.import(picked.map((f) => ({ root: f.root, path: f.path })));
+      await synced(); // so the fleet has them when it opens
       onDone();
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
@@ -130,7 +137,7 @@ export function Onboarding({ onDone, relay }: { onDone: () => void; relay?: stri
               : roots.length
                 ? `Looked in ${where}.`
                 : `Portal looks in ${DEFAULT_ROOTS}, and this Mac has none of them.`}
-            {!empty && " Each file is matched to a project by its git remote and encrypted here before it leaves."}
+            {files !== null && !empty && " Each file is matched to a project by its git remote and encrypted here before it leaves."}
             {known > 0 && ` ${known} ${known === 1 ? "is" : "are"} on Portal already.`}
           </p>
         </div>
@@ -147,8 +154,8 @@ export function Onboarding({ onDone, relay }: { onDone: () => void; relay?: stri
             {inApp && (
               <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 8 }}>
                 <span className="p-label">projects somewhere else?</span>
-                <Button onClick={addFolder} disabled={adding}>
-                  {adding ? "Looking…" : "Choose a folder…"}
+                <Button onClick={addFolder} disabled={picking} busy={adding} busyLabel="Looking…">
+                  Choose a folder…
                 </Button>
                 <span className="p-label">Portal looks there now, and keeps watching it for new clones.</span>
               </div>
@@ -159,6 +166,8 @@ export function Onboarding({ onDone, relay }: { onDone: () => void; relay?: stri
             </div>
           </div>
         )}
+
+        {scan.on && <ImportSkeleton shown={scan.shown} />}
 
         {files && files.length > 0 && (
           <div className="table import">
@@ -219,24 +228,52 @@ export function Onboarding({ onDone, relay }: { onDone: () => void; relay?: stri
           </div>
         ) : (
           <div className="onboarding-foot">
-            <span className="p-label">
-              {plural(picked.length, "file")} · {plural(projects, "project")}
-            </span>
+            {files !== null && (
+              <span className="p-label">
+                {plural(picked.length, "file")} · {plural(projects, "project")}
+              </span>
+            )}
             {inApp && files !== null && (
-              <Button variant="ghost" onClick={addFolder} disabled={adding}>
-                {adding ? "Looking…" : "Add a folder…"}
+              <Button variant="ghost" onClick={addFolder} disabled={picking || busy} busy={adding} busyLabel="Looking…">
+                Add a folder…
               </Button>
             )}
-            <span style={{ flex: 1 }} />
-            <Button variant="ghost" onClick={onDone}>
+            <span className="onboarding-progress">
+              {importing.shown && <Progress label="Encrypting and sending" />}
+            </span>
+            <Button variant="ghost" onClick={onDone} disabled={busy}>
               Skip for now
             </Button>
-            <Button onClick={run} disabled={busy || picked.length === 0}>
-              {busy ? "Encrypting…" : "Import and encrypt"}
+            <Button onClick={run} disabled={picked.length === 0} busy={busy} busyLabel="Encrypting…">
+              Import and encrypt
             </Button>
           </div>
         )}
       </main>
     </div>
+  );
+}
+
+/** The table of env files while the folders are being looked through. */
+function ImportSkeleton({ shown }: { shown: boolean }) {
+  return (
+    <Skeleton label="Looking for env files" shown={shown} className="table import">
+      <div className="table-head">
+        <Bone w={16} rows={4} at={0} />
+        <Bone w={104} line={14} at={1} />
+        <span className="p-label">project</span>
+        <span className="p-label" style={{ textAlign: "right" }}>contents</span>
+      </div>
+      {[188, 232, 164, 208].map((w, i) => (
+        <div key={w} className="table-row">
+          <Bone w={16} rows={4} at={i * 2 + 1} />
+          <Bone w={w} at={i * 2 + 2} />
+          <Bone w={88} at={i * 2 + 3} />
+          <span style={{ textAlign: "right" }}>
+            <Bone w={40} at={i * 2 + 5} />
+          </span>
+        </div>
+      ))}
+    </Skeleton>
   );
 }

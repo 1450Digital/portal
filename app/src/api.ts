@@ -580,24 +580,61 @@ export async function startDaemon(): Promise<void> {
 export type Daemon =
   | { state: "loading" }
   | { state: "down" }
-  | { state: "up"; status: Status; model: Model; error?: string };
+  /** reconnecting: it stopped answering a moment ago, and this is the last it said. */
+  | { state: "up"; status: Status; model: Model; error?: string; reconnecting?: boolean };
 
-/** Polls the daemon. refresh() asks for a sync and polls right away. */
-export function useDaemon(every = 2000): [Daemon, () => void] {
+/** The daemon has no model until its first sync after it starts. */
+export function isBuilt(m: Model): boolean {
+  return !!m.built && !m.built.startsWith("0001");
+}
+
+/** How long a daemon that stopped answering may take to come back (an update
+ *  or a restart takes seconds) before the window says it isn't running. */
+const RECONNECT_FOR = 10_000;
+
+/** How long refresh() waits for the sync it asked for. */
+const SYNC_WAIT = 15_000;
+
+/**
+ * Polls the daemon. refresh() asks for a sync, and resolves once what's on
+ * screen includes it, so a control can stay busy until its change shows.
+ */
+export function useDaemon(every = 2000): [Daemon, () => Promise<void>] {
   const [d, setD] = useState<Daemon>({ state: "loading" });
   const tick = useRef<() => void>(() => {});
+  const waiting = useRef(new Set<{ since: number; done: () => void }>());
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout>;
+    let last: Extract<Daemon, { state: "up" }> | null = null;
+    let lostAt = 0;
     const poll = async () => {
       clearTimeout(timer);
       try {
         const [status, model] = await Promise.all([api.status(), api.model()]);
-        if (alive) setD({ state: "up", status, model });
+        if (!alive) return;
+        lostAt = 0;
+        // A daemon that just restarted has nothing yet: keep what's on screen.
+        const keep = last && !isBuilt(model) && !status.offline ? last.model : model;
+        last = { state: "up", status, model: keep };
+        setD(last);
+        for (const w of waiting.current) {
+          const synced = status.offline ? status.last_sync : model.built;
+          if (new Date(synced).getTime() >= w.since) w.done();
+        }
       } catch (e) {
-        if (alive) setD(e instanceof NotRunning ? { state: "down" } : (prev) => (prev.state === "up" ? { ...prev, error: String(e) } : { state: "down" }));
+        if (!alive) return;
+        if (!(e instanceof NotRunning)) {
+          setD((prev) => (prev.state === "up" ? { ...prev, error: String(e) } : { state: "down" }));
+        } else if (last && Date.now() - (lostAt ||= Date.now()) < RECONNECT_FOR) {
+          setD({ ...last, reconnecting: true });
+        } else {
+          last = null;
+          setD({ state: "down" });
+        }
       }
-      if (alive) timer = setTimeout(poll, every);
+      clearTimeout(timer);
+      timer = setTimeout(poll, lostAt || waiting.current.size ? Math.min(500, every) : every);
     };
     tick.current = poll;
     poll();
@@ -606,10 +643,24 @@ export function useDaemon(every = 2000): [Daemon, () => void] {
       clearTimeout(timer);
     };
   }, [every]);
-  const refresh = useCallback(() => {
-    api.sync().catch(() => {});
-    setTimeout(() => tick.current(), 600);
-  }, []);
+  const refresh = useCallback(
+    () =>
+      new Promise<void>((resolve) => {
+        const w = {
+          since: Date.now(),
+          done: () => {
+            clearTimeout(limit);
+            waiting.current.delete(w);
+            resolve();
+          },
+        };
+        const limit = setTimeout(w.done, SYNC_WAIT);
+        waiting.current.add(w);
+        api.sync().catch(w.done);
+        setTimeout(() => tick.current(), 250);
+      }),
+    [],
+  );
   return [d, refresh];
 }
 

@@ -1,8 +1,8 @@
 import { Laptop, Server } from "lucide-react";
 import { type FormEvent, useState } from "react";
-import { Button, Chip, Mosaic, StatusSquare } from "@portal/ui";
+import { Button, Chip, Mosaic, StatusSquare, Waiting, usePending } from "@portal/ui";
 import { type Model, type PairingRequest, type PairingResult, api, plural } from "../api";
-import { Checkbox, CommandBox, ErrorLine, Esc, Modal, Segmented } from "./common";
+import { Checkbox, CommandBox, ErrorLine, Esc, Modal, ModalFoot, Segmented } from "./common";
 
 export const INSTALL_URL = "https://github.com/1450Digital/portal/releases/latest/download/install.sh";
 
@@ -22,12 +22,15 @@ export function AddMachine({ model, relay, close }: { model: Model; relay: strin
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(() => new Set(projects.map((p) => p.vault_id)));
   const [mode, setMode] = useState<"files" | "inject">("files");
+  // Usually the other machine answers at once; after a moment, say who we wait for.
+  const calling = usePending(step.at === "waiting", { delay: 1500 });
 
   const normalized = code.trim().toLowerCase().replace(/\s+/g, "-");
   const command = `curl -fsSL ${INSTALL_URL} | sh -s -- --relay ${relay}`;
 
   const check = async (e: FormEvent) => {
     e.preventDefault();
+    if (step.at !== "code") return;
     if (!CODE.test(normalized)) {
       setError("Codes look like 7-guitar-ocean: a number and two words.");
       return;
@@ -144,8 +147,8 @@ export function AddMachine({ model, relay, close }: { model: Model; relay: strin
                   onChange={(e) => setCode(e.target.value)}
                   disabled={step.at === "waiting"}
                 />
-                <Button type="submit" variant="ghost" disabled={step.at === "waiting" || !code.trim()}>
-                  {step.at === "waiting" ? "Connecting…" : "Continue"}
+                <Button type="submit" variant="ghost" busy={step.at === "waiting"} busyLabel="Connecting" disabled={!code.trim()}>
+                  Continue
                 </Button>
               </form>
             )}
@@ -203,11 +206,20 @@ export function AddMachine({ model, relay, close }: { model: Model; relay: strin
         </div>
       )}
 
-      <div className="modal-foot">
-        <span className="p-label">
-          {step.at === "done" ? "approved · added to your device chain" : req ? `${plural(chosen.size, "project")} · ${plural(secrets, "secret")}` : "nothing decrypts there until you approve"}
-        </span>
-        <span style={{ flex: 1 }} />
+      <ModalFoot
+        working={step.at === "approving" && `giving ${step.req.name} its keys…`}
+        note={
+          step.at === "done" ? (
+            "approved · added to your device chain"
+          ) : req ? (
+            `${plural(chosen.size, "project")} · ${plural(secrets, "secret")}`
+          ) : calling.shown ? (
+            <Waiting label="waiting for the machine that shows this code…" />
+          ) : (
+            "nothing decrypts there until you approve"
+          )
+        }
+      >
         {step.at === "done" ? (
           <Button onClick={close}>Done</Button>
         ) : (
@@ -215,12 +227,12 @@ export function AddMachine({ model, relay, close }: { model: Model; relay: strin
             <Button variant="ghost" onClick={() => decide(false)}>
               Cancel
             </Button>
-            <Button onClick={() => decide(true)} disabled={step.at !== "review" || chosen.size === 0}>
-              {step.at === "approving" ? "Approving…" : req ? `Approve ${req.name}` : "Approve"}
+            <Button onClick={() => decide(true)} disabled={step.at !== "review" || chosen.size === 0} busy={step.at === "approving"} busyLabel="Approving…">
+              {req ? `Approve ${req.name}` : "Approve"}
             </Button>
           </>
         )}
-      </div>
+      </ModalFoot>
     </Modal>
   );
 }

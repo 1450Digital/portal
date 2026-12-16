@@ -2,7 +2,7 @@ import { Server } from "lucide-react";
 import { useState } from "react";
 import { Button, Chip, StatusSquare } from "@portal/ui";
 import { type Machine, type RevokeResult, api, plural, shortProject } from "../api";
-import { ErrorLine, Esc, Modal } from "./common";
+import { ErrorLine, Esc, Modal, ModalFoot } from "./common";
 
 /** Remove a machine: lost, sold, or compromised. */
 export function RemoveMachine({ machine, close }: { machine: Machine; close: () => void }) {
@@ -71,24 +71,21 @@ export function RemoveMachine({ machine, close }: { machine: Machine; close: () 
         <ErrorLine error={error} />
       </div>
 
-      <div className="modal-foot">
-        <span className="p-label">
-          {done
-            ? `${plural(done.rotated?.length ?? 0, "project")} on a new key`
-            : "to come back, it has to join again"}
-        </span>
-        <span style={{ flex: 1 }} />
+      <ModalFoot
+        working={busy && !done && "moving every project it read to a new key…"}
+        note={done ? `${plural(done.rotated?.length ?? 0, "project")} on a new key` : "to come back, it has to join again"}
+      >
         {done ? (
           <Button onClick={close}>Done</Button>
         ) : (
           <>
-            <Button variant="ghost" onClick={close}>Cancel</Button>
-            <Button variant="danger" onClick={remove} disabled={busy}>
-              {busy ? "Removing…" : "Remove machine"}
+            <Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button>
+            <Button variant="danger" onClick={remove} busy={busy} busyLabel="Removing…">
+              Remove machine
             </Button>
           </>
         )}
-      </div>
+      </ModalFoot>
     </Modal>
   );
 }

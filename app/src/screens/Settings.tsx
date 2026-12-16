@@ -1,8 +1,8 @@
 import { FolderPlus } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { Button, Chip, SectionHeader, StatusSquare } from "@portal/ui";
+import { Bone, Busy, Button, Chip, SectionHeader, Skeleton, StatusSquare, usePending } from "@portal/ui";
 import type { Route } from "../App";
-import { type Settings, type SettingsUpdate, ago, api, installAppUpdate, pickFolder, plural, tilde, useAppUpdate } from "../api";
+import { NotRunning, type Settings, type SettingsUpdate, ago, api, installAppUpdate, pickFolder, plural, tilde, useAppUpdate } from "../api";
 import { Checkbox, CommandBox, Segmented, Topbar } from "./common";
 
 const errText = (e: unknown) => String(e instanceof Error ? e.message : e);
@@ -16,9 +16,11 @@ export function SettingsView({ go }: { go: (r: Route) => void }) {
       setS(await api.settings());
       setLoadError(null);
     } catch (e) {
-      setLoadError(errText(e));
+      // The window says when the daemon is away; what's here stays meanwhile.
+      if (!(e instanceof NotRunning)) setLoadError(errText(e));
     }
   }, []);
+  const loading = usePending(!s && !loadError);
   useEffect(() => {
     load();
     const t = setInterval(load, 5000);
@@ -34,8 +36,8 @@ export function SettingsView({ go }: { go: (r: Route) => void }) {
           <p className="p-desc">This machine, your account, updates and the background service. Secrets never appear here.</p>
         </div>
         {loadError && <p className="p-secondary" style={{ color: "var(--danger)" }}>{loadError}</p>}
-        {!s && !loadError && <p className="p-label">reading this machine's settings…</p>}
-        {s && (
+        {loading.on && <SettingsSkeleton shown={loading.shown} />}
+        {s && !loading.on && (
           <>
             <Machine s={s} reload={load} />
             <Account s={s} go={go} />
@@ -63,6 +65,33 @@ export function SettingsView({ go }: { go: (r: Route) => void }) {
   );
 }
 
+/** Each section with its rows' labels; what the daemon has to say comes after. */
+function SettingsSkeleton({ shown }: { shown: boolean }) {
+  const sections: { title: string; hint?: string; rows: [label: string, width: number, note?: number][] }[] = [
+    { title: "This machine", rows: [["name", 148], ["mode", 40, 420], ["edits made here", 396], ["new projects", 364], ["machine key", 180]] },
+    { title: "Account", rows: [["account", 116], ["relay", 196], ["machines", 132], ["recovery kit", 40, 380]] },
+    { title: "Updates", rows: [["version", 108, 160], ["automatic", 400]] },
+    { title: "Background", rows: [["daemon", 56, 340], ["binary", 260], ["shell hook", 52, 360]] },
+  ];
+  return (
+    <Skeleton label="Reading this machine's settings" shown={shown} className="skeleton-sections">
+      {sections.map((sec, i) => (
+        <section key={sec.title}>
+          <SectionHeader index={`0${i + 1}`} tone="brand" title={sec.title} />
+          <div className="settings-rows">
+            {sec.rows.map(([label, width, note], j) => (
+              <Row key={label} label={label}>
+                <Bone w={width} at={i * 4 + j} />
+                {note && <Bone w={note} at={i * 4 + j + 1} />}
+              </Row>
+            ))}
+          </div>
+        </section>
+      ))}
+    </Skeleton>
+  );
+}
+
 function Row({ label, children, action }: { label: string; children: ReactNode; action?: ReactNode }) {
   return (
     <div className="settings-row">
@@ -73,7 +102,7 @@ function Row({ label, children, action }: { label: string; children: ReactNode; 
   );
 }
 
-function useAction(reload: () => void): [string | null, string | null, (key: string, fn: () => Promise<unknown>) => Promise<boolean>] {
+function useAction(reload: () => void | Promise<void>): [string | null, string | null, (key: string, fn: () => Promise<unknown>) => Promise<boolean>] {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const run = async (key: string, fn: () => Promise<unknown>) => {
@@ -81,7 +110,7 @@ function useAction(reload: () => void): [string | null, string | null, (key: str
     setError(null);
     try {
       await fn();
-      reload();
+      await reload(); // busy until what's on screen is right
       return true;
     } catch (e) {
       setError(errText(e));
@@ -93,7 +122,7 @@ function useAction(reload: () => void): [string | null, string | null, (key: str
   return [busy, error, run];
 }
 
-function Machine({ s, reload }: { s: Settings; reload: () => void }) {
+function Machine({ s, reload }: { s: Settings; reload: () => Promise<void> }) {
   const m = s.machine;
   const [busy, error, run] = useAction(reload);
   const [confirm, setConfirm] = useState(false);
@@ -128,6 +157,7 @@ function Machine({ s, reload }: { s: Settings; reload: () => void }) {
                   { value: "follower", label: "wait for push" },
                 ]}
                 disabled={busy !== null || (role === "follower" && follows)}
+                busy={busy === "role" && !confirm ? "source" : null}
                 title={role === "follower" && follows ? "A follower can't make itself a source: do it from a machine that sends" : undefined}
                 onChange={(v) => (v === "follower" ? setConfirm(true) : run("role", () => api.changeSettings({ role: "source" })))}
               />
@@ -154,11 +184,13 @@ function Machine({ s, reload }: { s: Settings; reload: () => void }) {
               <Button
                 variant="primary"
                 disabled={busy !== null}
+                busy={busy === "role"}
+                busyLabel="Changing…"
                 onClick={async () => {
                   if (await run("role", () => api.changeSettings({ role: "follower" }))) setConfirm(false);
                 }}
               >
-                {busy === "role" ? "Changing…" : "Make it a follower"}
+                Make it a follower
               </Button>
             </span>
           </Row>
@@ -169,6 +201,7 @@ function Machine({ s, reload }: { s: Settings; reload: () => void }) {
             <Checkbox
               checked={m.new_projects}
               disabled={busy !== null}
+              busy={busy === "new"}
               label="Gets every new project"
               onChange={(on) => run("new", () => api.setNewProjects(m.id, on))}
             />
@@ -385,6 +418,7 @@ function Service({ s }: { s: Settings }) {
 function Folders({ s, reload }: { s: Settings; reload: () => void }) {
   const [busy, error, run] = useAction(reload);
   const [typed, setTyped] = useState("");
+  const [picking, setPicking] = useState(false); // the folder panel is open
   const inApp = typeof window !== "undefined" && !!window.__TAURI_INTERNALS__;
   const add = async (path: string) => {
     if (await run("add", () => api.addRoot(path))) setTyped("");
@@ -403,8 +437,10 @@ function Folders({ s, reload }: { s: Settings; reload: () => void }) {
             key={r}
             label="watched"
             action={
-              <button className="link danger-link" disabled={busy !== null} onClick={() => run(r, () => api.removeRoot(r))}>
-                {busy === r ? "Removing…" : "Stop watching"}
+              <button className="link danger-link" disabled={busy !== null} aria-busy={busy === r || undefined} onClick={() => run(r, () => api.removeRoot(r))}>
+                <Busy on={busy === r} label="Removing…">
+                  Stop watching
+                </Busy>
               </button>
             }
           >
@@ -420,16 +456,20 @@ function Folders({ s, reload }: { s: Settings; reload: () => void }) {
               <Button
                 variant="ghost"
                 icon={<FolderPlus size={13} />}
-                disabled={busy !== null}
+                disabled={busy !== null || picking}
+                busy={busy === "add"}
+                busyLabel="Looking for clones…"
                 onClick={async () => {
-                  const p = await pickFolder();
+                  setPicking(true);
+                  const p = await pickFolder().catch(() => null);
+                  setPicking(false);
                   if (p) add(p);
                 }}
               >
                 Watch a folder…
               </Button>
             ) : (
-              <Button variant="ghost" disabled={busy !== null || !typed.trim()} onClick={() => add(typed.trim())}>
+              <Button variant="ghost" disabled={busy !== null || !typed.trim()} busy={busy === "add"} busyLabel="Looking for clones…" onClick={() => add(typed.trim())}>
                 Watch
               </Button>
             )
