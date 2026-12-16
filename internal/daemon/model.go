@@ -17,14 +17,14 @@ import (
 // Model is everything the desktop app shows, rebuilt on every sync and
 // served from memory. Key names and masked values only: never a secret.
 type Model struct {
-	Built     time.Time     `json:"built"`
-	Me        string        `json:"me"`
-	Machines  []Machine     `json:"machines"`
-	Projects  []Project     `json:"projects"`
-	Teams     []Team        `json:"teams"` // the teams this account is in
+	Built    time.Time `json:"built"`
+	Me       string    `json:"me"`
+	Machines []Machine `json:"machines"`
+	Projects []Project `json:"projects"`
+	Teams    []Team    `json:"teams"` // the teams this account is in
 	// Person is what this person is called, as far as the machine knows
 	// (git's user.name): what the app suggests when a team will see it.
-	Person string `json:"person,omitempty"`
+	Person    string        `json:"person,omitempty"`
 	Conflicts []ConflictRef `json:"conflicts"`
 	History   []Event       `json:"history"` // newest first, across projects
 }
