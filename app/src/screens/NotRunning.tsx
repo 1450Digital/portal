@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { Button, Logo, StatusSquare } from "@portal/ui";
 import { type Setup, setup as loadSetup, startDaemon } from "../api";
+import { AppUpdateLine } from "./AppUpdateLine";
 import { CommandBox, ErrorLine } from "./common";
 
 /**
@@ -111,6 +112,7 @@ function Shell({ children }: { children: ReactNode }) {
       <div className="notrunning">
         <Logo size={28} />
         {children}
+        <AppUpdateLine />
       </div>
     </div>
   );

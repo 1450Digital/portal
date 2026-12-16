@@ -1,6 +1,7 @@
 // The daemon's LocalAPI, typed. Mirrors internal/daemon (model.go, actions.go)
 // and engine (FileStatus, ConflictView). Key names and masked values only.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { AppUpdate } from "./updates";
 
 export type FileState = "synced" | "modified" | "behind" | "diverged" | "conflict" | "not pulled" | "missing";
 
@@ -541,34 +542,50 @@ export async function pickFolder(): Promise<string | null> {
   return (await invoke("pick_folder")) as string | null;
 }
 
-/** A newer signed release of the app waiting to install (the app only). */
-export async function appUpdate(): Promise<string | null> {
-  if (!inApp) return null;
+// The app updater's state: one copy for every screen. The app sends each
+// change as it happens, so a release shows everywhere the moment it's found.
+let appUpdate: AppUpdate | null = null;
+const updateWatchers = new Set<() => void>();
+let watchingUpdates = false;
+
+function setAppUpdate(u: AppUpdate) {
+  if (appUpdate && u.rev < appUpdate.rev) return;
+  appUpdate = u;
+  updateWatchers.forEach((f) => f());
+}
+
+async function startWatchingUpdates() {
+  if (!inApp || watchingUpdates) return;
+  watchingUpdates = true;
+  const { listen } = await import("@tauri-apps/api/event");
+  await listen<AppUpdate>("app-update", (e) => setAppUpdate(e.payload));
   const { invoke } = await import("@tauri-apps/api/core");
-  return ((await invoke("app_update")) as string | null) ?? null;
+  setAppUpdate((await invoke("app_update")) as AppUpdate);
 }
 
-/** The app update waiting to install, rechecked every ten minutes (the app
- *  itself checks the releases every six hours). */
-export function useAppUpdate(): string | null {
-  const [waiting, setWaiting] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    const look = () => appUpdate().then((v) => live && setWaiting(v), () => {});
-    look();
-    const t = setInterval(look, 10 * 60 * 1000);
-    return () => {
-      live = false;
-      clearInterval(t);
-    };
-  }, []);
-  return waiting;
+function watchAppUpdate(f: () => void) {
+  updateWatchers.add(f);
+  startWatchingUpdates().catch(() => (watchingUpdates = false));
+  return () => {
+    updateWatchers.delete(f);
+  };
 }
 
-/** Installs the waiting app update; the app relaunches when it's done. */
+/** Updates of the app itself, as they happen; null outside the app. */
+export function useAppUpdate(): AppUpdate | null {
+  return useSyncExternalStore(watchAppUpdate, () => appUpdate);
+}
+
+/** Has the app look for its newest release now. Why that failed is in its state. */
+export async function checkAppUpdate(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  setAppUpdate((await invoke("check_app_update")) as AppUpdate);
+}
+
+/** Installs the app's newest release; the app relaunches when it's done. Why that failed is in its state. */
 export async function installAppUpdate(): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("install_app_update");
+  await invoke("install_app_update").catch(() => {});
 }
 
 /** Installs and starts the daemon service with the CLI inside the app. */

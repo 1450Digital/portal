@@ -6,6 +6,7 @@ mod cli;
 mod daemon;
 mod updates;
 
+use std::sync::{mpsc, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -73,17 +74,23 @@ async fn pick_folder(app: AppHandle) -> Option<String> {
     .flatten()
 }
 
-/// A newer signed release of the app, found by the six-hourly check: the
-/// window shows it too, not only the tray menu.
+/// Where app updates are: the release that waits, and an install under way.
+/// Every change after that reaches the window as an "app-update" event.
 #[tauri::command]
-fn app_update() -> Option<String> {
-    updates::waiting()
+fn app_update() -> Value {
+    updates::view()
 }
 
-/// Installs the waiting app update and relaunches.
+/// Asks for the newest release of the app now.
+#[tauri::command]
+async fn check_app_update(app: AppHandle) -> Value {
+    updates::check(&app).await
+}
+
+/// Installs the newest release of the app and relaunches.
 #[tauri::command]
 async fn install_app_update(app: AppHandle) -> Result<(), String> {
-    updates::install_now(&app).await
+    updates::install(&app).await
 }
 
 /// Starts the daemon as a login service, with the CLI inside the app.
@@ -154,6 +161,7 @@ fn chrono_lite(t: &str) -> Result<i64, ()> {
     Ok(secs)
 }
 
+#[derive(Clone)]
 struct TrayView {
     header: String,
     machines: Vec<String>,
@@ -328,8 +336,8 @@ fn tray_menu(app: &AppHandle, v: &TrayView) -> tauri::Result<Menu<tauri::Wry>> {
     if let Some(c) = &v.conflict {
         menu.append(&MenuItem::with_id(app, "resolve", c, true, None::<&str>)?)?;
     }
-    if let Some(u) = updates::label() {
-        menu.append(&MenuItem::with_id(app, "update", u, true, None::<&str>)?)?;
+    if let Some((u, enabled)) = updates::tray() {
+        menu.append(&MenuItem::with_id(app, "update", u, enabled, None::<&str>)?)?;
     }
     menu.append(&MenuItem::with_id(
         app,
@@ -356,13 +364,25 @@ fn tray_menu(app: &AppHandle, v: &TrayView) -> tauri::Result<Menu<tauri::Wry>> {
     Ok(menu)
 }
 
+static REDRAW: OnceLock<mpsc::Sender<()>> = OnceLock::new();
+
+/// Has the tray show what changed in the app itself now, not at its next look
+/// at the daemon.
+fn redraw_tray() {
+    if let Some(tx) = REDRAW.get() {
+        let _ = tx.send(());
+    }
+}
+
 /// Refreshes the tray every few seconds, rebuilding the menu only when what
 /// it shows changes (rebuilding closes an open menu on macOS).
 fn watch_tray(app: AppHandle) {
+    let (tx, redraw) = mpsc::channel();
+    let _ = REDRAW.set(tx);
     std::thread::spawn(move || {
         let mut last = String::new();
+        let mut v = tray_view();
         loop {
-            let v = tray_view();
             // Times tick every second; compare without them so an open menu
             // isn't rebuilt under the cursor more than every 30s.
             let sig = format!(
@@ -371,7 +391,7 @@ fn watch_tray(app: AppHandle) {
                 v.machines.join(","),
                 v.conflict,
                 v.recent.len(),
-                updates::label()
+                updates::tray()
             );
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -380,7 +400,7 @@ fn watch_tray(app: AppHandle) {
             let sig = format!("{sig}|{stamp}");
             if sig != last {
                 last = sig;
-                let handle = app.clone();
+                let (handle, v) = (app.clone(), v.clone());
                 let _ = app.run_on_main_thread(move || {
                     if let (Some(tray), Ok(menu)) =
                         (handle.tray_by_id("portal"), tray_menu(&handle, &v))
@@ -390,7 +410,9 @@ fn watch_tray(app: AppHandle) {
                     }
                 });
             }
-            std::thread::sleep(Duration::from_secs(3));
+            if redraw.recv_timeout(Duration::from_secs(3)).is_err() {
+                v = tray_view();
+            }
         }
     });
 }
@@ -405,6 +427,7 @@ pub fn run() {
             start_daemon,
             pick_folder,
             app_update,
+            check_app_update,
             install_app_update
         ])
         .setup(|app| {
@@ -431,7 +454,13 @@ pub fn run() {
                         show_main_window(app);
                         let _ = app.emit("navigate", "conflict");
                     }
-                    "update" => updates::install(app),
+                    "update" => {
+                        // Settings shows how it goes, and why it failed.
+                        show_main_window(app);
+                        let _ = app.emit("navigate", "updates");
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move { updates::install(&app).await });
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 });

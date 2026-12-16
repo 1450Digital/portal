@@ -1,14 +1,27 @@
 import { FolderPlus } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Button, Chip, SectionHeader, StatusSquare } from "@portal/ui";
 import type { Route } from "../App";
-import { type Settings, type SettingsUpdate, ago, api, installAppUpdate, pickFolder, plural, tilde, useAppUpdate } from "../api";
+import {
+  type Settings,
+  type SettingsUpdate,
+  ago,
+  api,
+  checkAppUpdate,
+  installAppUpdate,
+  pickFolder,
+  plural,
+  startDaemon,
+  tilde,
+  useAppUpdate,
+} from "../api";
+import { type UpdateView, appUpdateView, plain } from "../updates";
 import { Checkbox, CommandBox, Segmented, Topbar } from "./common";
 
 const errText = (e: unknown) => String(e instanceof Error ? e.message : e);
 
 /** This machine, the account, updates and the background service. */
-export function SettingsView({ go }: { go: (r: Route) => void }) {
+export function SettingsView({ route, go }: { route: Route; go: (r: Route) => void }) {
   const [s, setS] = useState<Settings | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const load = useCallback(async () => {
@@ -25,6 +38,13 @@ export function SettingsView({ go }: { go: (r: Route) => void }) {
     return () => clearInterval(t);
   }, [load]);
 
+  // The update mark and the tray lead to Updates, which is down the page.
+  const updates = useRef<HTMLDivElement>(null);
+  const loaded = s !== null;
+  useEffect(() => {
+    if (loaded && route.view === "settings" && route.at === "updates") updates.current?.scrollIntoView({ block: "center" });
+  }, [loaded, route]);
+
   return (
     <>
       <Topbar crumbs={["personal", "settings"]} />
@@ -39,7 +59,9 @@ export function SettingsView({ go }: { go: (r: Route) => void }) {
           <>
             <Machine s={s} reload={load} />
             <Account s={s} go={go} />
-            <Updates s={s} reload={load} />
+            <div ref={updates}>
+              <Updates s={s} reload={load} />
+            </div>
             <Service s={s} />
             <Folders s={s} reload={load} />
             <section>
@@ -258,34 +280,54 @@ const managedNote: Record<NonNullable<SettingsUpdate["managed"]>, string> = {
 };
 
 function Updates({ s, reload }: { s: Settings; reload: () => void }) {
-  const [upd, setUpd] = useState<SettingsUpdate | null>(null);
   const [busy, error, run] = useAction(reload);
-  const u = { ...s.update, ...(upd ?? {}) };
-  const appWaiting = useAppUpdate();
-  const forApp = u.managed === "app";
-  const installed = busy === null && upd && !upd.error && u.newer === false && upd.latest && upd.version !== s.update.version;
+  const u = s.update;
+  // The version a release was just installed over: the daemon is restarting
+  // until it reports another one.
+  const [replaced, setReplaced] = useState<string | null>(null);
+  const installed = replaced === u.version;
+  const app = useAppUpdate();
+  // The app installs its updates, the daemon's included when it came with
+  // the app. Otherwise the two update on their own, a row each.
+  const together = u.managed === "app";
+  const view = app && appUpdateView(app, together ? u : null);
+  const both = together && view;
+  const ownError = !both && u.error ? `Couldn't check: ${u.error}` : null;
+  const check = async () => {
+    if (!both) return api.checkUpdate();
+    const [, daemon] = await Promise.allSettled([checkAppUpdate(), api.checkUpdate()]);
+    // Only a development build needs the daemon's answer: the updater's counts.
+    if (daemon.status === "rejected" && !app?.release) throw daemon.reason;
+  };
   return (
     <section>
-      <SectionHeader index="03" tone={u.newer || (forApp && appWaiting) ? "warn" : "brand"} title="Updates" />
+      <SectionHeader index="03" tone={(!together && u.newer) || view?.chip || view?.action ? "warn" : "brand"} title="Updates" />
       <div className="settings-rows">
         <Row
           label="version"
           action={
             u.managed !== "dev" && (
               <>
-                {forApp && appWaiting && (
-                  <Button variant="primary" disabled={busy !== null} onClick={() => run("app", installAppUpdate)}>
-                    {busy === "app" ? "Updating… Portal will reopen" : `Update Portal to ${appWaiting}`}
+                {both && <AppUpdateButton view={view} busy={busy} run={run} />}
+                {u.newer && !u.managed && !installed && (
+                  <Button
+                    variant="primary"
+                    disabled={busy !== null}
+                    onClick={() =>
+                      run("install", async () => {
+                        await api.checkUpdate(true);
+                        setReplaced(u.version);
+                      })
+                    }
+                  >
+                    {busy === "install" ? "Installing…" : `Install ${plain(u.latest ?? "")}`}
                   </Button>
                 )}
-                {u.newer && !u.managed && (
-                  <Button variant="primary" disabled={busy !== null} onClick={() => run("install", async () => setUpd(await api.checkUpdate(true)))}>
-                    {busy === "install" ? "Installing…" : `Install ${u.latest}`}
+                {!(both && view.busy) && (
+                  <Button variant="ghost" disabled={busy !== null} onClick={() => run("check", check)}>
+                    {busy === "check" ? "Checking…" : "Check now"}
                   </Button>
                 )}
-                <Button variant="ghost" disabled={busy !== null} onClick={() => run("check", async () => setUpd(await api.checkUpdate()))}>
-                  {busy === "check" ? "Checking…" : "Check now"}
-                </Button>
               </>
             )
           }
@@ -293,15 +335,36 @@ function Updates({ s, reload }: { s: Settings; reload: () => void }) {
           <span className="p-mono" style={{ color: "var(--text)" }}>
             portal {u.version}
           </span>
-          {forApp && appWaiting ? (
-            <Chip tone="warn">{appWaiting} is ready</Chip>
+          {both ? (
+            <AppUpdateState view={view} checked={app.checked} />
+          ) : installed ? (
+            <span className="p-secondary">Installed {plain(u.latest ?? "")}: the daemon is restarting.</span>
           ) : u.newer ? (
-            <Chip tone="warn">{u.latest} is out</Chip>
+            <Chip tone="warn">{plain(u.latest ?? "")} is out</Chip>
           ) : u.latest ? (
             <span className="p-label">the newest release{u.checked ? ` · checked ${ago(u.checked)} ago` : ""}</span>
           ) : null}
-          {installed && <span className="p-secondary">Installed: the daemon is restarting.</span>}
         </Row>
+        {app?.release && view && !together && (
+          <Row
+            label="app"
+            action={
+              <>
+                <AppUpdateButton view={view} busy={busy} run={run} />
+                {!view.busy && (
+                  <Button variant="ghost" disabled={busy !== null} onClick={() => run("check-app", checkAppUpdate)}>
+                    {busy === "check-app" ? "Checking…" : "Check now"}
+                  </Button>
+                )}
+              </>
+            }
+          >
+            <span className="p-mono" style={{ color: "var(--text)" }}>
+              Portal.app {app.version}
+            </span>
+            <AppUpdateState view={view} checked={app.checked} />
+          </Row>
+        )}
         <Row
           label="automatic"
           action={
@@ -314,16 +377,53 @@ function Updates({ s, reload }: { s: Settings; reload: () => void }) {
           }
         >
           <span className="p-secondary settings-note">
-            {u.managed
-              ? managedNote[u.managed]
-              : u.auto
-                ? "The daemon checks every six hours and installs signed releases by itself."
-                : "Off: run portal update, or Check now here, to update."}
+            {together && app?.release === false
+              ? "The released app checks every six hours and asks before it installs."
+              : u.managed
+                ? managedNote[u.managed]
+                : u.auto
+                  ? "The daemon checks every six hours and installs signed releases by itself."
+                  : "Off: run portal update, or Check now here, to update."}
           </span>
         </Row>
       </div>
-      {(error || u.error) && <p className="p-secondary settings-error">{error || `Couldn't check: ${u.error}`}</p>}
+      {[error ?? ownError, view?.error].map((e, i) => e && <p key={i} className="p-secondary settings-error">{e}</p>)}
     </section>
+  );
+}
+
+/** Installs the app's update, or finishes one the daemon missed. */
+function AppUpdateButton({ view, busy, run }: { view: UpdateView; busy: string | null; run: (key: string, fn: () => Promise<unknown>) => void }) {
+  if (!view.action) return null;
+  const restart = view.action === "restart";
+  return (
+    // A check under way doesn't hold it up: the install looks again anyway.
+    <Button
+      variant="primary"
+      disabled={view.busy || busy === "restart"}
+      onClick={() => (restart ? run("restart", startDaemon) : installAppUpdate())}
+    >
+      {busy === "restart" ? "Restarting…" : view.button}
+    </Button>
+  );
+}
+
+/** Beside the version: the release that's out, how far an install is, or that there's nothing newer. */
+function AppUpdateState({ view, checked }: { view: UpdateView; checked: number | null }) {
+  // view.progress (0 to 1, null when the size isn't known) is for a bar here.
+  return (
+    <>
+      {view.chip && <Chip tone="warn">{view.chip}</Chip>}
+      {view.status && (
+        <span className="p-label" style={{ color: "var(--text-2)" }}>
+          {view.status}
+        </span>
+      )}
+      {view.newest && (
+        <span className="p-label">the newest release{checked ? ` · checked ${ago(new Date(checked * 1000).toISOString())} ago` : ""}</span>
+      )}
+      {view.note && <span className="p-secondary settings-note">{view.note}</span>}
+    </>
   );
 }
 

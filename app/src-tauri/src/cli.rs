@@ -165,12 +165,35 @@ pub fn restart_stale_daemon() {
     let Ok(status) = daemon::call("GET", "/v1/status", None, Duration::from_secs(3)) else {
         return;
     };
-    let ours = status["exe"]
-        .as_str()
-        .is_some_and(|e| Path::new(e) == cli.as_path());
     let Ok(v) = run(&["version"]) else { return };
-    let bundled_version = v.split_whitespace().nth(1).unwrap_or("");
-    if ours && !bundled_version.is_empty() && status["version"].as_str() != Some(bundled_version) {
+    if stale(&status, &cli, &v) {
         let _ = start_daemon();
+    }
+}
+
+/// Whether the daemon runs from this app's CLI, but another version of it.
+/// version is what `portal version` prints.
+fn stale(status: &Value, cli: &Path, version: &str) -> bool {
+    let ours = status["exe"].as_str().is_some_and(|e| Path::new(e) == cli);
+    let bundled = version.split_whitespace().nth(1).unwrap_or("");
+    ours && !bundled.is_empty() && status["version"].as_str() != Some(bundled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_our_own_old_daemon_is_stale() {
+        let cli = Path::new("/Applications/Portal.app/Contents/MacOS/portal");
+        let daemon = |exe: &str, version: &str| json!({ "exe": exe, "version": version });
+        let now = "portal v0.1.0-alpha.10 (abc1234, built 2026-12-16T00:00:00Z)";
+        let ours = cli.to_str().unwrap();
+        assert!(stale(&daemon(ours, "v0.1.0-alpha.9"), cli, now));
+        assert!(!stale(&daemon(ours, "v0.1.0-alpha.10"), cli, now));
+        // One the install script or another copy of the app put there.
+        let other = "/Users/mo/.local/bin/portal";
+        assert!(!stale(&daemon(other, "v0.1.0-alpha.9"), cli, now));
+        assert!(!stale(&daemon(ours, "v0.1.0-alpha.9"), cli, ""));
     }
 }
