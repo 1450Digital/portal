@@ -373,6 +373,14 @@ func (s *Server) createVault(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "vault_id must be 16 random bytes in base32")
 		return
 	}
+	// IDs are random, so one another account has was copied from it.
+	if taken, err := s.store.VaultTaken(r.Context(), c.account, req.VaultID); err != nil {
+		s.internal(w, err)
+		return
+	} else if taken {
+		writeError(w, http.StatusConflict, relayproto.CodeConflict, "vault already exists")
+		return
+	}
 	switch err := s.store.CreateVault(r.Context(), c.account, req.VaultID); {
 	case errors.Is(err, ErrExists):
 		writeError(w, http.StatusConflict, relayproto.CodeConflict, "vault already exists")

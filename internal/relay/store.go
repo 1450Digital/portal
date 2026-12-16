@@ -52,6 +52,8 @@ type Store interface {
 
 	CreateVault(ctx context.Context, account, vault string) error
 	VaultExists(ctx context.Context, account, vault string) (bool, error)
+	// VaultTaken reports whether another account has a vault with this ID.
+	VaultTaken(ctx context.Context, account, vault string) (bool, error)
 	Vaults(ctx context.Context, account string) ([]VaultInfo, error)
 
 	// SetMembers replaces the other accounts that may use an owner's vault,
@@ -338,6 +340,12 @@ func (s *SQLite) CreateVault(ctx context.Context, account, vault string) error {
 func (s *SQLite) VaultExists(ctx context.Context, account, vault string) (bool, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM vaults WHERE account_id = ? AND vault_id = ?`, account, vault).Scan(&n)
+	return n > 0, err
+}
+
+func (s *SQLite) VaultTaken(ctx context.Context, account, vault string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM vaults WHERE vault_id = ? AND account_id != ?`, vault, account).Scan(&n)
 	return n > 0, err
 }
 

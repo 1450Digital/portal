@@ -77,17 +77,18 @@ type policyState struct {
 	ignored   []*Version      // versions written without the right to
 }
 
-func (st *policyState) apply(ver *Version, byAdmin bool) {
+// apply replays a version of the policy, and reports whether it counts.
+func (st *policyState) apply(ver *Version, byAdmin bool) bool {
 	var next Policy
 	if ver.Op == vaultlog.OpPut && json.Unmarshal(ver.Content, &next) != nil {
 		st.ignored = append(st.ignored, ver)
-		return
+		return false
 	}
 	// Only the owner's and admins' machines set a project's rules (T1,
 	// T2); any machine may step down.
 	if !(byAdmin && st.p.Admin(ver.Author)) && !stepsDown(st.p, next, ver.Author) {
 		st.ignored = append(st.ignored, ver)
-		return
+		return false
 	}
 	st.p, st.by, st.at = next, ver.Author, ver.At
 	if st.mentioned == nil {
@@ -96,6 +97,7 @@ func (st *policyState) apply(ver *Version, byAdmin bool) {
 	for _, id := range next.Followers {
 		st.mentioned[id] = true
 	}
+	return true
 }
 
 // Policy returns the project's rules as the log makes them.
@@ -282,7 +284,7 @@ func (e *Engine) setPolicy(ctx context.Context, v *Vault, change func(Policy) Po
 // count.
 func (e *Engine) hasAdmin(v *Vault, p Policy) bool {
 	for _, d := range e.devices(v.Access()) {
-		if !IsRecoveryKit(d) && p.Admin(d.ID) && v.manages(e.accountOf(d.ID)) {
+		if !IsRecoveryKit(d) && p.Admin(d.ID) && v.manages(v.accountOf(d.ID)) {
 			return true
 		}
 	}

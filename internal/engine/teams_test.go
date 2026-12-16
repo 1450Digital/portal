@@ -176,7 +176,7 @@ func neverRead(t *testing.T, ctx context.Context, owner, who *machine, vaultID s
 	cantRead(t, ctx, owner, who, vaultID)
 	v := openVault(t, ctx, owner, vaultID)
 	for i := range v.entries {
-		if v.entries[i].Op == vaultlog.OpRotate && v.keyedBy(&v.entries[i])[who.id()] {
+		if v.entries[i].Op == vaultlog.OpRotate && hasOf(who.e.Chain, sealedTo(&v.entries[i])) {
 			t.Fatalf("%s once had the key to %s", who.e.Device.Public().Name, v.EnvName())
 		}
 	}
@@ -629,7 +629,7 @@ func TestTeamCantWidenItself(t *testing.T) {
 	// Saying that the team has another project gives nobody that project.
 	st = openVault(t, ctx, w.sara, team)
 	if err := st.setTeamMeta(ctx, func(m *teamMeta) error {
-		m.Projects = append(m.Projects, TeamProject{Vault: w.docs, Owner: w.mo.id(), Project: "github.com/acme/docs", Runners: []string{w.sara.id()}})
+		m.Projects = append(m.Projects, TeamProject{Vault: w.docs, Owner: w.mo.id(), Project: "github.com/acme/docs"})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -1109,15 +1109,30 @@ func TestAdminsTeam(t *testing.T) {
 	sees(t, ctx, w.sara)
 	team := newTeam(t, ctx, w.sara, "Agency", "Sara").ID
 	joinTeam(t, ctx, w.sara, team, lin, "Lin")
-	give(t, ctx, w.sara, team, w.api, RoleWriter, "staging")
+	// Only the owner's machines let a team's people in, so he has to be in
+	// the team.
+	limited := TeamAccess{Role: RoleWriter, Limited: true, Envs: []string{"staging"}}
+	if _, err := w.sara.e.GiveTeam(ctx, openVault(t, ctx, w.sara, team), openVault(t, ctx, w.sara, w.api), limited); err == nil || !strings.Contains(err.Error(), "Mo has to be in Agency first") {
+		t.Fatalf("given to a team without the owner: %v", err)
+	}
+	joinTeam(t, ctx, w.sara, team, w.mo, "Mo")
+	res, err := w.sara.e.GiveTeam(ctx, openVault(t, ctx, w.sara, team), openVault(t, ctx, w.sara, w.api), limited)
+	if err != nil || len(res.Pending) != 1 || res.Pending[0].Why != "Lin isn't in yet: waiting for Mo" {
+		t.Fatalf("given: %+v %v", res, err)
+	}
+	want(t, "lin reads", sees(t, ctx, lin), "")
+	settled(t, ctx, w.mo)
 	want(t, "lin reads", sees(t, ctx, lin), "api/staging=staging:writer api=api:writer")
 	neverRead(t, ctx, w.mo, lin, w.prod)
 	if lin.e.trustsOwner(w.mo.id()) {
 		t.Fatal("lin trusts Mo for anything, on a team's word")
 	}
 
-	// Mo isn't in that team, so his machines can't read it. They leave its
+	// Mo leaves that team, so his machines can't read it. They leave its
 	// people alone, and he can take it off the project.
+	if _, _, err := w.sara.e.LeaveTeam(ctx, openVault(t, ctx, w.sara, team), "Mo"); err != nil {
+		t.Fatal(err)
+	}
 	settled(t, ctx, w.mo)
 	want(t, "lin reads", sees(t, ctx, lin), "api/staging=staging:writer api=api:writer")
 	g := openVault(t, ctx, w.mo, w.api).TeamGrants()

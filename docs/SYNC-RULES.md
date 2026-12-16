@@ -379,6 +379,7 @@ Until now "team" meant the people of one project. Someone who works on five proj
 #### Giving a team a project
 
 - **Who:** someone who runs both the project and the team (owner or admin of each). Taking a project off a team needs only running the project.
+- **The project's owner has to be in the team.** Only their machines let a team's people in: someone new has no reason to trust anyone else's word on a project. When an admin gives the project, its people get it at the owner's next sync, and until then it says *"waiting for Mo"*. Taking people out doesn't wait for the owner.
 - **Role:** writer or reader. Admins of a project are made by name, by its owner, as before.
 - **Which environments:** *every open environment*, including ones added later, or *chosen ones*. Restricted environments (§4.10) are reached only when chosen.
 - **Development is always included.** A project's development environment is the project's own vault, where its list of environments, branch rules and rules live, so nobody can use a project without its key. "Only staging" is therefore *development and staging*, and every place that shows a limit says both. The limit on the others is real: the team's people are never given their key and the relay won't serve them.
@@ -429,7 +430,7 @@ A team's page and the project's People tab name the machines that run the projec
 | `portal teams invite <team>` | A code to send |
 | `portal teams remove <team> <person>` / `role <team> <person> admin\|member` | |
 | `portal teams give <team> [project] [--role reader] [--env staging]` / `take <team> [project]` | The project you're in, unless you name one |
-| `portal teams let-in <person>` | Back into this project, after being taken out of it by hand |
+| `portal teams let-in <person>` | Back into this project, after being taken out of it by hand (its owner only) |
 
 #### Not in this version
 
@@ -445,9 +446,9 @@ A team's page and the project's People tab name the machines that run the projec
 - **Giving a project** says in one sentence what the team will read and what it won't, development included, and that whoever runs the team decides who that is.
 - **A project's People tab** says under each name which team they came through and how far they read, lists those *kept out* with *Let back in*, and gives a team access. Raising someone limited to admin, or to a role by name, asks first in the app: by name, they read every open environment. `portal team role` doesn't ask.
 - **A limited person** sees the other environments' names, locked: "your team's access doesn't include it". `portal run --env production` is refused; a checkout on a branch mapped there gets development.
-- **A restricted environment** lets a team's people in only from a machine that can read it. If none of the machines that run the project can, it stays *not done yet*.
-- **Not solved:** a teammate's second machine doesn't trust the owner of a project their first machine joined (as before teams), so it shows neither the project nor the team until it's invited itself.
-- Tests: `TestTeamGivesItsProjects`, `TestTeamJoinWithNoAccount`, `TestTeamLimitedToEnvironments` (the other environments' entries can't be decrypted, and the relay refuses them), `TestOverlappingTeams`, `TestDirectAccessOutlivesTeam`, `TestKeptOutOfProject`, `TestKeptOutOfEnvironment`, `TestTeamCantWidenItself`, `TestInterruptedTeamChange` (stopped at every write in turn, then finished), `TestUnreachableProjectStaysPending`, `TestConcurrentTeamAdmins`, `TestOlderClientWrites`, `TestTeamsAPI`, `TestCLITeams`. Tried by hand with an alpha.9 build as a project admin: it couldn't change a limited person's role, opening production to everyone didn't let them in, and taking them out kept them out.
+- **A restricted environment** lets a team's people in only from a machine that can read it. Taking someone out from a machine that can't read it, or only follows there, says *"Sara can still read production, which this machine can't read"* until one that can has done it.
+- **Checked by attacking it.** A review before the release tried to get keys, roles and values it shouldn't, with an honest relay and a hostile one. What it found is fixed, and each attempt is a test (`attack_*_test.go`): a copied vault ID, a team admin naming themselves or a wrong owner, a project admin making admins, a false receipt, an account that doesn't exist, a teammate's machine claimed as one's own, and changes cut short.
+- Tests: `TestTeamGivesItsProjects`, `TestTeamJoinWithNoAccount`, `TestTeamLimitedToEnvironments` (the other environments' entries can't be decrypted, and the relay refuses them), `TestOverlappingTeams`, `TestDirectAccessOutlivesTeam`, `TestKeptOutOfProject`, `TestKeptOutOfEnvironment`, `TestTeamCantWidenItself`, `TestInterruptedTeamChange` (stopped at every write in turn, then finished), `TestUnreachableProjectStaysPending`, `TestConcurrentTeamAdmins`, `TestOlderClientWrites`, `TestInviteCountsOnEveryMachine`, `TestChosenSharedProject`, `TestTeamsAPI`, `TestCLITeams`. Tried by hand with an alpha.9 build as a project admin: it couldn't change a limited person's role, opening production to everyone didn't let them in, and taking them out kept them out.
 
 ---
 

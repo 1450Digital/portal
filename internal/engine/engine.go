@@ -49,6 +49,9 @@ type Engine struct {
 	// seen to serve by, and granted the epoch whose grants this machine
 	// last handed the relay (teamaccess.go).
 	listed, granted map[string]uint64
+	// invited are the accounts this one let into a vault itself, as
+	// "vault/account": their machines take its word (mayKey).
+	invited map[string]bool
 	// Offline, if set, is why the relay couldn't be reached: the engine is
 	// working from its verified local cache, which may be out of date.
 	Offline error
@@ -94,7 +97,9 @@ func build(h *home.Home, cfg *home.Config, name string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{Home: h, Config: cfg, Device: dev, Client: c, Now: time.Now}, nil
+	e := &Engine{Home: h, Config: cfg, Device: dev, Client: c, Now: time.Now}
+	c.KnownOwner = e.knownOwner
+	return e, nil
 }
 
 // loadOrCreateDevice returns this machine's keys, making them the first

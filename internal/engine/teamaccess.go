@@ -23,6 +23,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/1450digital/portal/internal/devicechain"
 	"github.com/1450digital/portal/internal/vault"
 	"github.com/1450digital/portal/internal/vaultlog"
 )
@@ -137,6 +138,9 @@ func (v *Vault) countsTeams(account string, ver *Version) bool {
 	if json.Unmarshal(ver.Content, &next) != nil || next.Rev > ver.Seq {
 		return false
 	}
+	if account != v.owner() && !v.keepsAdmins(&next) {
+		return false
+	}
 	cur := v.latest[teamsPath]
 	switch {
 	case cur == nil || next.Rev > v.teams.rec.Rev:
@@ -146,6 +150,24 @@ func (v *Vault) countsTeams(account string, ver *Version) bool {
 	}
 	v.teams.stale = true
 	return false
+}
+
+// keepsAdmins reports whether a record makes no one an admin and takes none
+// out: only the owner's machines do, and they carry out what it says.
+func (v *Vault) keepsAdmins(r *teamRecord) bool {
+	for _, g := range r.Teams {
+		if g.Role != RoleWriter && g.Role != RoleReader {
+			return false
+		}
+	}
+	for _, p := range r.People {
+		m := v.mem.list.get(p.Account)
+		is := m != nil && m.Role == RoleAdmin
+		if (p.Direct == RoleAdmin) != is || (p.Role == RoleAdmin) != is || is && p.Out {
+			return false
+		}
+	}
+	return true
 }
 
 // applyTeamRecord replays a version of teamsPath that counts.
@@ -291,7 +313,7 @@ func lower(a, b string) string {
 // and the teams this machine can read (views, by vault). held are the
 // accounts it can't add, as no one their machines trust vouches for it.
 func (e *Engine) resolveTeams(v *Vault, p *teamPlan, views map[string]*teamView) (rec teamRecord, list memberList, held []string) {
-	list.OwnerName = v.mem.list.OwnerName
+	list.OwnerName = v.mem.list.OwnerName // an admin's machine never changes it
 	if v.Mine() {
 		list.OwnerName = cmp.Or(p.ownerName, list.OwnerName)
 	}
@@ -338,6 +360,11 @@ func (e *Engine) resolveTeams(v *Vault, p *teamPlan, views map[string]*teamView)
 		}
 	}
 	rec.Teams = teams
+	for i := range rec.Teams {
+		if g := &rec.Teams[i]; g.Role != RoleWriter {
+			g.Role = RoleReader // a team makes no one an admin
+		}
+	}
 
 	var added []Member
 	for _, a := range p.order {
@@ -530,7 +557,8 @@ func resolveEnv(dev *Vault, en EnvEntry, p *teamPlan, ownerName string) (rec tea
 
 // writeTeams makes rec and list what v says: the record first, so every
 // machine knows why the list changes. ErrMoved: v moved on, decide again.
-// It reports whether it wrote anything.
+// It reports whether it wrote anything, and errUncounted if what it wrote
+// changed nothing: writing it again wouldn't either.
 func (e *Engine) writeTeams(ctx context.Context, v *Vault, rec teamRecord, list memberList) (bool, error) {
 	wrote := false
 	cur := v.Latest(teamsPath)
@@ -541,8 +569,12 @@ func (e *Engine) writeTeams(ctx context.Context, v *Vault, rec teamRecord, list 
 			base = cur.Seq
 		}
 		b, _ := json.Marshal(rec)
-		if _, err := v.write(ctx, vaultlog.OpPut, teamsPath, b, base); err != nil {
+		ver, err := v.write(ctx, vaultlog.OpPut, teamsPath, b, base)
+		if err != nil {
 			return wrote, err
+		}
+		if ver.Ignored {
+			return wrote, errUncounted
 		}
 		wrote = true
 	}
@@ -562,9 +594,16 @@ func (e *Engine) writeTeams(ctx context.Context, v *Vault, rec teamRecord, list 
 		base = l.Seq
 	}
 	b, _ := json.Marshal(list)
-	_, err := v.write(ctx, vaultlog.OpPut, membersPath, b, base)
+	ver, err := v.write(ctx, vaultlog.OpPut, membersPath, b, base)
+	if err == nil && ver.Ignored {
+		return wrote, errUncounted
+	}
 	return true, err
 }
+
+// errUncounted: this machine may not change who is in the vault, by its
+// rules (a follower in it, say).
+var errUncounted = errors.New("this machine may not change who reads it: do it from one that sends there")
 
 // widenRelay tells the relay who v's member list is about to let in. It
 // lets admins change the list, and passes on the machines of those in it,
@@ -587,46 +626,108 @@ func (e *Engine) widenRelay(ctx context.Context, v *Vault, next memberList) erro
 	return e.setRelayMembers(ctx, v, both)
 }
 
-// keyedBy returns the accounts the key of v's current epoch was sealed to
-// when the epoch began, "?" and the device for one this machine can't
-// place. Nil for the first epoch.
-func (v *Vault) keyedBy(rot *vaultlog.Entry) map[string]bool {
+// sealedTo returns the machines the key of rot's epoch was sealed to when
+// the epoch began. Nil for the first epoch.
+func sealedTo(rot *vaultlog.Entry) map[string]bool {
 	var p rotatePayload
 	if rot == nil || json.Unmarshal(rot.Ciphertext, &p) != nil {
 		return nil
 	}
 	out := map[string]bool{}
 	for _, g := range p.Grants {
-		a := v.e.accountOf(g.RecipientID)
-		if a == "" {
-			a = "?" + g.RecipientID
-		}
-		out[a] = true
+		out[g.RecipientID] = true
 	}
 	return out
 }
 
-// needsListKey reports whether the vault's key and its member list
-// disagree: someone taken out still holds it, or someone let in doesn't.
-func (v *Vault) needsListKey() bool {
-	rot := v.lastRotate()
-	keyed := v.keyedBy(rot)
-	if keyed == nil {
-		return v.Team()
-	}
-	for _, m := range v.mem.list.Members {
-		if !keyed[m.Account] {
+// hasOf reports whether ids holds a machine that is or was on chain st.
+func hasOf(st *devicechain.State, ids map[string]bool) bool {
+	for id := range ids {
+		if _, _, ok := st.Ever(id); ok {
 			return true
 		}
-		delete(keyed, m.Account)
 	}
-	delete(keyed, v.owner())
-	if len(keyed) == 0 {
+	return false
+}
+
+// mayKey reports whether this machine may be the one that first gives
+// account a key of v. Theirs takes a project's key from its owner's
+// machines, or from the admin who invited them by name: a key from anyone
+// else they'd refuse, and the point they start to read at would stay
+// closed to them. In an environment, any admin its project names will do.
+func (v *Vault) mayKey(account string) bool {
+	return v.Mine() || v.Kind == kindEnvironment || v.e.invited[v.ID+"/"+account]
+}
+
+func (e *Engine) noteInvited(v *Vault, account string) {
+	if e.invited == nil {
+		e.invited = map[string]bool{}
+	}
+	e.invited[v.ID+"/"+account] = true
+}
+
+// unkeyed lists the members without a key that this machine may give one,
+// and those that have to wait for the owner's machines. An account that
+// has no machines, or doesn't exist, needs none.
+func (v *Vault) unkeyed() (mine, owners []string) {
+	ids := sealedTo(v.lastRotate())
+	chains := v.e.chains()
+	for _, m := range v.mem.list.Members {
+		st := chains.Account(m.Account)
+		if st == nil || st.Active() == 0 || hasOf(st, ids) {
+			continue
+		}
+		if v.mayKey(m.Account) {
+			mine = append(mine, m.Account)
+		} else {
+			owners = append(owners, m.Account)
+		}
+	}
+	return mine, owners
+}
+
+// strangers reports whether the key was sealed to a machine of no one in
+// the member list.
+func (v *Vault) strangers() bool {
+	var in devicechain.Set
+	for _, a := range append([]string{v.owner()}, sortedKeys(accountsOf(v.mem.list))...) {
+		if st := v.e.chains().Account(a); st != nil {
+			in = append(in, st)
+		}
+	}
+	for id := range sealedTo(v.lastRotate()) {
+		if _, ok := in.ChainOf(id); !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// needsListKey reports whether the vault's key and its member list
+// disagree in a way this machine can put right: someone taken out still
+// holds the key, or someone let in doesn't.
+func (v *Vault) needsListKey() bool {
+	if mine, _ := v.unkeyed(); len(mine) > 0 {
+		return true
+	}
+	if !v.strangers() {
 		return false
 	}
 	// Someone holds the key who isn't in the list. A client from before
 	// teams adds people in that order, key first: give it time to finish.
+	rot := v.lastRotate()
 	return rot.Seq < v.Latest(membersPath).Seq || v.e.Now().Sub(time.Unix(rot.IssuedAt, 0)) > lettingIn
+}
+
+// sealTo is who a new key of v goes to: those with access, but for members
+// who have to get their first one from the owner's machines.
+func (v *Vault) sealTo(ids []string) []string {
+	_, wait := v.unkeyed()
+	for _, a := range wait {
+		st := v.e.chains().Account(a)
+		ids = slices.DeleteFunc(ids, func(id string) bool { _, ok := st.Device(id); return ok })
+	}
+	return ids
 }
 
 // lettingIn is how long after a new key the member list that goes with it
@@ -645,9 +746,9 @@ func (v *Vault) needsReseal() bool {
 		if v.entries[i].Op != vaultlog.OpRotate {
 			continue
 		}
-		keyed := v.keyedBy(&v.entries[i])
+		ids := sealedTo(&v.entries[i])
 		for a := range open {
-			if keyed[a] {
+			if st := v.e.chains().Account(a); st != nil && hasOf(st, ids) {
 				since[a] = v.entries[i].Epoch
 			} else {
 				delete(open, a)
@@ -678,6 +779,7 @@ func (e *Engine) finishList(ctx context.Context, v *Vault) error {
 	if !v.everShared() {
 		return nil
 	}
+	told := false
 	for try := 0; ; try++ {
 		list := v.Latest(membersPath).Seq
 		due := v.needsListKey() || v.NeedsRotation()
@@ -688,6 +790,13 @@ func (e *Engine) finishList(ctx context.Context, v *Vault) error {
 		}
 		if err := e.learnMembers(ctx, v, due); err != nil {
 			return err
+		}
+		if !told && slices.ContainsFunc(v.mem.list.Members, func(m Member) bool { return v.e.chains().Account(m.Account) == nil }) {
+			// The relay doesn't show someone's machines: another machine
+			// may have told it less since. Once more, then go on without.
+			told = true
+			delete(e.listed, v.ID)
+			continue
 		}
 		if due {
 			if _, err := v.rotate(ctx, func() bool { return v.needsListKey() || v.NeedsRotation() }, v.Access); err != nil {
@@ -822,6 +931,11 @@ func (e *Engine) applyProject(ctx context.Context, v *Vault, views map[string]*t
 func (e *Engine) applyEnv(ctx context.Context, dev, ev *Vault, en EnvEntry, change func(*teamPlan)) error {
 	for try := 0; ; try++ {
 		p := ev.foldTeams()
+		if l := ev.Latest(membersPath); en.Restricted && en.Since > 0 && l != nil && l.Seq <= en.Since {
+			for _, x := range p.people {
+				x.direct = "" // from before it was restricted: no one is granted yet
+			}
+		}
 		if change != nil {
 			change(p)
 		}
@@ -842,6 +956,9 @@ func (e *Engine) applyEnv(ctx context.Context, dev, ev *Vault, en EnvEntry, chan
 			}
 		}
 		me := e.Config.AccountID
+		if !ev.Mine() {
+			list.OwnerName = ev.mem.list.OwnerName // the owner's to change
+		}
 		if !ev.Mine() && (!slices.Contains(ev.mem.list.admins(), me) || !slices.Equal(ev.mem.list.admins(), list.admins())) {
 			return nil // admins come and go by the owner's machines
 		}

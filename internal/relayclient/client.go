@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,6 +112,10 @@ type Client struct {
 
 	mu     sync.Mutex
 	owners map[string]string // vault ID → owning account, for vaults shared with this one
+	// KnownOwner, if set, says which account a vault belongs to as far as
+	// this machine knows, and whether that's settled: it opened the vault,
+	// or accepted an invite to it.
+	KnownOwner func(vaultID string) (owner string, sure bool)
 }
 
 // SetOwner records that a vault belongs to another account (a teammate's
@@ -127,6 +132,13 @@ func (c *Client) SetOwner(vaultID, owner string) {
 		return
 	}
 	c.owners[vaultID] = owner
+}
+
+// Lists reports whether the relay listed the vault under owner.
+func (c *Client) Lists(vaultID, owner string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.owners[vaultID] == owner
 }
 
 // Owner returns the account a vault belongs to.
@@ -222,10 +234,45 @@ func (c *Client) CreateVault(ctx context.Context, vaultID string) error {
 func (c *Client) Vaults(ctx context.Context) ([]relayproto.VaultInfo, error) {
 	var out relayproto.VaultsResponse
 	err := c.send(ctx, http.MethodGet, c.accountPath("/vaults"), nil, &out, nil, true)
+	out.Vaults = c.oneOwner(out.Vaults)
 	for _, v := range out.Vaults {
 		c.SetOwner(v.VaultID, v.Owner)
 	}
 	return out.Vaults, err
+}
+
+// oneOwner keeps one listing of each vault. Anyone can ask a relay for a
+// vault with an ID they know and share it with its owner, so a listing
+// never says whose a vault is once KnownOwner does, and otherwise this
+// account's own comes first.
+func (c *Client) oneOwner(vs []relayproto.VaultInfo) []relayproto.VaultInfo {
+	owner := func(v relayproto.VaultInfo) string {
+		if v.Owner == "" {
+			return c.account
+		}
+		return v.Owner
+	}
+	at := map[string]int{}
+	var out []relayproto.VaultInfo
+	for _, v := range vs {
+		known, sure := "", false
+		if c.KnownOwner != nil {
+			known, sure = c.KnownOwner(v.VaultID)
+		}
+		if sure && owner(v) != known {
+			continue
+		}
+		i, seen := at[v.VaultID]
+		switch {
+		case !seen:
+			at[v.VaultID] = len(out)
+			out = append(out, v)
+		case owner(out[i]) == c.account:
+		case owner(v) == c.account || owner(v) == known:
+			out[i] = v
+		}
+	}
+	return out
 }
 
 // ChainOf fetches another account's device chain (unverified): one that
@@ -285,8 +332,13 @@ func (c *Client) MemberList(ctx context.Context, vaultID string) (accounts, admi
 
 // PutGrants uploads signed grants for a vault.
 func (c *Client) PutGrants(ctx context.Context, vaultID string, grants []vault.Grant) error {
-	return c.send(ctx, http.MethodPut, c.vaultPath(vaultID, "/grants"),
-		relayproto.GrantsMessage{Grants: grants}, nil, nil, true)
+	for batch := range slices.Chunk(grants, relayproto.MaxGrantsPerPut) {
+		if err := c.send(ctx, http.MethodPut, c.vaultPath(vaultID, "/grants"),
+			relayproto.GrantsMessage{Grants: batch}, nil, nil, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Grants fetches the grants addressed to this device for a vault (unverified).

@@ -55,6 +55,9 @@ type EnvEntry struct {
 	// Restricted: read by the owner, the admins and those granted, not by
 	// everyone in the project (E1b).
 	Restricted bool `json:"restricted,omitempty"`
+	// Since is how far the environment's own log went when it was last
+	// restricted: a member list from before then grants no one anything.
+	Since uint64 `json:"since,omitempty"`
 }
 
 // BranchRule maps branches matching Pattern (a name, or a glob where *
@@ -107,15 +110,17 @@ func globMatch(pattern, s string) bool {
 // applyEnvs replays a version of the environment list: it counts if an
 // account that runs the project wrote it from a machine that may change the
 // project's rules (not a follower).
-func (v *Vault) applyEnvs(ver *Version, account string) {
+// It reports whether it does.
+func (v *Vault) applyEnvs(ver *Version, account string) bool {
 	if !v.manages(account) || !v.pol.p.Admin(ver.Author) {
-		return
+		return false
 	}
 	var l EnvList
 	if ver.Op == vaultlog.OpPut && json.Unmarshal(ver.Content, &l) != nil {
-		return
+		return false
 	}
 	v.envs = envState{list: l}
+	return true
 }
 
 // Environments returns the project's environments other than development,

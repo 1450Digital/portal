@@ -164,7 +164,7 @@ func (v *Vault) OlderForTeams() []string {
 	}
 	var out []string
 	for _, id := range v.Access() {
-		if _, ok := v.receipts[id]; !ok || !v.manages(v.e.accountOf(id)) || !v.pol.p.Admin(id) {
+		if _, ok := v.receipts[id]; !ok || !v.manages(v.accountOf(id)) || !v.pol.p.Admin(id) {
 			continue
 		}
 		if ver := v.machineVersions[id]; ver == "" || update.Before(ver, teamsSince) {

@@ -91,11 +91,40 @@ func (e *Engine) learnMembers(ctx context.Context, v *Vault, fresh bool) error {
 		if a == e.Config.AccountID || (!fresh && e.peers.get(a) != nil) {
 			continue
 		}
-		if _, err := e.loadPeer(ctx, a); err != nil {
+		if _, err := e.loadPeer(ctx, a); isNotFound(err) || isForbidden(err) {
+			continue // no such account, or the relay doesn't serve the vault to it
+		} else if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// chains are the chains this machine knows, those of v's accounts first, in
+// the order they came in: a device someone added to their account that is
+// also on an earlier one's counts as the earlier one's.
+func (v *Vault) chains() devicechain.Set {
+	all := v.e.chains()
+	out := make(devicechain.Set, 0, len(all))
+	for _, a := range v.accounts() {
+		if st := all.Account(a); st != nil && !slices.Contains(out, st) {
+			out = append(out, st)
+		}
+	}
+	for _, st := range all {
+		if !slices.Contains(out, st) {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// accountOf returns the account a device in v is or was on ("" if unknown).
+func (v *Vault) accountOf(deviceID string) string {
+	if st, ok := v.chains().ChainOf(deviceID); ok {
+		return st.AccountID
+	}
+	return ""
 }
 
 // accountOf returns the account a device is or was on ("" if unknown).
@@ -154,6 +183,31 @@ func (e *Engine) loadPeer(ctx context.Context, account string) (*devicechain.Sta
 	}
 	e.peers.set(st)
 	return st, nil
+}
+
+// knownOwner returns the account a vault belongs to as far as this machine
+// knows, and whether that's settled: it opened the vault before, or accepted
+// an invite to it. Otherwise it's a team's word.
+func (e *Engine) knownOwner(vaultID string) (owner string, sure bool) {
+	if o := e.Config.Owners[vaultID]; o != "" {
+		return o, true
+	}
+	if _, ok := e.Config.Vaults[vaultID]; ok {
+		return e.Config.AccountID, true // from before every owner was kept
+	}
+	return e.Config.TeamProjects[vaultID].Owner, false
+}
+
+// keepOwner settles whose vault v is, the first time it's opened.
+func (e *Engine) keepOwner(v *Vault) error {
+	if v.head.Seq == 0 || e.Config.Owners[v.ID] != "" {
+		return nil
+	}
+	if e.Config.Owners == nil {
+		e.Config.Owners = map[string]string{}
+	}
+	e.Config.Owners[v.ID] = v.owner()
+	return e.Home.SaveConfig(e.Config)
 }
 
 // trustsOwner reports whether a vault owned by account may be one of this

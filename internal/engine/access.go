@@ -82,7 +82,7 @@ func (v *Vault) ownerAccess(own *devicechain.State) []string {
 			ids = append(ids, d.ID)
 		}
 	}
-	if rec != nil && v.e.accountOf(rec.Author) != own.AccountID {
+	if rec != nil && v.accountOf(rec.Author) != own.AccountID {
 		since = 0 // the chain seq is on another account's chain
 	}
 	var out []string
@@ -299,10 +299,17 @@ var ErrLimited = errors.New("this machine only gets the projects it's given, so 
 // accountVault opens the account vault. Nil if there is none, or this
 // machine can't read it (limited is then true if there seems to be one).
 func (e *Engine) accountVault(ctx context.Context) (av *Vault, limited bool, err error) {
-	vs, err := e.openVaults(ctx)
+	o, err := e.OpenAll(ctx)
 	if err != nil {
 		return nil, false, err
 	}
+	for _, id := range sortedKeys(o.Failed) {
+		// A teammate's that can't be opened says nothing about this account's.
+		if e.Client.Owner(id) == e.Config.AccountID {
+			return nil, false, o.Failed[id]
+		}
+	}
+	vs := o.Vaults
 	if av := accountVaultOf(vs); av != nil {
 		return av, false, nil
 	}

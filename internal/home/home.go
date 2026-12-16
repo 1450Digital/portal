@@ -82,15 +82,17 @@ type Config struct {
 	Roots []string `json:"roots,omitempty"`
 	// Vaults maps vault IDs to the project each belongs to.
 	Vaults map[string]string `json:"vaults,omitempty"`
-	// Owners maps a vault shared by another account to that account.
+	// Owners maps each vault this machine opened, or accepted an invite to,
+	// to the account it belongs to. The first word stands: nothing the relay
+	// or a team says later changes it.
 	Owners map[string]string `json:"owners,omitempty"`
 	// InvitedBy maps a teammate's vault to the admin who invited this
 	// account to it, when that wasn't the owner: their entries count until
 	// the vault's member list says who runs it.
 	InvitedBy map[string]string `json:"invited_by,omitempty"`
 	// TeamProjects is, per project (and environment) vault, what this
-	// account's teams say of it: whose it is and who runs it. It's trusted
-	// for that vault only (PROTOCOL.md §5.9).
+	// account's teams say of it: whose it is. That account is trusted for
+	// that vault only (PROTOCOL.md §5.9).
 	TeamProjects map[string]TeamProject `json:"team_projects,omitempty"`
 	// Teams maps the vaults of this account's teams to their names.
 	Teams map[string]string `json:"teams,omitempty"`
@@ -110,8 +112,7 @@ type Config struct {
 
 // TeamProject is what a team says of a project it was given.
 type TeamProject struct {
-	Owner   string   `json:"owner"`
-	Runners []string `json:"runners,omitempty"`
+	Owner string `json:"owner"`
 }
 
 // Machine roles.

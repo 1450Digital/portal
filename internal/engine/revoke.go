@@ -91,7 +91,7 @@ func (v *Vault) rotate(ctx context.Context, need func() bool, to func() []string
 				p.Chains[st.AccountID] = st.Seq
 			}
 		}
-		for _, d := range v.e.devices(append(to(), v.e.Device.ID())) {
+		for _, d := range v.e.devices(append(v.sealTo(to()), v.e.Device.ID())) {
 			g, err := next.GrantTo(v.e.Device, d)
 			if err != nil {
 				return false, err

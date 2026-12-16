@@ -142,7 +142,7 @@ func (v *Vault) History() []FileChange {
 		}
 		if ver.Path == policyPath && ver.Op != vaultlog.OpRotate {
 			before, n := pol.p, len(pol.ignored)
-			pol.apply(ver, v.manages(v.e.accountOf(ver.Author)))
+			pol.apply(ver, v.manages(v.accountOf(ver.Author)))
 			after := pol.p
 			if ignored := len(pol.ignored) > n; ignored {
 				after = Policy{}
@@ -271,6 +271,9 @@ type Opened struct {
 	Vaults []*Vault
 	Failed map[string]error
 	first  error // the first of Failed
+	// left is who still reads an environment they should be out of, per
+	// environment vault (stillIn).
+	left map[string][]string
 }
 
 // Err is why the first of those that couldn't be opened failed.

@@ -36,13 +36,12 @@ const (
 const RoleMember = "member"
 
 // TeamProject is the team's word to its people on a project it was given:
-// whose it is, and who runs it.
+// whose it is.
 type TeamProject struct {
-	Vault     string   `json:"vault"`
-	Owner     string   `json:"owner"`
-	OwnerName string   `json:"owner_name,omitempty"`
-	Project   string   `json:"project"`
-	Runners   []string `json:"runners,omitempty"`
+	Vault     string `json:"vault"`
+	Owner     string `json:"owner"`
+	OwnerName string `json:"owner_name,omitempty"`
+	Project   string `json:"project"`
 }
 
 type teamMeta struct {
@@ -127,7 +126,7 @@ type teamView struct {
 // viewOf returns the team for applying it, or nil if this account isn't in
 // it or this machine may not have all of it.
 func (e *Engine) viewOf(t *Vault) *teamView {
-	if t == nil || !t.IsTeam() || t.RoleOf(e.Config.AccountID) == "" || len(t.Withheld) > 0 {
+	if t == nil || !t.IsTeam() || t.RoleOf(e.Config.AccountID) == "" || t.heldBack() {
 		return nil
 	}
 	m := t.teamMeta()
@@ -139,18 +138,28 @@ func (e *Engine) viewOf(t *Vault) *teamView {
 	return tv
 }
 
+// heldBack reports whether the relay is keeping part of team t from this
+// machine, as a machine that runs the team has seen more of it. A plain
+// member's word isn't enough: it would keep a removal from being applied.
+func (v *Vault) heldBack() bool {
+	for id, n := range v.seen {
+		if _, ok := v.receipts[id]; ok && n > v.head.Seq && id != v.e.Device.ID() && v.manages(v.accountOf(id)) {
+			return true
+		}
+	}
+	return false
+}
+
 // vouches reports whether the team's people will trust project v, and a
-// key account me makes for it: without that their machines can't verify
-// the point they join at.
+// key account me makes for it. They take the team's word on whose project
+// it is, and nobody's on who else runs it: only the owner's machines let
+// someone in through a team.
 func (tv *teamView) vouches(v *Vault, me string) bool {
-	p := tv.meta.project(v.ID)
-	if p != nil && p.Owner != v.owner() {
+	if me != v.owner() {
 		return false
 	}
-	if me == v.owner() {
-		return p != nil || v.owner() == tv.owner
-	}
-	return p != nil && slices.Contains(p.Runners, me)
+	p := tv.meta.project(v.ID)
+	return p == nil && v.owner() == tv.owner || p != nil && p.Owner == v.owner()
 }
 
 func checkTeamName(name string) (string, error) {
@@ -206,12 +215,12 @@ func (e *Engine) CreateTeam(ctx context.Context, name, as string) (*Vault, error
 // Teams opens the teams this account is in, by name. Deleted ones are left
 // out.
 func (e *Engine) Teams(ctx context.Context) ([]*Vault, error) {
-	all, err := e.openVaults(ctx)
+	o, err := e.OpenAll(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var out []*Vault
-	for _, v := range all {
+	for _, v := range o.Vaults { // one that can't be opened stops no other
 		if v.IsTeam() && !v.teamMeta().Deleted && v.TeamSetUp() {
 			out = append(out, v)
 		}
@@ -313,6 +322,7 @@ func (e *Engine) joinTeam(ctx context.Context, t *Vault, m Member, ownerName str
 		return err
 	}
 	mine := t.Mine()
+	e.noteInvited(t, m.Account)
 	return e.changeTeamList(ctx, t, func(l memberList) memberList {
 		if mine && ownerName != "" {
 			l.OwnerName = ownerName
@@ -406,6 +416,9 @@ func (e *Engine) GiveTeam(ctx context.Context, t, v *Vault, a TeamAccess) (*Team
 	if err := e.mayRunTeam(t); err != nil {
 		return nil, err
 	}
+	if t.RoleOf(v.owner()) == "" {
+		return nil, fmt.Errorf("%s has to be in %s first: the project is theirs, and only their machines let a team's people in", v.accountName(v.owner()), t.TeamName())
+	}
 	if a.Role != RoleWriter && a.Role != RoleReader {
 		return nil, fmt.Errorf("unknown role %q: writer or reader (admins of a project are made by name)", a.Role)
 	}
@@ -478,6 +491,9 @@ func (e *Engine) LetBackIn(ctx context.Context, v *Vault, who string) (Through, 
 	if err := e.mayManageTeam(v); err != nil {
 		return Through{}, err
 	}
+	if !v.Mine() {
+		return Through{}, fmt.Errorf("only %s lets someone back in who came through a team", v.accountName(v.owner()))
+	}
 	var found []Through
 	for _, t := range v.Through() {
 		if t.Out && (strings.EqualFold(t.Name, who) || t.Account == who || len(who) >= 6 && strings.HasPrefix(t.Account, who)) {
@@ -511,7 +527,7 @@ func (e *Engine) LetBackIn(ctx context.Context, v *Vault, who string) (Through, 
 	return a, e.syncEnvTeams(ctx, v)
 }
 
-// vouchFor records in team t whose project v is and who runs it.
+// vouchFor records in team t whose project v is.
 func (e *Engine) vouchFor(ctx context.Context, t, v *Vault) error {
 	return t.setTeamMeta(ctx, func(m *teamMeta) error {
 		p := m.project(v.ID)
@@ -523,10 +539,6 @@ func (e *Engine) vouchFor(ctx context.Context, t, v *Vault) error {
 		p.OwnerName = cmp.Or(v.mem.list.OwnerName, p.OwnerName)
 		if v.Mine() {
 			p.OwnerName = cmp.Or(p.OwnerName, e.PeerNameOf(t))
-		}
-		p.Runners = sorted(append(p.Runners, v.mem.list.admins()...))
-		if len(p.Runners) == 0 {
-			p.Runners = nil
 		}
 		return nil
 	})
@@ -628,7 +640,7 @@ func (e *Engine) SettleTeams(ctx context.Context, o *Opened) map[string]error {
 }
 
 // tendTeam keeps the team's word on its projects true: the ones that have
-// it, their names and who runs them.
+// it, their names and whose they are.
 func (e *Engine) tendTeam(ctx context.Context, t *Vault, o *Opened) error {
 	for _, v := range o.Projects() {
 		if v.teams.rec.grant(t.ID) == nil {
@@ -671,6 +683,9 @@ type TeamPending struct {
 type reading struct {
 	accounts map[string]bool
 	keys     []string
+	// unread, for an environment this machine can't change, is its entry:
+	// accounts are then who should read it.
+	unread *EnvEntry
 }
 
 // readingOf notes who reads each project team has, and its environments.
@@ -692,12 +707,44 @@ func (e *Engine) readingOf(ctx context.Context, team string) map[string]reading 
 }
 
 func (e *Engine) readingIn(ctx context.Context, v *Vault) map[string]reading {
-	out := map[string]reading{v.ProjectID: {accountsOf(v.mem.list), v.readable()}}
+	out := map[string]reading{v.ProjectID: {accounts: accountsOf(v.mem.list), keys: v.readable()}}
 	_ = e.eachEnv(ctx, v, func(ev *Vault) error {
-		out[v.ProjectID+" · "+ev.Environment] = reading{accountsOf(ev.mem.list), ev.readable()}
+		if !e.Follows(ev) {
+			out[v.ProjectID+" · "+ev.Environment] = reading{accounts: accountsOf(ev.mem.list), keys: ev.readable()}
+		}
 		return nil
 	})
+	for _, en := range v.Environments().Envs {
+		name := v.ProjectID + " · " + en.Name
+		if _, ok := out[name]; ok {
+			continue
+		}
+		r := reading{accounts: map[string]bool{}, unread: &en}
+		for _, m := range v.mem.list.Members {
+			if role, _ := v.envRole(&m, en, ""); role != "" {
+				r.accounts[m.Account] = true
+			}
+		}
+		out[name] = r
+	}
 	return out
+}
+
+// stillServed says who of lost the relay still serves environment en of
+// project v to, which this machine can't take them out of. Those out of the
+// project altogether are stillIn's.
+func (e *Engine) stillServed(ctx context.Context, v *Vault, en *EnvEntry, lost []string) string {
+	have, _, err := e.Client.MemberList(ctx, en.Vault)
+	var names []string
+	for _, a := range lost {
+		if v.RoleOf(a) != "" && (err != nil || slices.Contains(have, a)) {
+			names = append(names, v.accountName(a))
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s may still read %s, which this machine can't change: a machine that runs it takes them out", andList(names), en.Name)
 }
 
 // settled brings the team's projects in line, and compares who reads them
@@ -712,11 +759,12 @@ func (e *Engine) settled(ctx context.Context, team string, was map[string]readin
 	}
 	failed := e.SettleTeams(ctx, o)
 	now := map[string]reading{}
+	of := map[string]*Vault{}
 	for _, v := range o.Projects() {
 		if v.Manages() {
 			if _, ok := was[v.ProjectID]; ok {
 				for name, r := range e.readingIn(ctx, v) {
-					now[name] = r
+					now[name], of[name] = r, v
 				}
 			}
 		}
@@ -726,11 +774,19 @@ func (e *Engine) settled(ctx context.Context, team string, was map[string]readin
 		if !ok {
 			continue
 		}
-		lost := false
-		for a := range was[name].accounts {
-			lost = lost || !n.accounts[a]
+		var lost []string
+		for _, a := range sortedKeys(was[name].accounts) {
+			if !n.accounts[a] {
+				lost = append(lost, a)
+			}
 		}
-		if !lost {
+		if len(lost) == 0 {
+			continue
+		}
+		if n.unread != nil {
+			if why := e.stillServed(ctx, of[name], n.unread, lost); why != "" {
+				res.Pending = append(res.Pending, TeamPending{Project: of[name].ProjectID, Why: why})
+			}
 			continue
 		}
 		res.Rotated = append(res.Rotated, name)
@@ -742,7 +798,7 @@ func (e *Engine) settled(ctx context.Context, team string, was map[string]readin
 		}
 	}
 	if t := o.get(team); t != nil {
-		res.Pending = e.TeamInfo(ctx, t, o, failed).pending()
+		res.Pending = append(res.Pending, e.TeamInfo(ctx, t, o, failed).pending()...)
 	}
 	return res, nil
 }
@@ -795,6 +851,9 @@ type TeamReach struct {
 	KeptOut []string `json:"kept_out,omitempty"`
 	// Rekeying: it still has to move to a new key.
 	Rekeying bool `json:"rekeying,omitempty"`
+	// Stuck says who still reads an environment this machine can't take
+	// them out of.
+	Stuck string `json:"stuck,omitempty"`
 	// Unread: this machine can't read the project (not let in yet, or not
 	// reachable: Error).
 	Unread bool   `json:"unread,omitempty"`
@@ -810,7 +869,7 @@ type TeamReach struct {
 
 // Done reports whether the project is as the team says it should be.
 func (r *TeamReach) Done() bool {
-	return len(r.Joining)+len(r.Leaving) == 0 && !r.Rekeying && !r.Unread && r.Error == ""
+	return len(r.Joining)+len(r.Leaving) == 0 && r.Stuck == "" && !r.Rekeying && !r.Unread && r.Error == ""
 }
 
 // Why says what's left to do, in a sentence.
@@ -821,6 +880,8 @@ func (r *TeamReach) Why() string {
 		return ""
 	case len(r.Leaving) > 0:
 		s = andList(r.Leaving) + " can still read it"
+	case r.Stuck != "":
+		return r.Stuck
 	case len(r.Joining) > 0:
 		s = andList(r.Joining) + plural(len(r.Joining), " isn't", " aren't") + " in yet"
 	case r.Rekeying:
@@ -883,7 +944,7 @@ func (e *Engine) TeamInfo(ctx context.Context, t *Vault, o *Opened, failed map[s
 	for _, v := range o.Projects() {
 		if v.teams.rec.grant(t.ID) != nil {
 			seen[v.ID] = true
-			out.Reach = append(out.Reach, e.teamReach(v, t, in, failed[v.ID]))
+			out.Reach = append(out.Reach, e.teamReach(ctx, o, v, t, in, failed[v.ID]))
 		}
 	}
 	for _, p := range meta.Projects {
@@ -903,7 +964,7 @@ func (e *Engine) TeamInfo(ctx context.Context, t *Vault, o *Opened, failed map[s
 	return out
 }
 
-func (e *Engine) teamReach(v, t *Vault, in map[string]string, err error) TeamReach {
+func (e *Engine) teamReach(ctx context.Context, o *Opened, v, t *Vault, in map[string]string, err error) TeamReach {
 	g := v.teams.rec.grant(t.ID)
 	r := TeamReach{VaultID: v.ID, Project: v.ProjectID, Owner: v.accountName(v.owner()), Role: g.Role, All: !g.Limited, Reads: v.reads(g),
 		Runs: e.mayManageTeam(v) == nil, Rekeying: v.Manages() && v.needsListKey()}
@@ -914,6 +975,9 @@ func (e *Engine) teamReach(v, t *Vault, in map[string]string, err error) TeamRea
 		p := v.teams.rec.person(a)
 		switch {
 		case a == v.owner():
+		case p != nil && p.Out && v.mem.list.get(a) != nil:
+			// The record comes first: the list still has to follow.
+			r.Leaving = append(r.Leaving, in[a])
 		case p != nil && p.Out:
 			r.KeptOut = append(r.KeptOut, in[a])
 		case p == nil || !slices.Contains(p.Teams, t.ID) || v.mem.list.get(a) == nil:
@@ -923,19 +987,65 @@ func (e *Engine) teamReach(v, t *Vault, in map[string]string, err error) TeamRea
 		}
 	}
 	for _, p := range v.teams.rec.People {
-		if _, still := in[p.Account]; !still && slices.Contains(p.Teams, t.ID) && !p.Out {
+		_, still := in[p.Account]
+		listed := v.mem.list.get(p.Account) != nil
+		if !still && (slices.Contains(p.Teams, t.ID) && (!p.Out || listed) || p.Role == "" && listed) {
 			r.Leaving = append(r.Leaving, cmp.Or(p.Name, short(p.Account)))
 		}
+	}
+	if v.Manages() {
+		r.Stuck = e.stillIn(ctx, o, v)
 	}
 	if err != nil {
 		r.Error = err.Error()
 	} else if !r.Done() && (!r.Runs || len(r.Joining) > 0 && !v.Mine()) {
-		r.Waiting = r.Owner // someone new is let in by a machine their team vouches for
+		r.Waiting = r.Owner // someone new is let in by the owner's machines
+		if _, ok := in[v.owner()]; !ok && len(r.Joining) > 0 {
+			r.Waiting += ", who isn't in the team"
+		}
 	}
 	for _, id := range v.OlderForTeams() {
 		r.Older = append(r.Older, v.Person(id))
 	}
 	return r
+}
+
+// stillIn says who reads an environment of project v without being in the
+// project any more, where this machine can't take them out: it can't read
+// the environment, or only follows there. The relay knows whom it serves.
+func (e *Engine) stillIn(ctx context.Context, o *Opened, v *Vault) string {
+	for _, en := range v.envs.list.Envs {
+		ev := o.get(en.Vault)
+		if ev != nil && !e.Follows(ev) || ev == nil && (o.Failed[en.Vault] != nil || e.Offline != nil) {
+			continue
+		}
+		accounts, known := o.left[en.Vault]
+		if !known {
+			if ev != nil {
+				accounts = sortedKeys(accountsOf(ev.mem.list))
+			} else if accounts, _, _ = e.Client.MemberList(ctx, en.Vault); accounts == nil {
+				accounts = []string{}
+			}
+			accounts = slices.DeleteFunc(accounts, func(a string) bool { return v.RoleOf(a) != "" })
+			if o.left == nil {
+				o.left = map[string][]string{}
+			}
+			o.left[en.Vault] = accounts
+		}
+		if len(accounts) == 0 {
+			continue
+		}
+		var names []string
+		for _, a := range accounts {
+			names = append(names, v.accountName(a))
+		}
+		why := "this machine can't read"
+		if ev != nil {
+			why = "this machine only follows in"
+		}
+		return fmt.Sprintf("%s can still read %s, which %s: a machine that runs it takes them out", andList(names), en.Name, why)
+	}
+	return ""
 }
 
 // teamOffer is what an invite to t says it reaches.
@@ -972,28 +1082,25 @@ func (e *Engine) namePeer(m Member) error {
 }
 
 // noteTeam keeps what a team says of its projects on this machine: which
-// account owns each, and who runs it (PROTOCOL.md §5.9).
+// account owns each (PROTOCOL.md §5.9). Once this machine opened a project
+// it knows that itself, and no team changes it.
 func (e *Engine) noteTeam(t *Vault) error {
 	if !t.IsTeam() || t.RoleOf(e.Config.AccountID) == "" {
 		return nil
 	}
 	changed := false
 	for _, p := range t.teamMeta().Projects {
-		if p.Owner == e.Config.AccountID {
+		if o, sure := e.knownOwner(p.Vault); p.Owner == e.Config.AccountID || sure && o != p.Owner {
 			continue
 		}
-		cur := e.Config.TeamProjects[p.Vault]
-		if cur.Owner != "" && cur.Owner != p.Owner {
-			continue // a vault has one owner: the first word stands
-		}
-		next := home.TeamProject{Owner: p.Owner, Runners: sorted(append(slices.Clone(cur.Runners), p.Runners...))}
-		if cur.Owner == next.Owner && slices.Equal(cur.Runners, next.Runners) {
-			continue
+		cur := e.Config.TeamProjects[p.Vault].Owner
+		if cur == p.Owner || cur != "" && !e.Client.Lists(p.Vault, p.Owner) {
+			continue // put right only when that account really has it
 		}
 		if e.Config.TeamProjects == nil {
 			e.Config.TeamProjects = map[string]home.TeamProject{}
 		}
-		e.Config.TeamProjects[p.Vault] = next
+		e.Config.TeamProjects[p.Vault] = home.TeamProject{Owner: p.Owner}
 		changed = true
 		if p.OwnerName != "" {
 			if err := e.namePeer(Member{Account: p.Owner, Name: p.OwnerName}); err != nil {

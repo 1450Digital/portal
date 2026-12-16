@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"slices"
 
 	"github.com/1450digital/portal/internal/home"
 	"github.com/1450digital/portal/internal/vaultlog"
@@ -36,8 +35,6 @@ type trustedProject struct {
 	Owner string `json:"owner"`
 	// Via is the admin who invited this account, if not the owner.
 	Via string `json:"via,omitempty"`
-	// Runners ran the project when a team brought it (§5.9).
-	Runners []string `json:"runners,omitempty"`
 }
 
 func (v *Vault) trustRecord() trustRecord {
@@ -70,7 +67,7 @@ func (e *Engine) trusts() (trustRecord, error) {
 		if owner == "" || owner == e.Config.AccountID {
 			continue
 		}
-		r.Projects[id] = trustedProject{Owner: owner, Via: e.Config.InvitedBy[id], Runners: e.Config.TeamProjects[id].Runners}
+		r.Projects[id] = trustedProject{Owner: owner, Via: e.Config.InvitedBy[id]}
 	}
 	return r, nil
 }
@@ -107,6 +104,9 @@ func (e *Engine) noteTrust(v *Vault) error {
 		if t.Owner == "" || t.Owner == e.Config.AccountID || v.Personal() && id != v.Shared {
 			continue
 		}
+		if o, sure := e.knownOwner(id); sure && o != t.Owner {
+			continue
+		}
 		if t.Via != "" && e.Config.InvitedBy[id] == "" {
 			if e.Config.InvitedBy == nil {
 				e.Config.InvitedBy = map[string]string{}
@@ -114,18 +114,13 @@ func (e *Engine) noteTrust(v *Vault) error {
 			e.Config.InvitedBy[id] = t.Via
 			changed = true
 		}
-		cur := e.Config.TeamProjects[id]
-		if cur.Owner != "" && cur.Owner != t.Owner {
-			continue // a vault has one owner: the first word stands
-		}
-		next := home.TeamProject{Owner: t.Owner, Runners: sorted(append(slices.Clone(cur.Runners), t.Runners...))}
-		if cur.Owner == next.Owner && slices.Equal(cur.Runners, next.Runners) || e.trustsOwner(t.Owner) && len(t.Runners) == 0 {
+		if e.Config.TeamProjects[id].Owner == t.Owner || e.trustsOwner(t.Owner) {
 			continue
 		}
 		if e.Config.TeamProjects == nil {
 			e.Config.TeamProjects = map[string]home.TeamProject{}
 		}
-		e.Config.TeamProjects[id] = next
+		e.Config.TeamProjects[id] = home.TeamProject{Owner: t.Owner}
 		changed = true
 	}
 	if !changed {
@@ -203,7 +198,6 @@ func (v *Vault) addTrust(ctx context.Context, r trustRecord) error {
 			if had.Via == "" {
 				had.Via = t.Via
 			}
-			had.Runners = sorted(append(slices.Clone(had.Runners), t.Runners...))
 			next.Projects[id] = had
 		}
 		was, _ := json.Marshal(cur)

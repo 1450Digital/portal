@@ -162,8 +162,12 @@ func (v *Vault) manages(account string) bool {
 // the admin lies in epochs this account can't read. So the inviter, whom
 // this account met through the invite code, counts as running the team
 // until a member list is in force; from then on the list decides.
+//
+// An environment's vouchers are the admins its project's own member list
+// names. A project that came through a team has none: only its owner's
+// machines let someone in through a team (mayKey).
 func (v *Vault) vouchedFor(account string) bool {
-	return account != "" && v.mem.by == "" && (account == v.vouched || slices.Contains(v.vouchers, account))
+	return account != "" && v.mem.by == "" && !v.Mine() && v.joinedLate() && (account == v.vouched || slices.Contains(v.vouchers, account))
 }
 
 // Manages reports whether this account runs the team: the owner or an admin.
@@ -199,7 +203,7 @@ func (v *Vault) counts(account string, ver *Version) bool {
 			return true
 		}
 		if role != RoleAdmin {
-			return path == accessPath
+			return false
 		}
 		switch path {
 		case policyPath, envsPath:
@@ -226,24 +230,26 @@ func (v *Vault) counts(account string, ver *Version) bool {
 	return role == RoleAdmin || role == RoleWriter
 }
 
-// applyMembers replays a version of the member list.
-func (v *Vault) applyMembers(ver *Version, account string) {
+// applyMembers replays a version of the member list, and reports whether it
+// counts.
+func (v *Vault) applyMembers(ver *Version, account string) bool {
 	if !v.manages(account) || !v.pol.p.Admin(ver.Author) {
-		return
+		return false
 	}
 	var l memberList
 	if ver.Op == vaultlog.OpPut && json.Unmarshal(ver.Content, &l) != nil {
-		return
+		return false
 	}
 	v.noteHands(l)
 	v.mem = memberState{list: l, by: ver.Author, at: ver.At}
+	return true
 }
 
 // Person names who wrote something: "Sara · sara-mbp" for a teammate's
 // machine, the machine's name for this account's own.
 func (v *Vault) Person(deviceID string) string {
 	name := v.DeviceName(deviceID)
-	acct := v.e.accountOf(deviceID)
+	acct := v.accountOf(deviceID)
 	if acct == "" || acct == v.e.Config.AccountID {
 		return name
 	}
@@ -517,13 +523,54 @@ func (e *Engine) setRelayMembers(ctx context.Context, v *Vault, l memberList) er
 	for _, x := range l.Members {
 		accounts = append(accounts, x.Account)
 	}
-	return e.Client.SetMembers(ctx, v.ID, accounts, l.admins())
+	err := e.Client.SetMembers(ctx, v.ID, accounts, l.admins())
+	if !isNoAccount(err) {
+		return err
+	}
+	// One of them doesn't exist, and the relay refuses the lot. Who is taken
+	// out goes first, then the others one by one, without that one.
+	have, _, err := e.Client.MemberList(ctx, v.ID)
+	if err != nil {
+		return err
+	}
+	in := func(list []string) (admins []string) {
+		for _, a := range l.admins() {
+			if slices.Contains(list, a) {
+				admins = append(admins, a)
+			}
+		}
+		return admins
+	}
+	served := slices.DeleteFunc(slices.Clone(accounts), func(a string) bool { return !slices.Contains(have, a) })
+	if err := e.Client.SetMembers(ctx, v.ID, served, in(served)); err != nil {
+		return err
+	}
+	for _, a := range accounts {
+		if slices.Contains(served, a) {
+			continue
+		}
+		next := append(slices.Clone(served), a)
+		if err := e.Client.SetMembers(ctx, v.ID, next, in(next)); isNoAccount(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		served = next
+	}
+	return nil
+}
+
+// isNoAccount: the relay knows no account by one of the IDs it was given.
+func isNoAccount(err error) bool {
+	var api *relayclient.APIError
+	return errors.As(err, &api) && api.Status == http.StatusBadRequest && strings.Contains(err.Error(), "no such account")
 }
 
 // addMember lets m into project v by name. The list comes first, then the
 // key: a machine that stops in between leaves a member without a key, which
 // the next one that runs the project gives them (finishList).
 func (e *Engine) addMember(ctx context.Context, v *Vault, m Member, ownerName string) error {
+	e.noteInvited(v, m.Account)
 	return e.changeProject(ctx, v, func(p *teamPlan) error {
 		p.ownerName = ownerName
 		x := p.at(m.Account)
@@ -727,8 +774,8 @@ func acceptInvite(ctx context.Context, client *relayclient.Client, code string, 
 		}
 		// Told to this account's other machines. If that fails now, the
 		// daemon's next sync does it.
-		if vs, err := e.openVaults(ctx); err == nil {
-			_ = e.ShareTrust(ctx, vs)
+		if o, err := e.OpenAll(ctx); err == nil {
+			_ = e.ShareTrust(ctx, o.Vaults)
 		}
 		return nil
 	}
@@ -751,6 +798,9 @@ func acceptInvite(ctx context.Context, client *relayclient.Client, code string, 
 // by owner, and added by via (the owner, or an admin who vouches for the
 // owner). Both are trusted to own projects this account accepted.
 func (e *Engine) trustProject(vault, owner, ownerName, via, viaName string) error {
+	if o, sure := e.knownOwner(vault); sure && o != owner {
+		return errors.New("SECURITY: that invite is to something this machine already knows as someone else's: don't accept it, and ask who sent it")
+	}
 	trust := map[string]string{via: viaName}
 	if owner != via {
 		trust[owner] = ownerName

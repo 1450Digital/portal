@@ -121,6 +121,8 @@ type span struct {
 	added   uint64
 	revoked uint64
 	gone    bool
+	// signed: the device signed a link of this chain, so it's really on it.
+	signed bool
 }
 
 // Checkpoint returns the state to persist for future verification.
@@ -199,8 +201,8 @@ func (s *State) ActiveAt(id string, seq uint64) (pcrypto.DevicePublic, bool) {
 
 // Chains finds the verified chain a device is or was on. A *State is the
 // chain of one account; a Set holds several, for vaults shared between
-// accounts (PROTOCOL.md §5.7). Device IDs come from the device's keys, so a
-// device is on at most one chain.
+// accounts (PROTOCOL.md §5.7). Device IDs come from the device's keys, but an
+// account can add a device that isn't its own: see Set.ChainOf.
 type Chains interface {
 	ChainOf(deviceID string) (*State, bool)
 }
@@ -216,14 +218,22 @@ func (s *State) ChainOf(id string) (*State, bool) {
 // Set is several accounts' verified chains.
 type Set []*State
 
-// ChainOf returns the chain the device is or was on.
+// ChainOf returns the chain the device is or was on. Nothing asks a device
+// before an account adds it, so it can be on several: the one it signed a
+// link of is its own, and otherwise the first of the set counts.
 func (cs Set) ChainOf(id string) (*State, bool) {
+	var first *State
 	for _, s := range cs {
-		if st, ok := s.ChainOf(id); ok {
-			return st, true
+		if sp, ok := s.history[id]; ok {
+			if sp.signed {
+				return s, true
+			}
+			if first == nil {
+				first = s
+			}
 		}
 	}
-	return nil, false
+	return first, first != nil
 }
 
 // Account returns the chain of an account, or nil.
@@ -261,7 +271,7 @@ func Verify(links []Link, accountID string) (*State, error) {
 		Seq:       0,
 		Head:      g.Hash(),
 		active:    map[string]pcrypto.DevicePublic{g.Subject.ID: g.Subject},
-		history:   map[string]*span{g.Subject.ID: {dev: g.Subject}},
+		history:   map[string]*span{g.Subject.ID: {dev: g.Subject, signed: true}},
 	}
 	for i := 1; i < len(links); i++ {
 		if err := s.apply(&links[i]); err != nil {
@@ -327,6 +337,7 @@ func (s *State) apply(l *Link) error {
 	default:
 		return ErrUnknownOp
 	}
+	s.history[l.SignerID].signed = true
 	s.Seq = l.Seq
 	s.Head = l.Hash()
 	return nil

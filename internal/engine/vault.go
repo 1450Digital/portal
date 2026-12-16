@@ -113,8 +113,6 @@ type Vault struct {
 	// vouchers, for an environment's vault, are the project's admins when
 	// this machine opened it: they run the environment until its own
 	// member list is in force, as vouched does for a project (envteam.go).
-	// For a project that came with a team, they're those the team says run
-	// it (teams.go).
 	vouchers []string
 	// from is the first epoch this machine reads from, if it was out of
 	// the vault for a while: it holds older keys, but not all since.
@@ -251,7 +249,7 @@ func (v *Vault) startEpoch(en *vaultlog.Entry) error {
 			starts[a] = max(starts[a], n)
 		}
 	}
-	if acct := v.e.accountOf(en.AuthorID); acct != "" {
+	if acct := v.accountOf(en.AuthorID); acct != "" {
 		starts[acct] = max(starts[acct], en.ChainSeq)
 	}
 	v.epochStarts = starts
@@ -272,8 +270,8 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 		// It is only a cache of what the relay holds: rebuild it.
 		cache = &home.VaultCache{}
 	}
-	if o := e.Config.Owners[id]; o != "" && e.Client.Owner(id) == e.Config.AccountID {
-		e.Client.SetOwner(id, o) // a teammate's, known before the relay lists it
+	if o, sure := e.knownOwner(id); sure {
+		e.Client.SetOwner(id, o) // whatever the relay lists, or before it does
 	}
 	grants, err := e.Client.Grants(ctx, id)
 	err = e.outOfTeam(id, err)
@@ -387,6 +385,14 @@ func (e *Engine) OpenVault(ctx context.Context, id string) (*Vault, error) {
 	if err := v.saveCache(); err != nil {
 		return nil, err
 	}
+	if v.joinedLate() && v.Latest(projectMetaPath) == nil {
+		// Let in a moment ago: what the vault is hasn't been written again
+		// under the new key yet, so nothing can be said of it.
+		return nil, ErrNoAccess
+	}
+	if err := e.keepOwner(v); err != nil {
+		return nil, err
+	}
 	if err := e.noteEnvs(v); err != nil {
 		return nil, err
 	}
@@ -492,7 +498,7 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 		v.head.ChainSeqs = map[string]uint64{}
 		return nil
 	}
-	h, err := vaultlog.Verify(en, v.ID, v.head, v.e.chains())
+	h, err := vaultlog.Verify(en, v.ID, v.head, v.chains())
 	if err != nil {
 		return fmt.Errorf("%w: entry %d: %w", ErrLogInvalid, en.Seq, err)
 	}
@@ -537,18 +543,24 @@ func (v *Vault) apply(en *vaultlog.Entry) error {
 			v.head = h
 			return nil
 		}
-		v.latest[ver.Path] = ver
-		if ver.Path == policyPath {
-			v.pol.apply(ver, v.manages(h.Account))
-		}
-		if ver.Path == membersPath {
-			v.applyMembers(ver, h.Account)
-		}
-		if ver.Path == teamsPath {
+		// A record that doesn't count isn't the latest one either: written
+		// again under a new key, by a machine that may, it would count.
+		ok := true
+		switch ver.Path {
+		case policyPath:
+			ok = v.pol.apply(ver, v.manages(h.Account))
+		case membersPath:
+			ok = v.applyMembers(ver, h.Account)
+		case teamsPath:
 			v.applyTeamRecord(ver)
+		case envsPath:
+			ok = v.applyEnvs(ver, h.Account)
 		}
-		if ver.Path == envsPath {
-			v.applyEnvs(ver, h.Account)
+		if !ok && ver.Path != policyPath {
+			ver.Ignored = true // a policy is kept for the history (IgnoredPolicy)
+		}
+		if ok {
+			v.latest[ver.Path] = ver
 		}
 		if ver.Path == projectMetaPath && ver.Op == vaultlog.OpPut {
 			// The project's name, here rather than after opening so a
@@ -733,14 +745,10 @@ func (v *Vault) Answers(projectID string) bool {
 // remember notes a vault's project and former names in the config, so later
 // lookups (and offline ones) go straight to it.
 func (e *Engine) remember(v *Vault) error {
-	changed := false
-	if !v.Mine() && e.Config.Owners[v.ID] != v.Owner {
-		if e.Config.Owners == nil {
-			e.Config.Owners = map[string]string{}
-		}
-		e.Config.Owners[v.ID] = v.Owner
-		changed = true
+	if err := e.keepOwner(v); err != nil {
+		return err
 	}
+	changed := false
 	if v.IsTeam() && v.TeamSetUp() && e.Config.Teams[v.ID] != v.TeamName() {
 		if e.Config.Teams == nil {
 			e.Config.Teams = map[string]string{}

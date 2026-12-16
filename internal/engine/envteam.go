@@ -45,7 +45,7 @@ type vouchers struct {
 func (e *Engine) vouchersFor(id string) []string {
 	e.envAdmins.mu.Lock()
 	defer e.envAdmins.mu.Unlock()
-	return append(slices.Clone(e.envAdmins.m[id]), e.Config.TeamProjects[id].Runners...)
+	return slices.Clone(e.envAdmins.m[id])
 }
 
 func (e *Engine) setVouchers(id string, admins []string) {
@@ -71,8 +71,8 @@ func (e *Engine) noteEnvs(v *Vault) error {
 	for _, en := range v.envs.list.Envs {
 		if o := v.owner(); o != e.Config.AccountID {
 			e.Client.SetOwner(en.Vault, o)
-			if t := e.Config.TeamProjects; t[v.ID].Owner == o && (t[en.Vault].Owner != o || !slices.Equal(t[en.Vault].Runners, v.mem.list.admins())) {
-				t[en.Vault] = home.TeamProject{Owner: o, Runners: v.mem.list.admins()}
+			if t := e.Config.TeamProjects; t[v.ID].Owner == o && t[en.Vault].Owner != o {
+				t[en.Vault] = home.TeamProject{Owner: o}
 				changed = true
 			}
 		}
@@ -155,6 +155,9 @@ func (e *Engine) syncEnvs(ctx context.Context, dev *Vault, opened *Opened) error
 				first = cmpOr(first, fmt.Errorf("environment %s: %w", en.Name, err))
 				continue
 			}
+		}
+		if e.Follows(ev) {
+			continue // its rules don't let this machine: see stillIn
 		}
 		if err := e.applyEnv(ctx, dev, ev, en, nil); err != nil {
 			first = cmpOr(first, fmt.Errorf("environment %s: %w", en.Name, err))
@@ -299,8 +302,11 @@ func (e *Engine) RestrictEnv(ctx context.Context, dev *Vault, name string, restr
 		return err
 	}
 	if err := e.setEnvs(ctx, dev, func(l EnvList) (EnvList, error) {
-		if en := l.entry(name); en != nil {
-			en.Restricted = restricted
+		if en := l.entry(name); en != nil && en.Restricted != restricted {
+			en.Restricted, en.Since = restricted, 0
+			if restricted && dev.everShared() {
+				en.Since = ev.Head()
+			}
 		}
 		return l, nil
 	}); err != nil {
@@ -308,13 +314,7 @@ func (e *Engine) RestrictEnv(ctx context.Context, dev *Vault, name string, restr
 	}
 	en := *dev.Environments().entry(name)
 	if dev.everShared() {
-		if err := e.applyEnv(ctx, dev, ev, en, func(p *teamPlan) {
-			for _, x := range p.people {
-				if restricted {
-					x.direct = "" // no one is granted at first
-				}
-			}
-		}); err != nil {
+		if err := e.applyEnv(ctx, dev, ev, en, nil); err != nil {
 			return err
 		}
 	}
