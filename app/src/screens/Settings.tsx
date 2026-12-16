@@ -16,6 +16,7 @@ import {
   tilde,
   useAppUpdate,
 } from "../api";
+import { poll } from "../poll";
 import { type UpdateView, appUpdateView, plain } from "../updates";
 import { Checkbox, CommandBox, Segmented, Topbar } from "./common";
 
@@ -35,11 +36,7 @@ export function SettingsView({ route, go }: { route: Route; go: (r: Route) => vo
     }
   }, []);
   const loading = usePending(!s && !loadError);
-  useEffect(() => {
-    load();
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
-  }, [load]);
+  useEffect(() => poll(load, 5000), [load]);
 
   // The update mark and the tray lead to Updates, which is down the page.
   const updates = useRef<HTMLDivElement>(null);

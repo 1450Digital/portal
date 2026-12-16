@@ -2,27 +2,26 @@ import { Bot, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Bone, Busy, Button, SectionHeader, Skeleton, StatusSquare, type Tone, usePending } from "@portal/ui";
 import { NotRunning, type AgentEvent, type AgentSession, type AgentSessions, type Model, type Status, ago, api, plural, shortProject } from "../api";
+import { poll } from "../poll";
 import { CommandBox, ErrorLine, Stat, StatBone, Topbar } from "./common";
 
 /** This machine's agent sessions, polled while the screen is open. */
 export function useSessions(every = 2000): [AgentSessions | null, string | null, () => void] {
   const [data, setData] = useState<AgentSessions | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const load = useCallback(() => {
-    api.sessions().then(
-      (d) => {
-        setData(d);
-        setError(null);
-      },
-      // The window says when the daemon is away; what's here stays meanwhile.
-      (e) => !(e instanceof NotRunning) && setError(String(e instanceof Error ? e.message : e)),
-    );
-  }, []);
-  useEffect(() => {
-    load();
-    const t = setInterval(load, every);
-    return () => clearInterval(t);
-  }, [load, every]);
+  const load = useCallback(
+    () =>
+      api.sessions().then(
+        (d) => {
+          setData(d);
+          setError(null);
+        },
+        // The window says when the daemon is away; what's here stays meanwhile.
+        (e) => !(e instanceof NotRunning) && setError(String(e instanceof Error ? e.message : e)),
+      ),
+    [],
+  );
+  useEffect(() => poll(load, every), [load, every]);
   return [data, error, load];
 }
 

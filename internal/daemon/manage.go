@@ -86,6 +86,9 @@ func (d *Daemon) SetNewProjects(ctx context.Context, device string, on bool) err
 		if err := d.e.SetGetsNewProjects(ctx, dev, on); err != nil {
 			return err
 		}
+		if dev.ID == d.e.Device.ID() {
+			d.noteSettings(func(s *Settings) { s.Machine.NewProjects = on })
+		}
 		d.Kick()
 		return nil
 	})

@@ -72,3 +72,45 @@ func TestSettings(t *testing.T) {
 		t.Fatal("a dev build checked for releases")
 	}
 }
+
+// An open Settings screen asks every few seconds: it's answered while a sync
+// is still waiting on the relay, shows changes made here at once, and asks
+// the relay nothing.
+func TestSettingsDontWait(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r := newRig(t, ctx)
+	d := start(t, r.laptop)
+	eventually(t, "the first sync", func() bool { return d.Model() != nil })
+
+	busy, free := make(chan struct{}), make(chan struct{})
+	go d.do(ctx, func(context.Context) error { close(busy); <-free; return nil })
+	<-busy
+	soon, stop := context.WithTimeout(ctx, 2*time.Second)
+	s, err := d.Settings(soon)
+	stop()
+	close(free)
+	if err != nil || s.Machine.Projects != 1 || !s.Machine.NewProjects || s.Account.Machines != 1 {
+		t.Fatalf("while the loop was busy: %+v, %v", s, err)
+	}
+
+	off := false
+	if err := d.ChangeSettings(ctx, SettingsRequest{AutoUpdate: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ = d.Settings(ctx); s.Update.Auto {
+		t.Fatal("automatic updates still show as on")
+	}
+	if err := d.AddRoot(ctx, r.code); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ = d.Settings(ctx); len(s.Roots) != 1 {
+		t.Fatalf("roots after adding one: %v", s.Roots)
+	}
+	if err := d.RemoveRoot(ctx, s.Roots[0]); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ = d.Settings(ctx); len(s.Roots) != 0 {
+		t.Fatalf("roots after removing it: %v", s.Roots)
+	}
+}

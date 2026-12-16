@@ -387,6 +387,7 @@ func (d *Daemon) AddRoot(ctx context.Context, dir string) error {
 			}
 		}
 		d.e.Config.Roots = append(d.e.Config.Roots, dir)
+		d.noteSettings(nil)
 		return d.e.Home.SaveConfig(d.e.Config)
 	})
 }

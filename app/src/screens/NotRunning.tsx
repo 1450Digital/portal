@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { Button, Logo, PortalLoader, Waiting, usePending } from "@portal/ui";
 import { type Setup, setup as loadSetup, startDaemon } from "../api";
+import { poll } from "../poll";
 import { AppUpdateLine } from "./AppUpdateLine";
 import { CommandBox, ErrorLine } from "./common";
 
@@ -24,15 +25,14 @@ export function NotRunning() {
 
   useEffect(() => {
     let alive = true;
-    const poll = () =>
+    const ask = () =>
       loadSetup()
         .then((v) => alive && setS(v))
         .catch(() => alive && setS((v) => v ?? null));
-    poll();
-    const t = setInterval(poll, 3000);
+    const stop = poll(ask, 3000);
     return () => {
       alive = false;
-      clearInterval(t);
+      stop();
     };
   }, []);
 

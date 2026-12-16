@@ -89,6 +89,9 @@ type Daemon struct {
 	mu     sync.Mutex
 	status Status
 	model  *Model
+	// settings is what Settings shows of this machine and the account, as
+	// of the last sync. Replaced, never changed in place.
+	settings *Settings
 }
 
 // Status is the daemon's state, served on the LocalAPI.
@@ -361,6 +364,16 @@ func (d *Daemon) syncAll(ctx context.Context) {
 	}
 	teams, person := d.teamsOf(ctx, o, failed), gitUserName()
 	m, err := d.buildModel(ctx, out, o)
+	before, known := d.settingsNow()
+	news := before.Machine.NewProjects
+	if err == nil {
+		for _, mc := range m.Machines {
+			if mc.Self {
+				news, known = mc.NewProjects, true
+			}
+		}
+	}
+	settings := d.settingsOf(o.Projects(), news)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err != nil {
@@ -374,6 +387,9 @@ func (d *Daemon) syncAll(ctx context.Context) {
 	}
 	m.Teams, m.Person = teams, person
 	d.model = m
+	if known {
+		d.settings = &settings
+	}
 }
 
 func (d *Daemon) syncOne(ctx context.Context, co *home.Checkout) (st Checkout) {
@@ -542,6 +558,7 @@ func (d *Daemon) readSettings() {
 	d.mu.Lock()
 	d.status.Role = roleOf(d.e.Config)
 	d.mu.Unlock()
+	d.noteSettings(nil)
 }
 
 func roleOf(c *home.Config) string {

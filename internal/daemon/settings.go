@@ -117,51 +117,26 @@ func managed() string {
 	return ""
 }
 
-// Settings returns what the Settings screen shows.
+// Settings returns what the Settings screen shows, as of the last sync and
+// the changes made here since. It asks the relay nothing and doesn't wait
+// for the sync loop, so an open Settings screen never holds up a sync; only
+// before the first sync, or when none gets through, does it look for itself.
 func (d *Daemon) Settings(ctx context.Context) (Settings, error) {
-	var s Settings
-	err := d.do(ctx, func(ctx context.Context) error {
-		e := d.e
-		me := e.Device.ID()
-		s.Machine = SettingsMachine{ID: me, Name: e.Device.Public().Name, Mode: "files", Role: roleOf(e.Config), Follows: []string{}}
-		if e.Config.InjectOnly() {
-			s.Machine.Mode = "inject"
-		}
-		if ks, err := e.Home.Keystore(); err == nil {
-			s.Machine.Keystore = ks.Name()
-		}
-		if news, err := e.GetsNewProjects(ctx); err == nil {
-			s.Machine.NewProjects = news[me]
-		}
-		vs, err := e.ReadableVaults(ctx)
-		if err != nil && len(vs) == 0 {
-			d.Log.Warn("settings", "err", err)
-		}
-		for _, v := range vs {
-			if !slices.Contains(v.Access(), me) {
-				continue
+	s, ok := d.settingsNow()
+	if !ok {
+		if err := d.do(ctx, func(ctx context.Context) error {
+			vs, err := d.e.ReadableVaults(ctx)
+			if err != nil && len(vs) == 0 {
+				d.Log.Warn("settings", "err", err)
 			}
-			s.Machine.Projects++
-			if e.Follows(v) {
-				s.Machine.Follows = append(s.Machine.Follows, path.Base(v.ProjectID))
-			}
+			news, _ := d.e.GetsNewProjects(ctx)
+			s = d.settingsOf(vs, news[d.e.Device.ID()])
+			return nil
+		}); err != nil {
+			return s, err
 		}
-		s.Account = SettingsAccount{ID: e.Config.AccountID, Relay: e.Config.Relay}
-		for _, dev := range e.Chain.Devices() {
-			if engine.IsRecoveryKit(dev) {
-				s.Account.RecoveryKit = dev.ID
-			} else {
-				s.Account.Machines++
-			}
-		}
-		s.Update = SettingsUpdate{Version: version.Version, Auto: !e.Config.NoAutoUpdate, Managed: managed()}
-		s.Roots = append([]string{}, e.Config.Roots...)
-		s.Home = e.Home.Dir
-		return nil
-	})
-	if err != nil {
-		return s, err
 	}
+	s.Update.Managed = managed()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	s.Account.Live, s.Account.Offline = d.status.Live, d.status.Offline
@@ -169,6 +144,82 @@ func (d *Daemon) Settings(ctx context.Context) (Settings, error) {
 	u := d.update
 	s.Update.Latest, s.Update.Newer, s.Update.Checked, s.Update.Error = u.latest, u.newer, u.checked, u.err
 	return s, nil
+}
+
+// settingsNow returns the settings last noted, if any.
+func (d *Daemon) settingsNow() (Settings, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.settings == nil {
+		return Settings{}, false
+	}
+	return *d.settings, true
+}
+
+// settingsOf is the part of Settings that comes from the engine: vs are the
+// projects this machine reads. Runs on the sync loop.
+func (d *Daemon) settingsOf(vs []*engine.Vault, newProjects bool) Settings {
+	e := d.e
+	me := e.Device.ID()
+	var s Settings
+	s.Machine = SettingsMachine{ID: me, Name: e.Device.Public().Name, Mode: "files", NewProjects: newProjects}
+	if e.Config.InjectOnly() {
+		s.Machine.Mode = "inject"
+	}
+	if ks, err := e.Home.Keystore(); err == nil {
+		s.Machine.Keystore = ks.Name()
+	}
+	s.Machine.Projects, s.Machine.Follows = d.reads(vs)
+	s.Account = SettingsAccount{ID: e.Config.AccountID, Relay: e.Config.Relay}
+	for _, dev := range e.Chain.Devices() {
+		if engine.IsRecoveryKit(dev) {
+			s.Account.RecoveryKit = dev.ID
+		} else {
+			s.Account.Machines++
+		}
+	}
+	s.Update.Version = version.Version
+	s.Home = e.Home.Dir
+	d.configOf(&s)
+	return s
+}
+
+// configOf sets what Settings shows of this machine's config.
+func (d *Daemon) configOf(s *Settings) {
+	c := d.e.Config
+	s.Machine.Role, s.Update.Auto, s.Roots = roleOf(c), !c.NoAutoUpdate, append([]string{}, c.Roots...)
+}
+
+// reads counts the projects this machine is given among vs, and names those
+// it follows in.
+func (d *Daemon) reads(vs []*engine.Vault) (n int, follows []string) {
+	follows = []string{}
+	for _, v := range vs {
+		if !slices.Contains(v.Access(), d.e.Device.ID()) {
+			continue
+		}
+		n++
+		if d.e.Follows(v) {
+			follows = append(follows, path.Base(v.ProjectID))
+		}
+	}
+	return n, follows
+}
+
+// noteSettings changes what Settings shows, the config with it, until the
+// next sync works it out again. Runs on the sync loop.
+func (d *Daemon) noteSettings(change func(*Settings)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.settings == nil {
+		return
+	}
+	s := *d.settings
+	d.configOf(&s)
+	if change != nil {
+		change(&s)
+	}
+	d.settings = &s
 }
 
 // SettingsRequest changes a setting; unset fields stay as they are.
@@ -198,6 +249,7 @@ func (d *Daemon) ChangeSettings(ctx context.Context, r SettingsRequest) error {
 			if err := save(func(c *home.Config) { c.NoAutoUpdate = !*r.AutoUpdate }); err != nil {
 				return err
 			}
+			d.noteSettings(nil)
 		}
 		if r.Role == "" {
 			return nil
@@ -245,6 +297,8 @@ func (d *Daemon) ChangeSettings(ctx context.Context, r SettingsRequest) error {
 		d.mu.Lock()
 		d.status.Role = roleOf(e.Config)
 		d.mu.Unlock()
+		n, follows := d.reads(vs)
+		d.noteSettings(func(s *Settings) { s.Machine.Projects, s.Machine.Follows = n, follows })
 		d.Kick()
 		return nil
 	})
@@ -330,6 +384,7 @@ func (d *Daemon) RemoveRoot(ctx context.Context, dir string) error {
 		drop := func(c *home.Config) { c.Roots = slices.DeleteFunc(c.Roots, func(r string) bool { return r == dir }) }
 		drop(cfg)
 		drop(d.e.Config)
+		d.noteSettings(nil)
 		return d.e.Home.SaveConfig(cfg)
 	})
 }
