@@ -4,6 +4,7 @@ import { type Setup, setup as loadSetup, startDaemon } from "../api";
 import { poll } from "../poll";
 import { AppUpdateLine } from "./AppUpdateLine";
 import { CommandBox, ErrorLine } from "./common";
+import { FirstRun, kitUnsaved } from "./FirstRun";
 
 /** How long a started daemon gets to answer. */
 const START_WAIT = 20_000;
@@ -12,15 +13,17 @@ const START_WAIT = 20_000;
  * Shown while no daemon answers on this machine's socket. Polling continues,
  * so the app moves on by itself once the daemon is up.
  *
- * Signing in stays in the terminal (it prints the recovery kit, and the
- * pairing code flow is a terminal one on servers too). Once this machine is
- * on an account, the app starts the daemon itself with the CLI it carries.
+ * The packaged app carries the CLI: it puts this machine on an account
+ * (FirstRun) and starts the daemon itself. A build without it (tauri dev)
+ * says what to type instead.
  */
 export function NotRunning() {
   // undefined: not known yet. Reading the terminal's PATH can take a few seconds.
   const [s, setS] = useState<Setup | null | undefined>(undefined);
   const asking = usePending(s === undefined);
   const [busy, setBusy] = useState(false);
+  // An account is being made here: stay until its kit is saved.
+  const [settingUp, setSettingUp] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -69,7 +72,22 @@ export function NotRunning() {
     );
   }
 
-  // Not on an account yet: the terminal does that part.
+  if (s?.bundled && (!s.logged_in || settingUp || (!busy && kitUnsaved()))) {
+    return (
+      <FirstRun
+        loggedIn={s.logged_in}
+        command={cmd}
+        working={setSettingUp}
+        done={() => {
+          setS({ ...s, logged_in: true });
+          setSettingUp(false);
+          start();
+        }}
+      />
+    );
+  }
+
+  // Not on an account yet, and no CLI in here to do it with.
   if (s && !s.logged_in) {
     return (
       <Shell>
@@ -95,7 +113,7 @@ export function NotRunning() {
   return (
     <Shell busy={busy}>
       <h1 className="p-title" style={{ fontSize: 36, lineHeight: "40px" }}>
-        Portal isn't running on this machine
+        {busy ? "Starting Portal…" : "Portal isn't running on this machine"}
       </h1>
       <p className="p-desc">
         The app shows what the Portal daemon sees. Start it once and it keeps this machine in sync from login on.

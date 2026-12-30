@@ -20,13 +20,7 @@ Caddy gets and renews the TLS certificate. Clients refuse plain `http://` to any
 
 Each tester creates their own account, which needs the registration token. Send them [docs/ALPHA.md](../../docs/ALPHA.md), the tester guide, with the relay address; send the token apart, privately. In short:
 
-**On a Mac:** download `Portal_*.dmg` from the [latest release](https://github.com/1450Digital/portal/releases/latest), drag Portal to Applications and open it. The app puts `portal` in `~/.local/bin` and shows the sign-in command. If macOS won't open an unsigned alpha build, run `xattr -dr com.apple.quarantine /Applications/Portal.app` once. Then, in a terminal:
-
-```bash
-PORTAL_REGISTRATION_TOKEN=<token> portal login --relay https://relay.example.com
-```
-
-and click **Start Portal** in the app.
+**On a Mac:** download `Portal_*.dmg` from the [latest release](https://github.com/1450Digital/portal/releases/latest), drag Portal to Applications and open it. If macOS won't open an unsigned alpha build, run `xattr -dr com.apple.quarantine /Applications/Portal.app` once. The app asks for the relay address and the token, shows the recovery kit and starts Portal.
 
 **On Linux or a server** (or a Mac without the app):
 
@@ -36,7 +30,7 @@ PORTAL_REGISTRATION_TOKEN=<token> portal login --relay https://relay.example.com
 portal daemon install
 ```
 
-`portal login` prints their recovery kit; ask them to keep it. Their other machines join with `portal join --relay https://relay.example.com` and need no token.
+They see their recovery kit once; ask them to keep it. Their other machines join with `portal join --relay https://relay.example.com` and need no token.
 
 When something goes wrong, ask for the output of `portal doctor` from the machine in question. It names what's wrong and how to fix it, and holds no secret values.
 
@@ -50,7 +44,16 @@ To stop new sign-ups, change the token in `.env` and `docker compose up -d`. Exi
 PORTAL_RELAY_REGISTRATION_TOKEN=… portal relay --addr 127.0.0.1:8740 --data /var/lib/portal-relay
 ```
 
-Put any TLS reverse proxy in front. It must pass WebSocket upgrades and not time out long-lived connections (see the Caddyfile here).
+Put any TLS reverse proxy in front, and add `--trust-proxy` if nothing but the proxy can reach the relay. Otherwise the relay takes everyone for the proxy: they share one limit on pairing (10 codes in 10 minutes), and whoever approves a machine sees the proxy's address instead of the machine's. The proxy has to add the client's address to `X-Forwarded-For`, as Caddy does by itself; if it sits behind another one (a CDN), the address is that one's. It must pass WebSocket upgrades and not time out long-lived connections (see the Caddyfile here).
+
+## Updating
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+Build when you update: `compose.yaml` passes the relay flags (`--trust-proxy`) that an older image doesn't know, and it won't start with them.
 
 ## Backups
 

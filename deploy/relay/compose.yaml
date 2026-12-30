@@ -10,6 +10,9 @@ services:
       context: ../..
       dockerfile: deploy/relay/Dockerfile
     restart: unless-stopped
+    # Only Caddy reaches the relay (no port is published), so the client
+    # address it passes on can be trusted.
+    command: ["--trust-proxy"]
     environment:
       PORTAL_RELAY_REGISTRATION_TOKEN: ${PORTAL_RELAY_REGISTRATION_TOKEN:?set it in .env}
     volumes:

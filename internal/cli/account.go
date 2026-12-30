@@ -29,7 +29,7 @@ const (
 
 func newLoginCommand() *cobra.Command {
 	var relayURL, account, name string
-	var noWait bool
+	var noWait, asJSON bool
 	var wait time.Duration
 	cmd := &cobra.Command{
 		Use:   "login",
@@ -78,13 +78,27 @@ Accounts on a private relay need $` + EnvRegistration + `.`,
 			token := os.Getenv(EnvRegistration)
 			e, err := engine.CreateAccount(cmd.Context(), h, relayURL, name, token)
 			var api *relayclient.APIError
+			refused := errors.As(err, &api) && api.Status == http.StatusUnauthorized
 			switch {
-			case errors.As(err, &api) && api.Status == http.StatusUnauthorized && token == "":
+			case refused && asJSON && token == "":
+				return errors.New("this relay needs a registration token to make an account: ask whoever runs it")
+			case refused && asJSON:
+				return errors.New("the relay refused that registration token: check it with whoever runs the relay")
+			case refused && token == "":
 				return fmt.Errorf("this relay needs a registration token to make an account. Ask whoever runs it, then:\n\n  %s=<token> portal login --relay %s\n\nAnother machine of an account you already have joins without one: portal join --relay %s", EnvRegistration, relayURL, relayURL)
-			case errors.As(err, &api) && api.Status == http.StatusUnauthorized:
+			case refused:
 				return fmt.Errorf("the relay refused that registration token (from $%s): check it with whoever runs the relay", EnvRegistration)
 			case err != nil:
 				return err
+			}
+			if asJSON {
+				l := setupIdentity(e)
+				if kit, err := e.NewRecoveryKit(cmd.Context()); err != nil {
+					l.KitError = err.Error()
+				} else {
+					l.Kit = kit.String()
+				}
+				return l.print(out)
 			}
 			fmt.Fprintf(out, "Created your Portal account. This machine is %s.\n\n", e.Device.Public().Name)
 			printIdentity(out, e)
@@ -100,6 +114,8 @@ Accounts on a private relay need $` + EnvRegistration + `.`,
 	cmd.Flags().StringVar(&relayURL, "relay", "", "relay URL (default $"+EnvRelay+")")
 	cmd.Flags().StringVar(&account, "account", "", "join this existing account")
 	cmd.Flags().StringVar(&name, "name", "", "name for this machine (default: hostname)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, jsonUsage)
+	cmd.MarkFlagsMutuallyExclusive("json", "account")
 	cmd.Flags().BoolVar(&noWait, "no-wait", false, "print the device card and exit instead of waiting for approval")
 	cmd.Flags().DurationVar(&wait, "wait", 10*time.Minute, "how long to wait for approval")
 	return cmd

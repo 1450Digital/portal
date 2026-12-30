@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { Bone, Button, Chip, Logo, Mosaic, Progress, Skeleton, StatusSquare, usePending } from "@portal/ui";
+import { Bone, Button, Chip, Progress, Skeleton, StatusSquare, usePending } from "@portal/ui";
 import { type ImportCandidate, api, pickFolder, plural, shortPath, shortProject } from "../api";
 import { Checkbox, CommandBox, ErrorLine } from "./common";
+import { SetupBrand } from "./SetupBrand";
 
 const id = (c: ImportCandidate) => `${c.root}\u0000${c.path}`;
 
@@ -85,34 +86,7 @@ export function Onboarding({ onDone, onJoin, synced, relay }: { onDone: () => vo
   return (
     <div className="window onboarding">
       <div className="titlebar" data-tauri-drag-region style={{ position: "absolute", left: 0, right: 0, border: 0 }} />
-      <aside className="onboarding-brand">
-        <div className="onboarding-mosaic">
-          <Mosaic width={360} height={320} cell={40} palette="brand" seed={11} fade={0.2} />
-          <div className="onboarding-logo">
-            <Logo />
-            <span style={{ fontWeight: 600 }}>Portal</span>
-          </div>
-        </div>
-        <div className="onboarding-pitch">
-          <h1 className="p-title" style={{ fontSize: 36, lineHeight: "40px" }}>
-            Your dev environment, on every machine.
-          </h1>
-          <ol className="onboarding-steps">
-            <li className="done">
-              <Chip tone="ok">01</Chip>
-              <span>Create your account</span>
-            </li>
-            <li>
-              <Chip tone="brand">02</Chip>
-              <span>Import what's on this Mac</span>
-            </li>
-            <li className="todo">
-              <Chip tone="empty">03</Chip>
-              <span>Add your other machines</span>
-            </li>
-          </ol>
-        </div>
-      </aside>
+      <SetupBrand step={2} />
 
       <main className="onboarding-main">
         <div className="onboarding-running">

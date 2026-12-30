@@ -931,6 +931,83 @@ button {
   align-items: center;
 }
 
+/* ---- First run: an account for this Mac ---- */
+
+/* From the top, not centred: an error mustn't move the fields. */
+.setup {
+  padding-top: max(72px, 18vh);
+}
+
+.setup-form {
+  width: 100%;
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 20px;
+}
+
+.setup-form > .segmented {
+  align-self: flex-start;
+}
+
+.setup-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* .input grows along a row; here it is in a column. */
+.setup-field .input {
+  flex: none;
+}
+
+/* Wide enough for the kit's key on one line. */
+.setup-kit {
+  width: 620px;
+  max-width: calc(100vw - 432px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.setup-kit pre {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 14px 18px;
+  border: 1px solid var(--line-strong);
+  font-size: 12px;
+  line-height: 19px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.setup-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: default;
+}
+
+.setup-other[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.setup-other summary {
+  cursor: pointer;
+}
+
+.conflict-show {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 /* ---- Daemon not running ---- */
 
 .notrunning {

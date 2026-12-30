@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -54,7 +55,22 @@ func newToken() string {
 	return pcrypto.EncodeID(b)
 }
 
-func clientIP(r *http.Request) string {
+// clientIP is the address a request came from. Behind a reverse proxy
+// (Config.TrustProxy) that is the last address in X-Forwarded-For: the one
+// the proxy itself added. Any before it are the client's own claim.
+func (s *Server) clientIP(r *http.Request) string {
+	if fwd := r.Header.Values("X-Forwarded-For"); len(fwd) > 0 {
+		if s.cfg.TrustProxy {
+			hops := strings.Split(fwd[len(fwd)-1], ",")
+			if ip := net.ParseIP(strings.TrimSpace(hops[len(hops)-1])); ip != nil {
+				return ip.String()
+			}
+		} else {
+			s.proxied.Do(func() {
+				s.log.Warn("requests come through a proxy, but --trust-proxy is off: everyone shares one pairing limit, and approvers see the proxy's address")
+			})
+		}
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
@@ -132,7 +148,7 @@ func (s *Server) openPairing(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, relayproto.CodeInvalid, "session must be 16 bytes and a1 48 bytes")
 		return
 	}
-	p, now, ip := s.pairs, s.now(), clientIP(r)
+	p, now, ip := s.pairs, s.now(), s.clientIP(r)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.sweep(now)

@@ -18,7 +18,7 @@ import (
 
 func newJoinCommand() *cobra.Command {
 	var relayURL, name string
-	var injectOnly, follower, source bool
+	var injectOnly, follower, source, asJSON bool
 	var wait time.Duration
 	cmd := &cobra.Command{
 		Use:   "join",
@@ -60,19 +60,30 @@ as a follower unless you pass --source.`,
 			e, reply, err := engine.PairJoin(ctx, h, engine.JoinOptions{
 				Relay: relayURL, Name: name, Mode: mode,
 				ShowCode: func(code string) {
+					if asJSON {
+						setupLine{Code: code}.print(out)
+						return
+					}
 					fmt.Fprintf(out, "On a machine that's already logged in, run:\n\n  portal approve %s\n\nWaiting… (Ctrl-C to cancel)\n", code)
 				},
 			})
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "\n✓ Approved by %s. This machine (%s) can read %d %s.\n",
-				reply.Approver, e.Device.Public().Name, reply.Projects, plural(reply.Projects, "project", "projects"))
 			if follower {
 				e.Config.Role = home.RoleFollower
 				if err := h.SaveConfig(e.Config); err != nil {
 					return err
 				}
+			}
+			if asJSON {
+				l := setupIdentity(e)
+				l.Approver, l.Projects = reply.Approver, &reply.Projects
+				return l.print(out)
+			}
+			fmt.Fprintf(out, "\n✓ Approved by %s. This machine (%s) can read %d %s.\n",
+				reply.Approver, e.Device.Public().Name, reply.Projects, plural(reply.Projects, "project", "projects"))
+			if follower {
 				fmt.Fprintln(out, "It's a follower: it receives every change and keeps its own edits until `portal push`.")
 			}
 			if e.Config.InjectOnly() {
@@ -86,6 +97,7 @@ as a follower unless you pass --source.`,
 	}
 	cmd.Flags().StringVar(&relayURL, "relay", "", "relay URL (default $"+EnvRelay+")")
 	cmd.Flags().StringVar(&name, "name", "", "name for this machine (default: hostname)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, jsonUsage)
 	cmd.Flags().BoolVar(&injectOnly, "inject-only", false, "never write secrets to this machine's disk")
 	cmd.Flags().BoolVar(&follower, "follower", false, "receive changes, and keep this machine's edits until `portal push`")
 	cmd.Flags().BoolVar(&source, "source", false, "send this machine's edits on their own (the default)")

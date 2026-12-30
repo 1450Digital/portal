@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Bone, Button, Chip, Skeleton, StatusSquare, usePending } from "@portal/ui";
 import { type ConflictRef, type ConflictView, type Side, ago, api, shortProject } from "../api";
-import { ErrorLine, Esc, Modal, ModalFoot } from "./common";
+import { CommandBox, ErrorLine, Esc, Modal, ModalFoot } from "./common";
 
 export function ConflictDialog({ conflict, close, settled }: { conflict: ConflictRef; close: () => void; settled: () => Promise<void> }) {
   const [fetched, setView] = useState<ConflictView | null>(null);
@@ -91,7 +91,7 @@ export function ConflictDialog({ conflict, close, settled }: { conflict: Conflic
                   <span style={{ color: "var(--text-5)", marginLeft: 10 }}>{k.base}</span>
                 </div>
                 {view.held && k.host_like && (
-                  <EachCard on={picks[k.key] === "own"} onPick={() => setPicks((p) => ({ ...p, [k.key]: "own" }))} me={view.me} them={view.them} suggested />
+                  <EachCard on={picks[k.key] === "own"} onPick={() => setPicks((p) => ({ ...p, [k.key]: "own" }))} me={view.me} them={k.them || view.them} suggested />
                 )}
                 <div className="sides">
                   <SideCard
@@ -105,13 +105,13 @@ export function ConflictDialog({ conflict, close, settled }: { conflict: Conflic
                   <SideCard
                     on={picks[k.key] === "theirs"}
                     onPick={() => setPicks((p) => ({ ...p, [k.key]: "theirs" }))}
-                    name={view.them}
-                    note={`${ago(view.them_at)} ago`}
+                    name={k.them || view.them}
+                    note={`${ago(k.them_at || view.them_at)} ago`}
                     value={k.theirs}
                   />
                 </div>
                 {view.held && !k.host_like && (
-                  <EachCard on={picks[k.key] === "own"} onPick={() => setPicks((p) => ({ ...p, [k.key]: "own" }))} me={view.me} them={view.them} />
+                  <EachCard on={picks[k.key] === "own"} onPick={() => setPicks((p) => ({ ...p, [k.key]: "own" }))} me={view.me} them={k.them || view.them} />
                 )}
               </div>
             ))}
@@ -133,6 +133,12 @@ export function ConflictDialog({ conflict, close, settled }: { conflict: Conflic
               </div>
             )}
           </>
+        )}
+        {keys.some((k) => /•/.test(k.mine + k.theirs)) && (
+          <div className="conflict-show">
+            <span className="p-label">values stay masked here · to compare them, in the project's folder</span>
+            <CommandBox command={`portal resolve ${conflict.path} --show`} />
+          </div>
         )}
         <ErrorLine error={error} />
       </div>

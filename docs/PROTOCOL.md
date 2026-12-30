@@ -461,7 +461,7 @@ Pairing sessions live in relay memory. They are unauthenticated: the joiner has 
 | `GET /v1/pairings/{nameplate}/{slot}?wait=25` | Long-poll read by the other side's token. `204` if nothing arrived yet. |
 
 **Limits.**
-- 10-minute TTL per session, at most 999 active sessions (one per nameplate), 10 new sessions per IP per 10 minutes.
+- 10-minute TTL per session, at most 999 active sessions (one per nameplate), 10 new sessions per IP per 10 minutes. Behind a reverse proxy, the relay runs with `--trust-proxy` and takes the IP from the last address in `X-Forwarded-For`, the one the proxy added. Without the flag it ignores the header, which anyone could forge.
 - 16 KiB per slot.
 
 A hostile relay or third party can only **deny** a pairing. Examples: claiming the slot first, or writing garbage. Both show up as a failed pairing, never as a wrong device joining. `peer_ip` is the joiner's address as the relay saw it. It is shown to the approver but labelled as relay-reported.
@@ -490,5 +490,4 @@ An account asks the accounts it shares a vault with for a project it doesn't hav
 ## 9. Deliberately not in v1
 
 - **Post-quantum hybrid** (X25519 + ML-KEM-768) for sealed boxes. The version byte leaves room for it, and it's the top candidate for v2 given how long-lived secrets are.
-- **Cross-account vault sharing** (teams). Grants will gain a signed team-membership proof.
 - **Complete freshness.** Head receipts (§5.6) catch forks and withholding between devices that share receipts. A relay that withholds from every device at once, or partitions them, is not detected in-band.

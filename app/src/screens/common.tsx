@@ -162,6 +162,7 @@ export function Checkbox({
   const { on, shown } = usePending(busy);
   return (
     <button
+      type="button"
       role="checkbox"
       aria-checked={mixed ? "mixed" : checked}
       aria-label={label}
@@ -198,6 +199,7 @@ export function Segmented<T extends string>({
       {options.map((o) => (
         <button
           key={o.value}
+          type="button"
           role="radio"
           disabled={disabled || busy != null}
           aria-checked={o.value === value}

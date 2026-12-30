@@ -129,3 +129,29 @@ func TestQuoteRoundTrips(t *testing.T) {
 		}
 	}
 }
+
+// Backticks and single quotes hold several lines, as dotenv reads them: a
+// private key pasted in either is one value, not a cut one.
+func TestQuotedValuesSpanLines(t *testing.T) {
+	src := "A=`hello\nworld`\nPEM='-----BEGIN KEY-----\nabc=\n-----END KEY-----' # github app\nJSON=`{\"a\": \"it's\"}`\nTICK=`oops\nB=2\nC='3'\nOPEN='never\nD=4\n"
+	d := Parse([]byte(src))
+	if got := string(d.Bytes()); got != src {
+		t.Fatalf("round trip: %q", got)
+	}
+	for k, w := range map[string]string{
+		"A": "hello\nworld", "PEM": "-----BEGIN KEY-----\nabc=\n-----END KEY-----", "JSON": `{"a": "it's"}`,
+		"TICK": "`oops", "B": "2", "C": "3", "D": "4", // one that isn't closed takes nothing with it
+	} {
+		if got, ok := d.Get(k); !ok || got != w {
+			t.Errorf("%s = %q (present=%v), want %q", k, got, ok, w)
+		}
+	}
+	if _, ok := d.Get("abc"); ok {
+		t.Error("a line inside a quoted value was read as a key")
+	}
+	// A merge moves the whole value, not its first line.
+	out, cs := Merge([]byte("A=1\nB=2\n"), []byte("A=1\nB=3\n"), []byte("A=`x\ny`\nB=2\n"), nil)
+	if string(out) != "A=`x\ny`\nB=3\n" || cs != nil {
+		t.Errorf("merge: %q %v", out, cs)
+	}
+}

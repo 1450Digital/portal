@@ -3,7 +3,10 @@ package relay_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"testing"
@@ -182,5 +185,68 @@ func TestPairingMailboxRules(t *testing.T) {
 	}
 	if apiStatus(last) != http.StatusTooManyRequests {
 		t.Fatalf("no rate limit: %v", last)
+	}
+}
+
+// Behind a reverse proxy every request comes from the proxy: the limit (and
+// the address the approver is shown) go by the one the proxy passes on, and
+// not by what a client claims before it.
+func TestPairingLimitBehindProxy(t *testing.T) {
+	join := func(srv string, fwd ...string) (int, []byte) {
+		t.Helper()
+		sess, _ := pairing.NewSessionID()
+		body, _ := json.Marshal(map[string][]byte{"session": sess, "a1": make([]byte, 48)})
+		req, _ := http.NewRequest("POST", srv+"/v1/pairings", bytes.NewReader(body))
+		for _, f := range fwd {
+			req.Header.Add("X-Forwarded-For", f)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		out, _ := io.ReadAll(res.Body)
+		return res.StatusCode, out
+	}
+	cfg := open()
+	cfg.TrustProxy = true
+	srv := startRelay(t, cfg)
+	for i := range 12 {
+		if code, _ := join(srv.URL, fmt.Sprintf("203.0.113.%d", i)); code != http.StatusCreated {
+			t.Fatalf("person %d behind the proxy: %d", i, code)
+		}
+	}
+	// One client that makes up a new address each time is still one client.
+	last := 0
+	for i := range 11 {
+		last, _ = join(srv.URL, fmt.Sprintf("198.51.100.%d, 192.0.2.7", i))
+	}
+	if last != http.StatusTooManyRequests {
+		t.Fatalf("a made-up address got past the limit: %d", last)
+	}
+	_, out := join(srv.URL, "198.51.100.1", "203.0.113.99")
+	var o struct {
+		Nameplate int `json:"nameplate"`
+	}
+	json.Unmarshal(out, &o)
+	res, err := http.Post(fmt.Sprintf("%s/v1/pairings/%d/claim", srv.URL, o.Nameplate), "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var claim struct {
+		PeerIP string `json:"peer_ip"`
+	}
+	if json.NewDecoder(res.Body).Decode(&claim); claim.PeerIP != "203.0.113.99" {
+		t.Fatalf("the approver is shown %q", claim.PeerIP)
+	}
+
+	// Without --trust-proxy the header counts for nothing.
+	srv = startRelay(t, open())
+	for i := range 11 {
+		last, _ = join(srv.URL, fmt.Sprintf("203.0.113.%d", i))
+	}
+	if last != http.StatusTooManyRequests {
+		t.Fatalf("an untrusted header got past the limit: %d", last)
 	}
 }

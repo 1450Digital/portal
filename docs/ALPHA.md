@@ -14,11 +14,7 @@ Fifteen minutes is enough for the first three steps.
 xattr -dr com.apple.quarantine /Applications/Portal.app
 ```
 
-The app puts the `portal` command in `~/.local/bin`. In a terminal:
-
-```bash
-PORTAL_REGISTRATION_TOKEN=<token> portal login --relay <relay> --name my-laptop
-```
+Enter the relay address and the token, and choose **Create account**. The app shows your **recovery kit**: save it, then **Start Portal**. It runs in the background from then on and finds the env files in your projects. The app also puts the `portal` command in `~/.local/bin`.
 
 **On Linux** (or a Mac without the app):
 
@@ -28,9 +24,7 @@ PORTAL_REGISTRATION_TOKEN=<token> portal login --relay <relay> --name my-laptop
 portal daemon install
 ```
 
-`portal login` prints your **recovery kit** once. Save it in your password manager: it's the only way back to your projects if you lose every machine. Never paste it into a chat, an issue or a repo.
-
-Then, on a Mac, click **Start Portal** in the app; it runs in the background from then on and finds the env files in your projects.
+Either way you see your **recovery kit** once. Save it in your password manager: it's the only way back to your projects if you lose every machine. Never paste it into a chat, an issue or a repo.
 
 ## 2. Put a project on Portal
 
@@ -45,7 +39,9 @@ Portal adds each file to `.gitignore` if it wasn't there, so it never ends up in
 
 ## 3. Add another machine
 
-On the server or second laptop:
+**Another Mac:** install the app there, choose **It's on another machine of mine** and enter the relay address. It shows a code to enter on your first machine, under **Add machine**.
+
+**A server, or a Linux laptop:**
 
 ```bash
 curl -fsSL https://github.com/1450Digital/portal/releases/latest/download/install.sh | sh -s -- --relay <relay>
@@ -73,7 +69,7 @@ In the project, `portal team invite --as "Your Name"` shows a code. Your teammat
 
 ## What to expect
 
-This is an alpha. Things we know:
+This is an alpha, and nobody outside the project has reviewed its cryptography yet. Keep another copy of anything you can't afford to lose. Things we know:
 
 - **macOS and Linux only**, on Apple silicon, Intel, arm64 and amd64. No Windows yet.
 - Builds may not be notarised by Apple yet (the `xattr` step above).
@@ -92,4 +88,4 @@ It names what's wrong and how to fix it. Send us its output with what you did an
 
 ## Stopping
 
-`portal daemon uninstall` stops syncing on a machine, and `portal device revoke <machine>` removes one from your account (its projects move to new keys). Your files on disk stay as they are. `portal delete` in a project removes it from Portal for every machine.
+`portal daemon uninstall` stops syncing on a machine, and `portal device revoke <machine>` removes one from your account (its projects move to new keys). Your files on disk stay as they are. `portal delete` in a project stops it syncing on every machine; its encrypted history stays on the relay, which can't read it.

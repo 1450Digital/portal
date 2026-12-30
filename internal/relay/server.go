@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -36,7 +37,11 @@ type Config struct {
 	// OpenRegistration lets anyone create an account. For dev and private
 	// networks only.
 	OpenRegistration bool
-	Logger           *slog.Logger
+	// TrustProxy takes a client's address from X-Forwarded-For. Only for a
+	// relay that nothing but its reverse proxy can reach: anyone else could
+	// claim any address.
+	TrustProxy bool
+	Logger     *slog.Logger
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 }
@@ -50,6 +55,8 @@ type Server struct {
 	pairs  *pairings
 	log    *slog.Logger
 	mux    *http.ServeMux
+
+	proxied sync.Once // warned about a proxy that isn't trusted
 }
 
 // NewServer returns a relay serving from store.
