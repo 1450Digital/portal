@@ -281,7 +281,7 @@ Nothing asks a device before an account adds it to its chain (§4), so a member 
 
 **Every machine.** An invite is accepted on one machine, and that machine's word is enough for the account's others. It writes the accounts it trusts (the owner, and an admin who vouched for one) and the vaults it joined to `.portal/trust.json` in the account vault, making that vault if there is none, and each joined vault's own entry to the personal copy of it. A machine that reads the account vault takes over all of it. One given chosen vaults only can't read the account vault: it finds the entry in the personal copy, and trusts that owner for that vault alone. Both vaults are the account's own, so nobody else can write there, and the relay can only withhold the record, which leaves a vault refused. The record only grows. A machine that met a vault from an account it doesn't trust opens it again after the others.
 
-**Joining reads from now.** When a member joins, the running account's device (owner or admin) rotates the vault, grants the new epoch to the member's devices, writes the member list, and writes every current file and record again under the new key, machine values excepted. The member's devices hold no key before that epoch. They link the earlier entries by hash without verifying or reading them: the first entry they can read is a `rotate` signed by the owner whose `prev` fixes everything before it. A member reads the project from the day they joined, not its history.
+**Joining reads from now.** When a member joins, the running account's device (owner or admin) rotates the vault, grants the new epoch to the member's devices, writes the member list, and writes every current file and record again under the new key, machine values excepted. The member's devices hold no key before that epoch. They link the earlier entries by hash without verifying or reading them: the first entry they can read is a `rotate` signed by the owner whose `prev` fixes everything before it. A member reads the project from the day they joined, not its history. Until they have applied a list they know only the owner (and the admin who vouched for them, below), so the list they go by has to be from the owner's devices or the account that began the epoch they start at. If another admin's device wrote the first one, that device's list and what it wrote after it count for nothing to them: an owner's device that sees this writes the list again, then everything current after it. An environment's vault needs no such care, since its project names every admin (§5.8).
 
 **Removing.** The owner's device writes the member list without them, takes them off the relay's list, and rotates the vault to the remaining devices. Like a revocation (§5.3), it hides nothing they already read; clients list the keys they could read.
 
@@ -461,7 +461,7 @@ Pairing sessions live in relay memory. They are unauthenticated: the joiner has 
 | `GET /v1/pairings/{nameplate}/{slot}?wait=25` | Long-poll read by the other side's token. `204` if nothing arrived yet. |
 
 **Limits.**
-- 10-minute TTL per session, at most 999 active sessions (one per nameplate), 10 new sessions per IP per 10 minutes.
+- 10-minute TTL per session, at most 999 active sessions (one per nameplate), 10 new sessions per IP per 10 minutes. Behind a reverse proxy, the relay runs with `--trust-proxy` and takes the IP from the last address in `X-Forwarded-For`, the one the proxy added. Without the flag it ignores the header, which anyone could forge.
 - 16 KiB per slot.
 
 A hostile relay or third party can only **deny** a pairing. Examples: claiming the slot first, or writing garbage. Both show up as a failed pairing, never as a wrong device joining. `peer_ip` is the joiner's address as the relay saw it. It is shown to the approver but labelled as relay-reported.
@@ -490,5 +490,4 @@ An account asks the accounts it shares a vault with for a project it doesn't hav
 ## 9. Deliberately not in v1
 
 - **Post-quantum hybrid** (X25519 + ML-KEM-768) for sealed boxes. The version byte leaves room for it, and it's the top candidate for v2 given how long-lived secrets are.
-- **Cross-account vault sharing** (teams). Grants will gain a signed team-membership proof.
 - **Complete freshness.** Head receipts (§5.6) catch forks and withholding between devices that share receipts. A relay that withholds from every device at once, or partitions them, is not detected in-band.

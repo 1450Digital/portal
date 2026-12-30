@@ -28,6 +28,7 @@ func newRelayCommand() *cobra.Command {
 		dataDir string
 		openReg bool
 		dev     bool
+		proxy   bool
 
 		backupDir   string
 		backupEvery time.Duration
@@ -41,7 +42,8 @@ every device chain link, grant and log entry before accepting it.
 
 Account creation needs a registration token in $` + EnvRegistrationToken + `,
 or --open-registration. Serve it behind TLS (e.g. Caddy) for anything but
-localhost: clients refuse plain http to non-loopback hosts.
+localhost: clients refuse plain http to non-loopback hosts. Behind a proxy,
+pass --trust-proxy, or all your users share one limit on pairing.
 
   portal relay --dev                                   # local development
   ` + EnvRegistrationToken + `=… portal relay --addr :8740   # self-host`,
@@ -51,6 +53,7 @@ localhost: clients refuse plain http to non-loopback hosts.
 			cfg := relay.Config{
 				RegistrationToken: os.Getenv(EnvRegistrationToken),
 				OpenRegistration:  openReg || dev,
+				TrustProxy:        proxy,
 				Logger:            logger,
 			}
 			if dev && !isLoopbackAddr(addr) {
@@ -91,6 +94,7 @@ localhost: clients refuse plain http to non-loopback hosts.
 	cmd.Flags().StringVar(&dataDir, "data", "", "data directory (default $XDG_DATA_HOME/portal/relay)")
 	cmd.Flags().BoolVar(&openReg, "open-registration", false, "let anyone create an account")
 	cmd.Flags().BoolVar(&dev, "dev", false, "local development: open registration, loopback only")
+	cmd.Flags().BoolVar(&proxy, "trust-proxy", false, "take clients' addresses from the reverse proxy in front (X-Forwarded-For); only if nothing else can reach this relay")
 	cmd.Flags().StringVar(&backupDir, "backup-dir", "", "back the database up to this directory while serving (off when empty)")
 	cmd.Flags().DurationVar(&backupEvery, "backup-every", 6*time.Hour, "how often to back up")
 	cmd.Flags().IntVar(&backupKeep, "backup-keep", 28, "how many backups to keep (the newest)")

@@ -29,7 +29,8 @@ func newRecoveryKitCommand() *cobra.Command {
 		Use:   "recovery-kit",
 		Short: "Manage the paper key that gets your projects back if every machine is lost",
 	}
-	cmd.AddCommand(&cobra.Command{
+	var asJSON bool
+	newKit := &cobra.Command{
 		Use:   "new",
 		Short: "Make a new recovery kit and retire the old one",
 		Long: `Make a new recovery kit. The old one stops working, and every project
@@ -41,12 +42,20 @@ moves to a new key (the old paper may be anywhere).`,
 				return err
 			}
 			kit, err := e.NewRecoveryKit(cmd.Context())
-			if kit != nil {
+			if kit != nil && asJSON {
+				l := setupIdentity(e)
+				l.Kit = kit.String()
+				if perr := l.print(cmd.OutOrStdout()); perr != nil {
+					return perr
+				}
+			} else if kit != nil {
 				printKit(cmd.OutOrStdout(), kit)
 			}
 			return err
 		},
-	}, &cobra.Command{
+	}
+	newKit.Flags().BoolVar(&asJSON, "json", false, jsonUsage)
+	cmd.AddCommand(newKit, &cobra.Command{
 		Use:   "status",
 		Short: "Show whether this account has a recovery kit",
 		Args:  cobra.NoArgs,

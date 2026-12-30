@@ -110,10 +110,10 @@ Never last-writer-wins for `.env` keys: clocks can't be trusted, and silently lo
 ### R6. Every change is visible and can be undone
 
 - The activity feed (app and `portal log`) shows each change as *file, key names, machine, time*, never values.
-- `portal undo` reverts the last change this machine pushed, using history (kept 30 days). The app offers undo on each activity row.
+- `portal undo` reverts the last change this machine pushed, using history. The app offers undo on each activity row.
 - A pushed edit that only removes keys, or that changes more than half of a file's keys, asks for confirmation in the app first (on a source machine, the daemon holds it for up to 10 s with an *Undo* notification before pushing).
 
-*As built in S2:* `portal log [file]` lists changes by key name, machine and time, including keys machines started or stopped keeping. `portal undo [file]` takes back the newest change this machine sent; the app's history has *Undo* on every change to a shared file, whoever made it. An undo reverts that one version key by key and keeps everything changed since; if a key it changed has changed again, it refuses. It is a new version, so undoing it redoes. History is the whole vault log (no 30-day limit yet). Not built: holding large or delete-only edits for confirmation.
+*As built in S2:* `portal log [file]` lists changes by key name, machine and time, including keys machines started or stopped keeping. `portal undo [file]` takes back the newest change this machine sent; the app's history has *Undo* on every change to a shared file, whoever made it. An undo reverts that one version key by key and keeps everything changed since; if a key it changed has changed again, it refuses. It is a new version, so undoing it redoes. History is the whole vault log, kept for good. Not built: holding large or delete-only edits for confirmation.
 
 ---
 

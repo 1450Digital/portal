@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// Line is one logical line of a .env file. A double-quoted value may span
+// Line is one logical line of a .env file. A quoted value may span
 // several physical lines; Raw holds all of them, including the final newline.
 type Line struct {
 	Raw   string
@@ -194,8 +194,8 @@ func validKey(k string) bool {
 }
 
 // parseAssignment tries to read one assignment at the start of s. It returns
-// how many bytes of s the assignment occupies (several lines for multi-line
-// double-quoted values).
+// how many bytes of s the assignment occupies (several lines for a quoted
+// value that spans them).
 func parseAssignment(s string) (key, value string, ok bool, consumed int) {
 	i := 0
 	skipBlank := func() {
@@ -231,6 +231,17 @@ func parseAssignment(s string) (key, value string, ok bool, consumed int) {
 		return from + n + 1
 	}
 
+	if i < len(s) && s[i] == '`' {
+		// As dotenv reads them: everything up to the next backtick, as it is.
+		// One that isn't closed is an ordinary character (below).
+		if n := strings.IndexByte(s[i+1:], '`'); n >= 0 {
+			after := i + 1 + n + 1
+			end := endOfLine(after)
+			if t := strings.TrimSpace(s[after:end]); t == "" || t[0] == '#' {
+				return key, s[i+1 : after-1], true, end
+			}
+		}
+	}
 	if i < len(s) && (s[i] == '"' || s[i] == '\'') {
 		q := s[i]
 		var b strings.Builder
@@ -261,9 +272,6 @@ func parseAssignment(s string) (key, value string, ok bool, consumed int) {
 				}
 				j++
 				continue
-			}
-			if q == '\'' && c == '\n' {
-				return "", "", false, 0 // single quotes don't span lines
 			}
 			b.WriteByte(c)
 			j++

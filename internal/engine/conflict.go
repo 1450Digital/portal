@@ -1,12 +1,15 @@
 package engine
 
 import (
+	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/1450digital/portal/internal/envfile"
 	"github.com/1450digital/portal/internal/project"
+	"github.com/1450digital/portal/internal/vaultlog"
 )
 
 // ConflictView describes a conflict for display, values masked.
@@ -15,7 +18,7 @@ type ConflictView struct {
 	Path      string        `json:"path"`
 	Project   string        `json:"project"`
 	Me        string        `json:"me"`
-	Them      string        `json:"them"` // who wrote the conflicting version
+	Them      string        `json:"them"` // who wrote the file's conflicting version (each key has its own)
 	ThemAt    time.Time     `json:"them_at"`
 	BaseAt    time.Time     `json:"base_at"`
 	Keys      []ConflictKey `json:"keys"`   // need a decision
@@ -36,6 +39,10 @@ type ConflictKey struct {
 	Base   string `json:"base"`
 	Mine   string `json:"mine"`
 	Theirs string `json:"theirs"`
+	// Them is who gave the key its shared value, and when: not always who
+	// wrote the file last (ConflictView.Them).
+	Them   string    `json:"them"`
+	ThemAt time.Time `json:"them_at"`
 	// HostLike: the key looks like it belongs to one machine (a port, a
 	// host, a URL to this machine), so "each keeps its own" is suggested.
 	HostLike bool `json:"host_like,omitempty"`
@@ -71,6 +78,68 @@ func maskPtr(v *string) string {
 	return Mask(*v)
 }
 
+// maskFor is maskPtr for a conflict on key. A port or a host name is config,
+// not a secret (as in Mask's URLs), and masked it is all dots on both sides:
+// nothing to choose by. So those are shown.
+func maskFor(key string, v *string) string {
+	if v == nil {
+		return maskPtr(v)
+	}
+	k := strings.ToUpper(key)
+	switch {
+	case k == "PORT" || strings.HasSuffix(k, "_PORT"):
+		if n, err := strconv.ParseUint(*v, 10, 16); err == nil && n > 0 {
+			return *v
+		}
+	case k == "HOST" || k == "HOSTNAME" || strings.HasSuffix(k, "_HOST"):
+		if *v == "localhost" || net.ParseIP(*v) != nil {
+			return *v
+		}
+	}
+	return Mask(*v)
+}
+
+// keyChange is the version of path, up to seq, that gave key the value it
+// has there (or removed it). Nil if no version did.
+func (v *Vault) keyChange(path, key string, seq uint64) *Version {
+	var last *Version
+	var val string
+	var set bool
+	for _, ver := range v.versions {
+		if ver.Seq > seq {
+			break
+		}
+		if ver.Path != path || ver.Ignored {
+			continue
+		}
+		var now string
+		var ok bool
+		if ver.Op == vaultlog.OpPut {
+			now, ok = envfile.Parse(ver.Content).Get(key)
+		}
+		if ok != set || now != val {
+			last, val, set = ver, now, ok
+		}
+	}
+	return last
+}
+
+// conflictKey describes one key both sides changed; theirs is the version
+// this machine's value conflicts with.
+func (s *Session) conflictKey(path string, c envfile.Conflict, theirs *Version) ConflictKey {
+	k := ConflictKey{Key: c.Key, Base: maskFor(c.Key, c.Base), Mine: maskFor(c.Key, c.Mine), Theirs: maskFor(c.Key, c.Theirs)}
+	if theirs == nil {
+		return k
+	}
+	if c.Key != "" {
+		if ver := s.Vault.keyChange(path, c.Key, theirs.Seq); ver != nil {
+			theirs = ver
+		}
+	}
+	k.Them, k.ThemAt = s.Vault.DeviceName(theirs.Author), theirs.At
+	return k
+}
+
 // ConflictView explains a conflicted file, or returns nil if path has none.
 func (s *Session) ConflictView(path string) (*ConflictView, error) {
 	in, err := s.inspect(path)
@@ -96,11 +165,11 @@ func (s *Session) ConflictView(path string) (*ConflictView, error) {
 	conflicted := map[string]bool{}
 	for _, c := range cs {
 		conflicted[c.Key] = true
-		key := c.Key
-		if key == "" {
-			key = "(whole file)"
+		k := s.conflictKey(path, c, theirs)
+		if k.Key == "" {
+			k.Key = "(whole file)"
 		}
-		cv.Keys = append(cv.Keys, ConflictKey{Key: key, Base: maskPtr(c.Base), Mine: maskPtr(c.Mine), Theirs: maskPtr(c.Theirs)})
+		cv.Keys = append(cv.Keys, k)
 	}
 	if !project.IsEnvFormat(path) {
 		return cv, nil
@@ -149,11 +218,14 @@ func (s *Session) ConflictView(path string) (*ConflictView, error) {
 // nothing merged to list.
 func (s *Session) heldView(in *inspection) *ConflictView {
 	cv := &ConflictView{Root: s.Project.Root, Path: in.Path, Project: s.Project.ID, Me: s.e.Device.Public().Name, Held: true, Settles: s.e.MaySettle(s.Shared)}
-	if v := s.Vault.At(in.st.Seq); v != nil {
-		cv.Them, cv.ThemAt = s.Vault.DeviceName(v.Author), v.At
+	shared := s.Vault.At(in.st.Seq)
+	if shared != nil {
+		cv.Them, cv.ThemAt = s.Vault.DeviceName(shared.Author), shared.At
 	}
 	for _, c := range s.heldConflicts(in) {
-		cv.Keys = append(cv.Keys, ConflictKey{Key: c.Key, Base: maskPtr(c.Base), Mine: maskPtr(c.Mine), Theirs: maskPtr(c.Theirs), HostLike: hostLike(c.Key, c.Mine, c.Theirs, c.Base)})
+		k := s.conflictKey(in.Path, c, shared)
+		k.HostLike = hostLike(c.Key, c.Mine, c.Theirs, c.Base)
+		cv.Keys = append(cv.Keys, k)
 		if b := s.Vault.At(in.st.Held[c.Key]); b != nil && (cv.BaseAt.IsZero() || b.At.Before(cv.BaseAt)) {
 			cv.BaseAt = b.At
 		}

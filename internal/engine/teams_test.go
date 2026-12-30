@@ -1240,3 +1240,64 @@ func TestTeamMembersMachines(t *testing.T) {
 	want(t, "sara reads", sees(t, ctx, w.sara), "web=web:writer")
 
 }
+
+// An admin syncs just after the owner's machine changed a project's key for
+// someone a team let in, and before it wrote the member list that goes with
+// it: the admin writes that list. Someone let in by the team knows only the
+// owner until they've read a list, so the owner's machine writes it again.
+func TestAdminListsFirst(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	relayURL := startRelay(t)
+	w := newWorld(t, ctx, relayURL)
+	team := newTeam(t, ctx, w.mo, "Design", "Mo").ID
+	joinTeam(t, ctx, w.mo, team, w.sara, "Sara")
+	give(t, ctx, w.mo, team, w.api, RoleReader)
+	if _, err := w.mo.e.SetRole(ctx, openVault(t, ctx, w.mo, w.api), "Sara", RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	settled(t, ctx, w.mo)
+	sees(t, ctx, w.sara)
+
+	p := person(t, ctx, relayURL, "P")
+	if err := p.e.trustProject(team, w.mo.id(), "Mo", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	e := w.mo.e
+	if err := e.joinTeam(ctx, openVault(t, ctx, w.mo, team), Member{Account: p.id(), Name: "P", Role: RoleReader}, ""); err != nil {
+		t.Fatal(err)
+	}
+	// What applyProject does, stopped right after the new key.
+	o, err := e.OpenAll(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := o.get(w.api)
+	rec, list, _ := e.resolveTeams(v, v.foldTeams(), e.viewsOf(o))
+	if _, err := e.writeTeams(ctx, v, rec, list); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.learnMembers(ctx, v, true); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := v.rotate(ctx, v.needsListKey, v.Access); !ok || err != nil {
+		t.Fatalf("new key: %v %v", ok, err)
+	}
+	at := v.head.Seq
+
+	settled(t, ctx, w.sara)
+	v = openVault(t, ctx, w.sara, w.api)
+	if l := v.Latest(membersPath); l.Seq <= at || l.Author != w.sara.e.Device.ID() {
+		t.Fatalf("the test needs Sara to write the list first: %d by %s, key at %d", l.Seq, l.Author, at)
+	}
+	settled(t, ctx, w.mo)
+	settled(t, ctx, w.sara)
+	want(t, "P reads", sees(t, ctx, p), "api/staging=staging:reader api=api:reader")
+
+	head := openVault(t, ctx, w.mo, w.api).Head()
+	settled(t, ctx, w.mo)
+	settled(t, ctx, w.sara)
+	if h := openVault(t, ctx, w.mo, w.api).Head(); h != head {
+		t.Errorf("still writing once settled: %d, then %d", head, h)
+	}
+}

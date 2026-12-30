@@ -102,6 +102,47 @@ async fn start_daemon() -> Result<String, String> {
         .map_err(|e| e.to_string())?
 }
 
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Makes a Portal account with this machine as its first.
+#[tauri::command]
+async fn create_account(relay: String, token: String, name: String) -> Result<Value, String> {
+    blocking(move || cli::create_account(&relay, &token, &name)).await
+}
+
+/// A new recovery kit, before the daemon has ever run.
+#[tauri::command]
+async fn new_kit() -> Result<Value, String> {
+    blocking(cli::new_kit).await
+}
+
+/// Starts adding this machine to an account: the code to enter elsewhere.
+#[tauri::command]
+async fn join_start(relay: String, name: String) -> Result<Value, String> {
+    blocking(move || cli::join_start(&relay, &name)).await
+}
+
+/// Answers once the other machine has.
+#[tauri::command]
+async fn join_wait() -> Result<Value, String> {
+    blocking(cli::join_wait).await
+}
+
+#[tauri::command]
+async fn join_cancel() -> Result<(), String> {
+    blocking(|| {
+        cli::join_cancel();
+        Ok(())
+    })
+    .await
+}
+
 fn ago(rfc3339: &str) -> String {
     let Ok(t) = chrono_lite(rfc3339) else {
         return String::new();
@@ -426,6 +467,11 @@ pub fn run() {
             daemon,
             setup,
             start_daemon,
+            create_account,
+            new_kit,
+            join_start,
+            join_wait,
+            join_cancel,
             pick_folder,
             app_update,
             check_app_update,
@@ -462,7 +508,10 @@ pub fn run() {
                         let app = app.clone();
                         tauri::async_runtime::spawn(async move { updates::install(&app).await });
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        cli::join_cancel();
+                        app.exit(0)
+                    }
                     _ => {}
                 });
             if let Some(icon) = app.default_window_icon() {

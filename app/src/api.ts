@@ -407,7 +407,8 @@ export interface ConflictView {
   them: string;
   them_at: string;
   base_at: string;
-  keys: { key: string; base: string; mine: string; theirs: string; host_like?: boolean }[] | null;
+  /** them: who gave the key its shared value, and when. */
+  keys: { key: string; base: string; mine: string; theirs: string; them?: string; them_at?: string; host_like?: boolean }[] | null;
   merged: { key: string; how: "added" | "changed" | "removed"; from: string }[] | null;
   unchanged: number;
   held?: boolean; // can be settled by each machine keeping its own value
@@ -645,6 +646,31 @@ export async function setup(): Promise<Setup | null> {
   const { invoke } = await import("@tauri-apps/api/core");
   return (await invoke("setup")) as Setup | null;
 }
+
+/** What `portal login`, `join` and `recovery-kit new` answer with --json. */
+export interface SetUp {
+  machine: string;
+  account: string;
+  relay: string;
+  kit?: string; // the recovery kit as printed: shown once
+  kit_error?: string; // the account is made, but has no kit yet
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return (await invoke(cmd, args)) as T;
+}
+
+// First-time setup, run by the CLI inside the app (the app only).
+export const firstRun = {
+  createAccount: (relay: string, token: string, name: string) => call<SetUp>("create_account", { relay, token, name }),
+  newKit: () => call<SetUp>("new_kit"),
+  /** The code to enter on a machine that's on the account. */
+  join: async (relay: string, name: string) => (await call<{ code: string }>("join_start", { relay, name })).code,
+  /** Resolves once that machine approved this one. */
+  joined: () => call<SetUp & { approver: string; projects: number }>("join_wait"),
+  cancelJoin: () => call<null>("join_cancel"),
+};
 
 /** The native folder picker (the app only); null if cancelled or in a browser. */
 export async function pickFolder(): Promise<string | null> {

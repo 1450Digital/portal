@@ -2,16 +2,17 @@
 
 **Your dev environment, on every machine.**
 
-Portal keeps env files, secrets and agent config in sync across every machine your agents run on (laptops, VPSs, CI runners) and across teammates. It's as easy as Tailscale and end-to-end encrypted.
+Portal keeps env files and secrets, and the agent config that lives in a project (`.mcp.json`, `.claude/settings.local.json`), in sync across every machine your agents run on (laptops, VPSs, CI runners) and across teammates. It's as easy as Tailscale and end-to-end encrypted.
 
 - Product and architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Design system (v2 "Vision"): [docs/DESIGN.md](docs/DESIGN.md)
+- What's left out for now, and what has to happen before a public launch: [docs/ROADMAP.md](docs/ROADMAP.md)
 
-Status: **private alpha.** Testers start with [docs/ALPHA.md](docs/ALPHA.md). Syncing env files across machines (CLI, background daemon, macOS app), pairing, conflicts, revoking a lost machine, a recovery kit and signed updates all work. Agents can use secrets through MCP without seeing them, and you choose which machines read which projects.
+Status: **private alpha.** Testers start with [docs/ALPHA.md](docs/ALPHA.md). Syncing env files across machines (CLI, background daemon, macOS app), pairing, conflicts, revoking a lost machine, a recovery kit and signed updates all work. **Nobody outside the project has reviewed its cryptography yet**, so keep another copy of anything you can't afford to lose or leak. Agents can use secrets through MCP without seeing them, and you choose which machines read which projects.
 
 ## Install
 
-**Mac:** download `Portal_*.dmg` from [Releases](https://github.com/1450Digital/portal/releases), drag Portal to Applications and open it. The app carries the `portal` CLI and links it at `~/.local/bin/portal`. It walks you through signing in, then starts Portal in the background.
+**Mac:** download `Portal_*.dmg` from [Releases](https://github.com/1450Digital/portal/releases), drag Portal to Applications and open it. The app carries the `portal` CLI and links it at `~/.local/bin/portal`. It makes your account (or joins the one you have), gives you your recovery kit, and starts Portal in the background, with no terminal.
 
 **Linux, servers, or the CLI alone:**
 
@@ -89,10 +90,10 @@ portal device new-projects old-vps off          # an approved machine stops gett
 portal access                                   # in a project: which machines can read it
 portal access add vps                           # give it this project, history included
 portal access remove vps                        # it sees nothing written from now on
-portal delete                                   # remove the project from Portal, for every machine
+portal delete                                   # no machine syncs it any more
 ```
 
-`portal device ls` shows which machines get new projects. Files on disk are never touched by `access` or `delete`.
+`portal device ls` shows which machines get new projects. Files on disk are never touched by `access` or `delete`. `delete` stops the syncing; the project's encrypted history stays on the relay.
 
 ## Share a project with your team
 
@@ -214,7 +215,7 @@ portal update --auto off # the daemon (as a service) otherwise updates itself ev
 
 The app is a window and a tray over the daemon: Fleet (projects × machines sync map), each project's files and key names (values masked), approving a `portal join`, removing a machine, resolving conflicts, and importing the env files already on your machine.
 
-The packaged app carries the `portal` CLI (`Portal.app/Contents/MacOS/portal`) and links it at `~/.local/bin/portal` unless a `portal` is already there. Signing in stays in the terminal, because it prints your recovery kit. Once this machine is on an account, the app offers **Start Portal**, which runs `portal daemon install` with its own CLI. That CLI updates with the app, not by itself. After an app update, the app restarts the daemon on the new binary.
+The packaged app carries the `portal` CLI (`Portal.app/Contents/MacOS/portal`) and links it at `~/.local/bin/portal` unless a `portal` is already there. On first run it makes an account or joins one with a code, shows the recovery kit once, then runs `portal daemon install` with its own CLI. Accepting a team invite with no account yet, and `portal recover`, are still for the terminal. That CLI updates with the app, not by itself. After an app update, the app restarts the daemon on the new binary.
 
 ```bash
 portal daemon install          # the app shows what the daemon sees
@@ -229,7 +230,7 @@ Run a local relay (stores only ciphertext; open registration, loopback only):
 ./bin/portal relay --dev
 ```
 
-Self-host: set `PORTAL_RELAY_REGISTRATION_TOKEN`, run `portal relay --addr :8740`, and put it behind TLS. [deploy/relay](deploy/relay/README.md) does both with Docker and Caddy, and backs the database up every 6 hours (`--backup-dir`). The wire format and relay API are specified in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+Self-host: set `PORTAL_RELAY_REGISTRATION_TOKEN`, run `portal relay --addr :8740`, and put it behind TLS (with `--trust-proxy` if only the proxy can reach it). [deploy/relay](deploy/relay/README.md) does both with Docker and Caddy, and backs the database up every 6 hours (`--backup-dir`). The wire format and relay API are specified in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Releasing
 

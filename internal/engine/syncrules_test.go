@@ -85,6 +85,54 @@ func TestConflictHoldsOneKey(t *testing.T) {
 	}
 }
 
+// The conflict names who changed the key, though someone else (here, the
+// machine that asks) wrote the file since; and a port is shown, or both
+// sides are the same dots.
+func TestConflictNamesWhoChangedTheKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	laptop, vps := newPair(t, ctx)
+	base := readFile(t, laptop.root, ".env")
+	ls, vs := laptop.session(ctx), vps.session(ctx)
+	vs.Pull(ctx)
+	writeFile(t, laptop.root, ".env", strings.Replace(base, "PORT=3000", "PORT=4000", 1))
+	ls.Push(ctx)
+	writeFile(t, vps.root, ".env", strings.Replace(base, "PORT=3000", "PORT=8080", 1)+"MINE=1\n")
+	vs.Pull(ctx)
+	if ch, err := vs.Push(ctx); err != nil || actions(ch) != ".env:pushed,.env:conflict" {
+		t.Fatalf("push: %v %v", actions(ch), err)
+	}
+	me := vps.e.Device.Public().Name
+	cv, err := vs.ConflictView(".env")
+	if err != nil || cv == nil || len(cv.Keys) != 1 {
+		t.Fatalf("conflict view: %+v %v", cv, err)
+	}
+	if cv.Them != me {
+		t.Fatalf("the test needs this machine to have written the file last, not %s", cv.Them)
+	}
+	k := cv.Keys[0]
+	if k.Them != "macbook-pro" || k.ThemAt.IsZero() {
+		t.Errorf("PORT was changed by macbook-pro, not %q", k.Them)
+	}
+	if k.Base != "3000" || k.Mine != "8080" || k.Theirs != "4000" {
+		t.Errorf("ports are config: %+v", k)
+	}
+}
+
+func TestMaskFor(t *testing.T) {
+	for _, c := range [][3]string{
+		{"PORT", "3000", "3000"}, {"REDIS_PORT", "6379", "6379"}, {"DB_HOST", "10.0.0.4", "10.0.0.4"}, {"HOST", "localhost", "localhost"},
+		{"PORT", "s3cret", "••••••"}, {"PORT", "99999999", "••••••••"}, {"DB_HOST", "hunter2", "•••••••"}, {"PIN", "3000", "••••"}, {"PASSPORT", "3000", "••••"},
+	} {
+		if got := maskFor(c[0], &c[1]); got != c[2] {
+			t.Errorf("maskFor(%s=%s) = %s, want %s", c[0], c[1], got, c[2])
+		}
+	}
+	if maskFor("PORT", nil) != "(not set)" {
+		t.Error("a deleted port")
+	}
+}
+
 // Changing a held key to the value everyone else has settles it.
 func TestHeldKeySettlesBySelf(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

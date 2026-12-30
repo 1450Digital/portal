@@ -1,8 +1,8 @@
 # Portal — Architecture
 
-Status: agreed direction, 2026-12-10. Design: [DESIGN.md](DESIGN.md).
+Status: private alpha, with no outside security review yet. What is left out or put off, and why: [ROADMAP.md](ROADMAP.md). Design: [DESIGN.md](DESIGN.md).
 
-**Portal keeps a builder's dev environment (secrets, env files, agent config) identical across every machine their agents run on, and across teammates, with Tailscale-level ease and end-to-end encryption.**
+**Portal keeps a builder's dev environment (secrets, env files, the agent config in each project) identical across every machine their agents run on, and across teammates, with Tailscale-level ease and end-to-end encryption.**
 
 ---
 
@@ -26,8 +26,8 @@ Status: agreed direction, 2026-12-10. Design: [DESIGN.md](DESIGN.md).
  └──────────────────────────────────────┬──────────┘
                                          │ HTTPS + WebSocket (ciphertext only)
                                 ┌────────▼────────┐
-                                │  portal relay    │  auth (OIDC), device registry,
-                                │  Postgres + R2   │  per-vault append-only log, push
+                                │  portal relay    │  signed requests, device registry,
+                                │  SQLite          │  per-vault append-only log, push
                                 └──────────────────┘
 ```
 
@@ -36,7 +36,7 @@ Status: agreed direction, 2026-12-10. Design: [DESIGN.md](DESIGN.md).
 | CLI + daemon + relay | Go (single module), `cobra` CLI, polling watcher (no fsnotify; see §7), `zalando/go-keyring` (file fallback on headless Linux) |
 | Crypto | `crypto/ed25519`, `golang.org/x/crypto` (X25519, XChaCha20-Poly1305, HKDF); CPace over ristretto255 for pairing (`filippo.io/cpace`; see PROTOCOL §8) |
 | Local state | SQLite (`modernc.org/sqlite`, no cgo, so cross-compiling stays trivial) |
-| Relay storage | Postgres (`pgx` + `sqlc`); blobs in S3-compatible storage (R2). Self-host mode: SQLite + local disk |
+| Relay storage | SQLite on local disk (`modernc.org/sqlite`), hosted and self-hosted alike; backups copied to S3-compatible storage. Postgres waits until one server isn't enough ([ROADMAP.md](ROADMAP.md)) |
 | Realtime | WebSocket (`coder/websocket`) for push; clients pull by sequence number |
 | Desktop app | Tauri v2 (thin Rust shell, tray/menu bar) + React + TypeScript + Vite |
 | Shared UI | `ui/` package: tokens from DESIGN.md as CSS variables, components, bundled fonts (Inter, Archivo Narrow, Geist Mono, all OFL) |
@@ -74,7 +74,7 @@ portal/
 
 ## 4. Identity and crypto
 
-- **Account:** OIDC login (GitHub first). It proves *who* you are but grants no decryption.
+- **Account:** made on its first device, with no password: the account *is* its device chain, and its ID comes from the chain's first entry. The relay asks for a registration token or a teammate's invite to make one. Neither gives any decryption.
 - **Device:** on first run, each device generates an **Ed25519** key pair (signing) and an **X25519** key pair (encryption). Private keys live in the OS keystore.
 - **Device chain:** the account's device list is an append-only chain of signed statements ("device B added by device A"). Clients verify the whole chain, so the relay cannot inject a device.
 - **Vault (= one project):** a random 256-bit vault key, wrapped (sealed) to every authorised device's X25519 key. File versions are encrypted with XChaCha20-Poly1305 under that key, with project id + file path + version as associated data.
@@ -102,7 +102,7 @@ portal/
 - **Teams** ([SYNC-RULES.md](SYNC-RULES.md) §4, T1; [PROTOCOL.md](PROTOCOL.md) §5.7, §8.3): a project belongs to the account that put it on Portal, and its owner can share it with other accounts as writers or readers. The member list is a signed file in the vault (`.portal/members.json`) that only the owner's machines write; every machine verifies teammates' entries against their own device chains, fetched from the relay and checked from their account IDs. Each account syncs a team project through its own copy (a personal vault only its machines read), so edits reach its machines at once and the team on `portal share`. A new member reads from a fresh key onwards, never the history; removing one moves the project to a key their machines don't get. Since T2 the owner can make members admins, who run the team too (only the owner changes who the admins are, enforced by every client from the signed member list); service machines join as team-owned inject-only readers; and accounts that share a project can ask each other for others through a signed, sealed relay inbox (PROTOCOL §8.4). Since T3 a *team* (SYNC-RULES §4.11, PROTOCOL §5.9) is a named list of people with a vault of its own, given projects by those who run them, whole or limited to chosen environments; the machines that run a project bring its member list and keys in line with its teams at every sync.
 - **Machine values** ([SYNC-RULES.md](SYNC-RULES.md) R4, built in S2): `portal keep PORT` makes a key this machine's own. It keeps its value here, other machines' changes leave it alone, and edits to it here stay here. A machine's own values for a file live in the project's vault at `.portal/machine/<device id>/<path>`, written only by that machine (readers ignore a layer any other device wrote), so the project's access list and key rotation cover them and its other checkouts and new worktrees get them. On disk there is one file, the shared version with this machine's values rendered in; what is pushed is that file with them taken out. "Each machine keeps its own" is the third way to settle a held key, and the suggested one for host-like keys (ports, hosts, URLs to localhost). A follower whose edited key changes elsewhere keeps its value as its own rather than holding it.
 - **Undo** (R6): any version of a file can be taken back, keeping every later change (`portal undo`, Undo on a row of the app's history). For an env file the change is reverted key by key; if a key it changed has changed again since, nothing is written. The undo is a new version, so undoing it redoes.
-- History is kept for 30 days (configurable).
+- History is kept for good: every version stays on the relay, encrypted. Nothing prunes it, and `portal delete` only marks a project deleted ([ROADMAP.md](ROADMAP.md)).
 
 ## 7. Project identity and worktrees
 
@@ -126,7 +126,9 @@ portal/
   | `POST /v1/teams` | teams (SYNC-RULES §4.11): create, rename, delete, remove someone, change their role, give and take a project, let someone back in. Answers with what moved to a new key, the keys people could read, and what isn't done yet. The model has each team with its people, projects and pending work |
   | `POST /v1/joins`, `POST /v1/joins/{id}` | join with a code from the app, a team or a project: the code first (returns who invites and to what), then the answer |
 
-  Values are masked before they leave the daemon: URLs keep everything but their password (and token-like usernames and query strings), long values keep four characters at each end, short ones show nothing.
+  Values are masked before they leave the daemon: URLs keep everything but their password (and token-like usernames and query strings), long values keep four characters at each end, short ones show nothing. In a conflict, a port (`PORT`, `*_PORT`) and a host that is `localhost` or an IP address are shown whole: they're config, and as dots both sides look the same. To compare any other value, `portal resolve <file> --show` prints both in the terminal.
+
+  **Before there is a daemon** (it runs only once the machine is on an account), the packaged app signs in with the CLI it carries: `portal login`, `join` and `recovery-kit new` take `--json` and answer in JSON lines. The registration token goes in the environment, never an argument. The recovery kit passes once through the window and is written nowhere; if the app closes before the person says they saved it, the next start offers a new kit, which retires the first.
 - The desktop app holds no state. Its Rust side has one command, `daemon(method, path, body)`, a small HTTP/1.0 client over the same socket (it finds it the way the CLI does: `$PORTAL_HOME`, else `~/.config/portal`). The tray polls status every 3 s and rebuilds its menu only when what it shows changes. Under `vite dev` in a plain browser, `/localapi/*` is proxied to the socket so the screens can be checked against a real daemon. Screens that ask every few seconds wait for each answer before the next question (`app/src/poll.ts`). Screens: Fleet, Activity, Agent access, Teams, Settings, and each project (with its environments); machines are added, given projects and removed from the app.
 - The shell hook (`eval "$(portal hook zsh)"`) asks the daemon when you `cd` into a repo and prints a line only when something needs you (a conflict, a file it didn't write, a relay warning).
 - Offline, machines work from their verified cache (device chain, grants and log, all still encrypted): `status` and `run` keep working, and pushes wait.
