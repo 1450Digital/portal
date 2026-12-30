@@ -614,12 +614,13 @@ func (v *Vault) setMembers(ctx context.Context, change func(memberList) memberLi
 // values stay out: they belong to the machine's own account.
 func (v *Vault) reseal(ctx context.Context) error {
 	for try := 0; ; try++ {
+		from, _ := v.readableFrom()
 		var paths []string
 		for p, ver := range v.latest {
 			if _, _, layer := splitMachinePath(p); layer || ver.Op != vaultlog.OpPut || p == basesPath {
 				continue
 			}
-			if v.entries[ver.Seq-1].Epoch != v.head.Epoch || ver.Seq < v.listedFrom() {
+			if v.entries[ver.Seq-1].Epoch != v.head.Epoch || ver.Seq < from {
 				paths = append(paths, p)
 			}
 		}
@@ -641,17 +642,41 @@ func (v *Vault) reseal(ctx context.Context) error {
 	}
 }
 
-// listedFrom is the seq of the first member list in the current epoch (0
-// if there is none): someone who joined at it can't count what was written
-// before that.
-func (v *Vault) listedFrom() uint64 {
-	var seq uint64
-	for i := len(v.entries) - 1; i >= 0 && v.entries[i].Epoch == v.head.Epoch; i-- {
-		if ver := v.versions[i]; ver.Path == membersPath && !ver.Ignored {
-			seq = ver.Seq
+// listedFrom is the seq of the first member list, from epoch on, that
+// someone who reads from that epoch goes by (0 if there's none yet). Until
+// they've read a list they know the owner and whoever gave them their first
+// key (vouched), so another admin's list says nothing to them, nor does what
+// that admin writes after it.
+func (v *Vault) listedFrom(epoch uint64) uint64 {
+	keyedBy := v.keyedBy(epoch)
+	for i, ver := range v.versions {
+		if v.entries[i].Epoch < epoch || ver.Path != membersPath || ver.Ignored {
+			continue
+		}
+		if v.Kind == kindEnvironment { // its project names every admin (vouchers)
+			return ver.Seq
+		}
+		if a := v.accountOf(ver.Author); a == v.owner() || a == keyedBy {
+			return ver.Seq
 		}
 	}
-	return seq
+	return 0
+}
+
+// keyedBy is the account whose machine began epoch.
+func (v *Vault) keyedBy(epoch uint64) string {
+	for i := range v.entries {
+		if en := &v.entries[i]; en.Epoch == epoch {
+			return v.accountOf(en.AuthorID)
+		}
+	}
+	return ""
+}
+
+// mayList reports whether a list this machine writes counts for those who
+// read from epoch (listedFrom).
+func (v *Vault) mayList(epoch uint64) bool {
+	return v.Mine() || v.Kind == kindEnvironment || v.keyedBy(epoch) == v.e.Config.AccountID
 }
 
 // AcceptOptions configures AcceptInvite.

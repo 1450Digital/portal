@@ -734,9 +734,9 @@ func (v *Vault) sealTo(ids []string) []string {
 // may take.
 const lettingIn = 2 * time.Minute
 
-// needsReseal reports whether a member can't read something current: it was
-// last written before the epoch they started to read at.
-func (v *Vault) needsReseal() bool {
+// startEpochs is the epoch each member started to read at: the first of
+// those in a row, up to now, whose key they were given.
+func (v *Vault) startEpochs() map[string]uint64 {
 	since := map[string]uint64{}
 	open := map[string]bool{}
 	for _, m := range v.mem.list.Members {
@@ -755,15 +755,46 @@ func (v *Vault) needsReseal() bool {
 			}
 		}
 	}
+	return since
+}
+
+// readableFrom is the seq everything current has to be written at or after,
+// so that every member can read it: after the list each of them goes by.
+// unlisted: someone has no such list yet, and this machine may write it.
+// While only another account's may, it's left to that one.
+func (v *Vault) readableFrom() (seq uint64, unlisted bool) {
+	done := map[uint64]bool{}
+	for _, epoch := range v.startEpochs() {
+		if done[epoch] {
+			continue
+		}
+		done[epoch] = true
+		if l := v.listedFrom(epoch); l > 0 {
+			seq = max(seq, l)
+		} else if v.mayList(epoch) {
+			unlisted = true
+		}
+	}
+	return seq, unlisted
+}
+
+// needsReseal reports whether a member can't read something current: it was
+// last written before the epoch they started to read at, or before the
+// member list they go by.
+func (v *Vault) needsReseal() bool {
+	from, unlisted := v.readableFrom()
+	if unlisted {
+		return true
+	}
 	var newest uint64
-	for _, n := range since {
+	for _, n := range v.startEpochs() {
 		newest = max(newest, n)
 	}
 	for p, ver := range v.latest {
 		if _, _, layer := splitMachinePath(p); layer || ver.Op != vaultlog.OpPut || p == basesPath {
 			continue
 		}
-		if n := v.entries[ver.Seq-1].Epoch; n < newest || n == newest && n == v.head.Epoch && ver.Seq < v.listedFrom() {
+		if v.entries[ver.Seq-1].Epoch < newest || ver.Seq < from {
 			return true
 		}
 	}
@@ -808,7 +839,8 @@ func (e *Engine) finishList(ctx context.Context, v *Vault) error {
 		if !v.needsListKey() && v.needsReseal() {
 			// Those let in read from the new key: the list that names
 			// them comes first there, then everything else again.
-			if l := v.Latest(membersPath); v.entries[l.Seq-1].Epoch != v.head.Epoch {
+			_, unlisted := v.readableFrom()
+			if l := v.Latest(membersPath); unlisted || v.entries[l.Seq-1].Epoch != v.head.Epoch {
 				if err := v.setMembers(ctx, func(l memberList) memberList { return l }); err != nil {
 					return err
 				}

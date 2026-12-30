@@ -36,6 +36,7 @@ When something here is done, delete it. When something new is put off, add it.
 ## Small things seen
 
 - An inject-only machine shows as "7 behind" in Fleet, though `portal run` fetches the latest. It has no files to be behind on.
+- **Someone new to a project can still be locked out, rarely.** A team lets them in, an admin's machine writes the member list before the owner's does, and that admin changes the key again before the owner's machine next syncs. The new person's machine then refuses the project with a "does not verify" error. The first half of this is fixed (`TestAdminListsFirst`); the rest means deciding whose key change a newcomer may believe, which belongs in the outside review.
 - Offline, `portal run` uses its cached copy without saying how old it is.
 - `portal run` doesn't expand `$VAR` or `${VAR}` inside values, as some dotenv tools do.
 - `portal mcp` masks a secret in a command's output, but not an encoded one (base64, for example). A documented limit (ARCHITECTURE §8).
