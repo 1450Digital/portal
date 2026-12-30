@@ -33,6 +33,37 @@ services:
       - caddy-data:/data
       - caddy-config:/config
 
+  # Copies the backups off this host, to any S3-compatible storage. Off
+  # until .env has COMPOSE_PROFILES=offsite and the OFFSITE_ lines.
+  offsite:
+    image: rclone/rclone:1.76.1
+    profiles: [offsite]
+    restart: unless-stopped
+    depends_on: [relay]
+    # The relay's own user: its backups are readable by nobody else.
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    entrypoint: ["/bin/sh", "/offsite.sh"]
+    environment:
+      HOME: /tmp
+      RCLONE_CONFIG: /dev/null # the remote is all in the variables below
+      RCLONE_CONFIG_OFFSITE_TYPE: s3
+      RCLONE_CONFIG_OFFSITE_PROVIDER: ${OFFSITE_PROVIDER:-Other}
+      RCLONE_CONFIG_OFFSITE_REGION: ${OFFSITE_REGION:-auto}
+      RCLONE_CONFIG_OFFSITE_ENDPOINT: ${OFFSITE_ENDPOINT:-}
+      RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID: ${OFFSITE_ACCESS_KEY_ID:-}
+      RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY: ${OFFSITE_SECRET_ACCESS_KEY:-}
+      # The key needs no right to make buckets.
+      RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET: "true"
+      OFFSITE_BUCKET: ${OFFSITE_BUCKET:-}
+      OFFSITE_HEARTBEAT_URL: ${OFFSITE_HEARTBEAT_URL:-}
+    volumes:
+      - relay-backups:/backups:ro
+      - ./offsite.sh:/offsite.sh:ro
+
 volumes:
   relay-data:
   relay-backups:

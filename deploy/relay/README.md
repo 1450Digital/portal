@@ -56,14 +56,38 @@ Put any TLS reverse proxy in front. It must pass WebSocket upgrades and not time
 
 The data is one SQLite file, `relay.db`. The relay copies it while serving, every 6 hours, into the `relay-backups` volume, keeping the newest 28 (a week): `relay-20261215T090000Z.db` and so on. Its log says `backed up` each time, or `backup failed` and why.
 
-Those copies sit on the same disk. Take them off the host now and then; they hold only ciphertext and public keys, but keep them private:
+Those copies sit on the same disk as the relay, so they don't survive losing the host.
+
+### Off the host
+
+The `offsite` service copies each backup to S3-compatible storage (Cloudflare R2, AWS S3, Backblaze B2…) within about an hour of it being made. To turn it on:
+
+1. Make a **private** bucket, with another provider than the relay's host if you can.
+2. Make a key for that bucket alone, that can read and write objects.
+3. Fill in the `OFFSITE_` lines of `.env` (they're in `.env.example`) and uncomment `COMPOSE_PROFILES=offsite`.
+4. Try it once, then leave it running:
+
+```bash
+docker compose run --rm offsite once    # ends with "offsite ok: relay-….db is in <bucket>"
+docker compose up -d
+```
+
+It only adds files, and never writes over one. To keep them for a limited time, set a lifecycle rule on the bucket (90 days, say). The key can still delete and overwrite, so if the storage has object locking or versioning, turn it on: then someone who takes over the host can't destroy the copies too.
+
+`docker compose logs offsite` says `offsite ok` or `offsite failed` and why. It fails too when the newest backup is over 8 hours old, since that means the relay stopped making them. Nobody reads logs, so set `OFFSITE_HEARTBEAT_URL` to a monitor that emails you when it stops hearing from it; expect a call every hour.
+
+The copies hold only ciphertext, public keys and who shares with whom: no secret, but keep them private.
+
+By hand instead:
 
 ```bash
 docker compose cp relay:/backups ./relay-backups        # on the host
 scp -r host:portal/deploy/relay/relay-backups .         # from your machine
 ```
 
-To restore, stop the relay, put the copy in place of `relay.db`, and start it again:
+### Restoring
+
+To restore, stop the relay, put the copy (from the volume or the bucket) in place of `relay.db`, and start it again:
 
 ```bash
 docker compose stop relay
